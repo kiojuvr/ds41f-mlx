@@ -112,7 +112,7 @@ test choices, **not required or recommended production limits**; Session-log
 disablement and avoiding removal are compatibility requirements. Output, image/offload, compaction and retry policy
 remain client decisions within Runtime admission. Use current sources whose
 aggregate reconstruction work fits **36,864 patches**; count three alone does not
-ensure this. Other reasoning/output settings have not inherited integrated
+ensure this. See the [2026-11-20 incident and open design questions](incidents/2026-11-20-fresh-vision-patch-admission.md) for a production refusal at this boundary. Other reasoning/output settings have not inherited integrated
 qualification. See the [README profile patches](../README.md#using-deepseek-harness)
 for route requirements, base-profile dependencies and provider/agent reasoning
 conflict handling; the separate alpha.2 acceptance below used different bounds.
