@@ -34,3 +34,162 @@ To resume work, start a new conversation with a text handoff and only the images
 3. **Validate capacity separately before changing the limit.** Test not only full cache hits but also partial hits and cold-cache requests combining long text with images. Measure peak memory, available host memory, memory pressure, and swap from Vision through prefill and finalization. Compare checking resource availability up front with consuming embeddings in chunks. Test behavior just below the limit, safe rejection above it, resource release after cancellation, and successful handling of subsequent requests. Keep the existing guard until these checks pass.
 
 To close the incident, reproduce and explain the failure path, verify that users receive an error they can act on, and retain boundary and regression tests for the chosen design. Increasing capacity is not a requirement for closure.
+
+## Proposed countermeasures
+
+**Not implemented, and not authorized by this record.** Nothing below assumes a
+cause or changes the status above. Items are ordered by how much of the incident's
+own evidence each one unlocks. Line numbers are this checkout's; the deployed
+installation is a separate source identity, so each code-level statement here needs
+the same confirmation the record already asks of every other claim.
+
+### What the recorded evidence cannot distinguish
+
+These are properties of the current source, not observations of the incident
+requests.
+
+1. **`cached=0` does not establish a cache miss.** `request.cached_tokens` is
+   assigned at one place in [`_schedule_waiting`](../../ds41f_mlx/serving/production_mtp.py),
+   after the workload checks. A request rejected by the patch budget settles with
+   the upstream default whatever the restored frontier was. The first row of the
+   correlation table is therefore consistent with both a miss and a large `C`.
+2. **One stage name covers two rejections.** `historical_image` is set before both
+   the coverage guard and the workload check, so it names the
+   `historical image pair unavailable; image replay/re-encode forbidden` rejection
+   and the patch-budget rejection equally. Only the message distinguishes them.
+3. **The patch-budget message is reachable on one path only.** Preparation charges
+   only the images the wire marks as non-historical, and a request whose total image
+   patches stay within the limit never reaches the check. Above the limit a usable
+   candidate that does not cover the historical images is refused by the admission
+   callback before restoration, with the coverage error; a usable candidate that does
+   cover them leaves exactly the non-historical set that preparation already
+   accepted, so its own workload check cannot fail. The observed message therefore
+   requires that no restoration be obtained at all: the admission callback, which is
+   registered
+   precisely because the total exceeds the limit, never runs, and an independent
+   Messages request then skips the coverage guard and charges every image at a zero
+   frontier. This narrows the open question rather than answering it. The failing
+   requests should be Messages requests without a logical session whose cache lookup
+   produced nothing usable, and three outcomes still have to be told apart: no
+   candidate block, a candidate that could not be leased or had no payload, and a
+   candidate whose restoration failed with no shorter fallback. A Chat Completions
+   request, a production session, or a partial restoration would have reported a
+   different message.
+4. **The rejection is delivered as a retryable server error.** A scheduler rejection
+   reaches a non-streaming client as HTTP 503 with type and code `internal_error`,
+   because the delivery path re-raises it as a runtime error and the API boundary
+   maps runtime errors to 503. A streaming request keeps its 200 response and the
+   body ends without an error frame. Neither tells a client that repeating the same
+   input cannot succeed, and 503 is the ordinary invitation to retry.
+5. **The failure record carries no workload numbers.** The patch, frontier and
+   pair-byte fields are in the published-field allowlist in
+   [`observability.py`](../../ds41f_mlx/observability.py), but they are populated
+   only inside the admission callback, which does not run on the path above. The
+   failure record is also created before metrics are projected and does not copy
+   them, so a rejection leaves no image count, total patches, fresh patches,
+   candidate frontier, restored frontier or required image frontier.
+
+### 1. Close the diagnostic gap
+
+Acceptance: a rejected request leaves the rejection kind plus image count, total
+patches, fresh patches, the candidate frontier and the restored frontier in the
+bounded failure record, with no prompt, image, body, path or traceback added.
+
+- Store an allowlisted numeric snapshot in the failure record when it is created,
+  instead of relying on the metrics projection that runs afterwards.
+- Keep the candidate frontier and the restored frontier as separate fields. A
+  pre-restoration rejection must record the restored frontier as absent, not as
+  zero, or the ambiguity above survives.
+- Record a cache-outcome reason code that separates no candidate, a candidate with
+  no usable payload or lease, a failed restoration and a refused candidate.
+- Split `historical_image` into a coverage stage and a fresh-workload stage, and
+  classify both as capacity rejections rather than `unexpected_exception`.
+- Keep the delivery failure a separate, clearly secondary record so it is not read
+  as a second fault.
+
+### 2. Give the client an error it can act on (criterion 2)
+
+Acceptance: a deterministic capacity rejection is not retryable-looking, both
+protocols and both transports deliver the same machine-readable reason, and no
+client resubmits the same input.
+
+- Carry a structured payload from the Scheduler to the response instead of an
+  exception type or message. The Scheduler currently keeps only the string form of
+  the failure, the delivery path re-raises it as a runtime error, and the API
+  boundary in [`server.py`](../../ds41f_mlx/serving/server.py) maps runtime errors to
+  503, so reclassifying the exception alone reaches the client with no numbers and
+  no remedy.
+- Use separate codes for the patch budget and for insufficient coverage. Reducing
+  the image set does not necessarily resolve a coverage rejection, so the two must
+  not share one "required reduction" field.
+- Publish only fields already safe for the bounded record, and define where they
+  appear in each protocol's error object. The local profile replaces the message
+  with the code, so a message-only remedy would be lost there.
+- Return 4xx rather than 503, and emit an error event before closing a streaming
+  response instead of ending it.
+- Carry the remediation the workaround section already requires: reduce the images
+  in the history, or start a new conversation with a text handoff.
+- Confirm with real clients for Messages and Chat Completions that the rejection is
+  recognized and that identical input is not resubmitted automatically.
+- The capability metadata already publishes the patch limit and that historical
+  images require a paired cache. Confirm the client reads it, and publish the
+  fresh-workload budget as well if it does not; an image count limit cannot bound a
+  patch budget.
+
+### 3. Treat chunked embeddings as a candidate, not as a fix (criteria 1 and 3)
+
+Acceptance: with the existing guard retained, chunking is shown not to split an
+image across a boundary, and peak residency is measured where restoration, prefill
+and checkpoint capture overlap. Replacing the guard is a separate decision that
+follows from those measurements.
+
+- Every fresh embedding is currently built before prefill and handed to one
+  deferred append in [`internal_mtp.py`](../../ds41f_mlx/serving/internal_mtp.py), so
+  a cumulative patch count stands in for simultaneous residency. Consuming them per
+  chunk would bound residency by the chunk, and it is the change that could make a
+  cold or partial request executable. It does not by itself remove the rejection
+  path: whether an uncovered historical image may be re-encoded is a policy decision
+  in the coverage guard and the admission callback, not a memory decision. The
+  [earlier report](../../artifacts/fresh-vision-soft-caps/report.md) deferred the
+  capacity work on the same grounds.
+- The wired-limit lease is a limit set and restore, not a reservation, so acquiring
+  it before Vision would not create an admission check. Replacing the fixed guard
+  needs a measured envelope, not a reordering.
+- Record the decision the current code leaves implicit: for an independent Messages
+  request with no usable restoration, either reject with the item-2 coverage code or
+  re-encode the uncovered images within the fresh budget. The code today permits the
+  second and the guard enforces the first.
+
+### 4. Reproduce and retain boundary tests (criteria 1 and 3)
+
+- Matrix, split by the API shapes that exist: independent Chat Completions and
+  independent Messages in both transports, and a production session in SSE only,
+  which is its only supported shape. Synthetic images only; correlate request IDs,
+  image counts, total and fresh patches, the candidate and restored frontiers and
+  offload/compact events without retaining bodies or images.
+- Separate the cache outcomes the reason code must distinguish, and the three
+  candidate histories this record already lists: encoded-identity change (the cache
+  key covers the digest and grid of every covered image), prefix change from
+  offload, summarization or compaction, and eviction from the bounded retained root
+  set.
+- Decide whether a pre-native capacity rejection should leave a production session
+  usable with a reduced input. Today the scheduler's publication path marks the
+  session unrecoverable on any error, which conflates a capacity rejection with lost
+  paired state.
+- Retain tests at the limit minus one and plus one, on no restoration, on a full
+  reuse, on the absence of 503, on the streaming error event, and on the numeric
+  content of the failure record.
+
+### Non-fixes
+
+Unchanged: raising the limit, repeating the request, restarting the service and
+re-running tools. The workaround stays the only operational guidance until items 1
+and 2 land.
+
+### Suggested order
+
+Build the minimal reproduction for item 4 first, and land it as a regression test in
+the same change set as items 1 and 2; those make the next occurrence decidable and
+actionable. Comparison against the deployed source, real-client verification and any
+capacity change stay separate decisions, and item 3 starts only once the
+measurements its acceptance requires exist.
