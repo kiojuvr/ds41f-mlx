@@ -1,0 +1,35 @@
+{
+  "deployed_python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
+  "installed_prefix": "/Volumes/SDXC-512/ds41f-1017",
+  "manifest": "ds41f.installed-admission.v3",
+  "source_commit": "960036e9d831f25d1fa948e3d932cbce302427f1",
+  "source_commit_subject": "Keep ordinary SSE alive during silent native generation",
+  "head_commit": "7940e51",
+  "python_files": 114,
+  "identical_to_source_commit": 114,
+  "differing": [],
+  "line_checks": {
+    "runtime/multimodal.py:patch_budget_message": 79,
+    "serving/production_mtp.py:historical_image_stage": 118,
+    "serving/server.py:runtime_error_503": 373,
+    "observability.py:historical_image_stage": 219,
+    "serving/capacity.py:max_request_patches": 55
+  },
+  "absent_files": [
+    "capacity_rejection.py"
+  ],
+  "absent_verified": true,
+  "capacity_failure_record_support": false,
+  "multiline_absent_checks": {
+    "cache_outcome": true,
+    "RequestOutput.error_code": true,
+    "fresh_workload_budget": true
+  },
+  "dependency_versions": {
+    "deepseek-recipe": "0.2.0",
+    "mlx": "0.32.2",
+    "omlx": "0.7.0",
+    "pillow": "12.3.0",
+    "pytest": "9.1.1"
+  }
+}

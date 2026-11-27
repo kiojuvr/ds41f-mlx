@@ -1,0 +1,20 @@
+dsh: warning: 1 entry did not activate
+session-title-llm (@deepseek-ai/dsh-session-title-first-prompt-llm): ValidationError: invalid config:
+  - $.targetWords missing required value (at targetWords)
+    at resolveConfig (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:248:27)
+    at file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:826:27
+    at Object.apply (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:1508:20)
+    at dispatch (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:915:19)
+    at Proxy.waterfall (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:917:10)
+    at Fiber.resolveConfig (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:666:24)
+    at Fiber.execute (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:359:26)
+    at file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js:436:34
+    at file:///Volumes/SDXC-512/ds41f-mlx/build/client-verify/dsh-home/profiles/headless-e2e/#session-title-llm
+    at file:///Volumes/SDXC-512/ds41f-mlx/build/client-verify/dsh-home/profiles/headless-e2e/#include
+{"type":"session","sessionId":"session-f7dbcdd1-ae1d-49be-94d9-b1e0366f3a46","cwd":"/Volumes/SDXC-512/ds41f-mlx"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"DeepSeek Messages transport failed","code":"TRANSPORT"}}}
+{"type":"final","sessionId":"session-f7dbcdd1-ae1d-49be-94d9-b1e0366f3a46","reason":{"kind":"error","error":{"message":"DeepSeek Messages transport failed","code":"TRANSPORT"}},"text":""}
+dsh: TRANSPORT: DeepSeek Messages transport failed

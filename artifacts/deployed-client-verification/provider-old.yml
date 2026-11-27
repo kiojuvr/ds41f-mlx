@@ -1,0 +1,35 @@
+- id: llm-deepseek
+  name: "@deepseek-ai/dsh-llm-deepseek-api-key"
+  config:
+    apiKeyEnv: DS41F_LOCAL_KEY
+    baseURL: http://127.0.0.1:18512
+    thinking: disabled
+    reasoningEffort: off
+    maxTokens: 16
+    models:
+      - id: deepseek-flash
+        contextWindow: 1048576
+        maxTokens: 16
+        inputModalities: [text, image]
+    retryPolicy:
+      mode: normal
+      maxRetries: 2
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT]
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: off
+- id: session-log-deepseek
+  name: "@deepseek-ai/dsh-session-log-deepseek"
+  config:
+    enabled: false
+- id: plugin-package-inventory-deepseek
+  name: "@deepseek-ai/dsh-plugin-package-inventory-deepseek"
+  config:
+    enabled: false
+- id: session-title-llm
+  name: "@deepseek-ai/dsh-session-title-first-prompt-llm"
+  config:
+    enabled: false

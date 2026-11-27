@@ -2,7 +2,7 @@
 
 **Status: unresolved.** We identified the condition that triggered the rejections. We do not yet know what changed after the preceding successful request, what error the client received, or which component should handle a permanent fix. We did not restart the service, change the configuration or limits, or replay production requests. All times are JST.
 
-**Source-only mitigation, not a closure.** Countermeasures 1 and 2 below are implemented in this checkout, together with the minimal reproduction and regression tests requested by countermeasure 4; see [implementation status](#implementation-status-source-only). Nothing was deployed, restarted, or compared against the running installation, the incident requests were not replayed, item 3 has not started, and no limit changed. The incident stays unresolved until the failure path is reproduced against the deployed source and a real client is shown to stop resubmitting identical input.
+**Source-only mitigation, not a closure.** Countermeasures 1 and 2 below are implemented in this checkout, together with the minimal reproduction and regression tests requested by countermeasure 4; see [implementation status](#implementation-status-source-only). Nothing was deployed and the incident requests were not replayed. A read-only comparison now identifies the deployed source identity exactly, and a real Harness client recognises the new refusal without resubmitting it while treating the old delivery path as a retryable transport failure; see [deployed-source and real-client verification](#deployed-source-and-real-client-verification). The incident stays unresolved because the deployed installation does not contain the countermeasure, the incident's own client configuration and history changes were not captured, and item 3 has not started; no limit changed.
 
 ## Impact and observations
 
@@ -238,12 +238,18 @@ execute the ordinary Scheduler path, so this refusal cannot occur there; the fie
 are not message-derived, so the code-only message substitution cannot erase them.
 The capability metadata now also publishes `fresh_workload_budget` (patches, and
 pixels where aggregate pixel validation applies); `max_request_patches` and
-`historical_images_require_paired_cache` were already present. Not verified: that a
-real client reads either key, or that any client stops resubmitting identical input
-or keeps the old behavior of ending the stream silently.
+`historical_images_require_paired_cache` were already present. A real Harness client
+(DSH 0.2.2-rc.5's direct DeepSeek Messages adapter, the adapter the historical
+acceptance configuration used) was then run against this checkout and the deployed
+wheel: the new refusal reached it as `INVALID_REQUEST` with the remediation text and
+was not resubmitted with two retries available, while the old delivery path produced
+`TRANSPORT` and three identical requests. Not verified: that the client reads the
+capability keys, or that the client would not resubmit under a different retry
+policy; the incident client's own settings were not captured (the historical
+acceptance file records `maxRetries: 0`).
 
 **Item 4 — reproduction and retained tests (source reproduction done; deployed
-comparison missing).** The module reproduces the incident's own signature — a
+comparison now done).** The module reproduces the incident's own signature — a
 Messages request whose prior-turn occurrences are deferred at preparation, a genuine
 `no_candidate` cache outcome, all eight images charged at a zero frontier, 38,272
 fresh patches against 36,864 — and now yields 400 `fresh_vision_patch_budget` with
@@ -270,6 +276,48 @@ handoff, and a reduced first turn is shown to be admissible by the test.
 **Item 3** is unchanged: chunked embeddings, the wired-limit lease, and replacing the
 guard with a measured envelope remain open, and no memory measurement was taken.
 
+### Deployed-source and real-client verification
+
+Read-only; no deployment, restart, or production request. Full method, evidence and
+caveats are in the [verification record](../../artifacts/deployed-client-verification/report.md).
+
+**Deployed source identity.** The installed manifest names commit
+`960036e9d831f25d1fa948e3d932cbce302427f1`; all **114 of 114** deployed Runtime
+Python files are byte-identical to that commit. The deployed line 79 of
+`runtime/multimodal.py`, the single `historical_image` stage at
+`serving/production_mtp.py:118`, and the 503 mapping at `serving/server.py:373` are
+present exactly as the record described. The deployed wheel has no
+`capacity_rejection.py`, no cache-outcome instrumentation, no
+`RequestOutput.error_code`, and no `fresh_workload_budget`. The countermeasure commit
+is not installed.
+
+**Real client.** The historical acceptance configuration uses fields of the direct
+DeepSeek Messages adapter (`@deepseek-ai/dsh-llm-deepseek`, mounted as
+`deepseek-official`), which is what DSH 0.2.2-rc.5 ran against an isolated
+`$DSH_HOME` profile with the provider pointed at a model-free ordinary server from
+each source. With a two-retry provider policy:
+
+| Server source | Requests | Client code | Client message |
+|---|---|---|---|
+| this checkout (`7940e51`) | **1** | `INVALID_REQUEST` | patch budget exceeded …; reduce the images … or start a new conversation |
+| deployed (`960036e`) | **3** (1 + 2 retries) | `TRANSPORT` | `DeepSeek Messages transport failed` |
+
+The old three requests are byte-identical, so the retry resubmitted the same input;
+the new refusal is not retried and carries an actionable message. The shipped
+classifier maps a 400 or `invalid_request_error` to `INVALID_REQUEST` and an abrupt
+stream end to `TRANSPORT`, and the retry executor only repeats the provider's
+retryable codes, which do not include `INVALID_REQUEST`. A pi-ai cross-check on the
+non-streaming path reproduces the same retry difference (new 400: one request; old
+503: three) and also shows that pi-ai's Messages transport is not the incident client
+and cannot stream to this server because its beta request adds a query string.
+
+What remains open: the deployed installation still runs the old delivery path; the
+incident's own client settings and history changes were not captured, and the
+historical acceptance file records `maxRetries: 0`, so the twelve recorded failures
+are not proven to have been automatic retries; the end-to-end task carried no image,
+so image-carrying admission is covered by the regression tests rather than by this
+client run.
+
 ### Non-fixes
 
 Unchanged: raising the limit, repeating the request, restarting the service and
@@ -281,6 +329,7 @@ client.
 
 The minimal reproduction for item 4 was built first and landed as a regression test
 in the same change set as items 1 and 2, so the next occurrence is decidable and
-actionable. Comparison against the deployed source, real-client verification and any
-capacity change stay separate decisions, and item 3 starts only once the
-measurements its acceptance requires exist.
+actionable. The deployed-source comparison and real-client verification are now done
+for the delivery shape; deploying the countermeasure, observing a real image-carrying
+request with it installed, and any capacity change stay separate decisions, and item
+3 starts only once the measurements its acceptance requires exist.
