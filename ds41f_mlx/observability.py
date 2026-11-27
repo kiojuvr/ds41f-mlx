@@ -146,6 +146,9 @@ class Projection:
                 published = r.get('cache_published', False) if published is None else published
             source = None
             reason = getattr(exc, 'code', None)
+            # A capacity refusal is bounded by its own allowlist, never text.
+            from ds41f_mlx.capacity_rejection import CapacityRejection
+            capacity = exc.failure_record() if isinstance(exc, CapacityRejection) else None
             # Wrapping at a first-party boundary must not hide the operation.
             seen = set()
             while exc.__cause__ is not None and id(exc) not in seen:
@@ -161,8 +164,10 @@ class Projection:
                         re.fullmatch(r'[\w<>]+', function)):
                     source = dict(module=module, function=function[:80], line=tb.tb_lineno)
                 tb = tb.tb_next
-            category = reason if reason in ('context_capacity_exhausted', 'body_limit',
-                'body_timeout', 'preparation_busy') else 'unexpected_exception'
+            category = ('capacity_rejection' if capacity is not None else
+                        reason if reason in ('context_capacity_exhausted', 'body_limit',
+                                             'body_timeout', 'preparation_busy') else
+                        'unexpected_exception')
             kind = type(exc).__name__
             kind = kind[:80] if re.fullmatch(r'\w+', kind) else 'Exception'
             item = dict(request_id=rid, scheduler_request_id=scheduler_id,
@@ -171,6 +176,8 @@ class Projection:
                 native_started=bool(native_started), canonical_settled=bool(settled),
                 cache_published=bool(published), runtime_fatal=bool(fatal),
                 secondary=bool(secondary), timestamp=time())
+            if capacity is not None:
+                item.update(capacity)
             with self._lock:
                 self.failures.append(item)
                 r = self.requests.get(rid)
@@ -216,7 +223,8 @@ class Projection:
 
 
 FAILURE_STAGES = frozenset(('preparation', 'admission', 'cache_lookup', 'paired_restore',
-    'historical_image', 'vision_preparation', 'native_start', 'native_execution',
+    'historical_image_coverage', 'fresh_vision_workload', 'vision_preparation',
+    'native_start', 'native_execution',
     'settlement', 'publication', 'delivery', 'cancellation', 'cleanup', 'unexpected'))
 
 

@@ -11,6 +11,8 @@ from time import time, monotonic
 from uuid import UUID, uuid4
 import re
 
+from ds41f_mlx.capacity_rejection import CapacityRejection
+
 
 @dataclass
 class ProductionSession:
@@ -148,6 +150,14 @@ class ProductionSessions:
         """Called by Scheduler after native retirement, never by HTTP delivery."""
         rec = request.logical_session
         trace, execution = request.trace, request.execution
+        if (isinstance(error, CapacityRejection) and not request.native_started
+                and 'quiescence' not in trace):
+            # Deterministic admission refusal before native work: the session's
+            # canonical history and retained pair were never mutated, so this is
+            # NOT state loss. Keep the session usable; the client decides whether
+            # to start a new conversation with a smaller input.
+            rec.publication = dict(rec.publication, last_error=error.code)
+            return
         if error or 'quiescence' not in trace or not trace.get('response'):
             rec.publication = dict(rec.publication, state='unrecoverable',
                                    last_error=str(error or 'no canonical settlement'))

@@ -2,6 +2,8 @@
 
 **Status: unresolved.** We identified the condition that triggered the rejections. We do not yet know what changed after the preceding successful request, what error the client received, or which component should handle a permanent fix. We did not restart the service, change the configuration or limits, or replay production requests. All times are JST.
 
+**Source-only mitigation, not a closure.** Countermeasures 1 and 2 below are implemented in this checkout, together with the minimal reproduction and regression tests requested by countermeasure 4; see [implementation status](#implementation-status-source-only). Nothing was deployed, restarted, or compared against the running installation, the incident requests were not replayed, item 3 has not started, and no limit changed. The incident stays unresolved until the failure path is reproduced against the deployed source and a real client is shown to stop resubmitting identical input.
+
 ## Impact and observations
 
 We conducted a read-only investigation of the running `ds41f-1017` environment (`mtp-serving-v1`, PID 60720). Sources were the public `/health` endpoint and the loopback operator API (`:18441/ds41f/status` and `/ds41f/logs`). Because log retention is limited, the table records the values needed to correlate events. It contains no prompts, images, or credentials.
@@ -37,16 +39,21 @@ To close the incident, reproduce and explain the failure path, verify that users
 
 ## Proposed countermeasures
 
-**Not implemented, and not authorized by this record.** Nothing below assumes a
-cause or changes the status above. Items are ordered by how much of the incident's
-own evidence each one unlocks. Line numbers are this checkout's; the deployed
-installation is a separate source identity, so each code-level statement here needs
-the same confirmation the record already asks of every other claim.
+**Items 1, 2 and 4 are implemented in this checkout; item 3 is not started.**
+Nothing below assumes a cause or changes the status above. Items are ordered by
+how much of the incident's own evidence each one unlocks. Line numbers are this
+checkout's; the deployed installation is a separate source identity, so each
+code-level statement here needs the same confirmation the record already asks of
+every other claim. See [implementation status](#implementation-status-source-only)
+for what landed, what each acceptance item still lacks, and which decisions were
+made while implementing.
 
 ### What the recorded evidence cannot distinguish
 
-These are properties of the current source, not observations of the incident
-requests.
+These are properties of the source as it stood when the incident was investigated,
+not observations of the incident requests. Items 1, 2, 4 and 5 are the gaps the
+[implemented countermeasures](#implementation-status-source-only) close; item 3
+remains the path analysis the reproduction confirms.
 
 1. **`cached=0` does not establish a cache miss.** `request.cached_tokens` is
    assigned at one place in [`_schedule_waiting`](../../ds41f_mlx/serving/production_mtp.py),
@@ -180,16 +187,100 @@ follows from those measurements.
   reuse, on the absence of 503, on the streaming error event, and on the numeric
   content of the failure record.
 
+### Implementation status (source only)
+
+This change set adds `ds41f_mlx/capacity_rejection.py` as the one bounded refusal
+contract (codes, numeric workload facts, cache outcome, remediation) and the
+regression module `tests/test_fresh_vision_patch_admission.py`. It does not deploy,
+restart, or replay anything, and it changes no limit.
+
+**Item 1 — diagnostic gap (acceptance met in source).** A refusal now leaves, in the
+128-record failure projection:
+
+| Field | Content |
+|---|---|
+| `category` / `rejection_code` | `capacity_rejection` plus `fresh_vision_patch_budget`, `fresh_vision_pixel_budget` or `historical_image_coverage` |
+| `capacity.image_count` / `total_patches` / `fresh_patches` / `fresh_pixels` | the workload the decision actually used |
+| `capacity.fresh_frontier` | the charge frontier that was applied |
+| `capacity.candidate_frontier` | the last block the cache offered, absent when none |
+| `capacity.restored_frontier` | null when no restoration was obtained, never zero |
+| `capacity.required_image_frontier` / `patch_budget` / `pixel_budget` | the requirement and the unchanged limits |
+| `cache_outcome` | `no_candidate`, `lease_unavailable`, `payload_unavailable`, `restore_failed`, `refused`, or a retained-lease variant |
+
+The record is built from the refusal at creation; the later metrics projection is no
+longer the only carrier. `historical_image` is split into
+`historical_image_coverage` and `fresh_vision_workload`, and both are classified as
+`capacity_rejection`, not `unexpected_exception`. A delivered refusal no longer adds
+a second failure record; the regression asserts exactly one record per request. No
+prompt, image, body, path, or traceback was added: the test includes a marker string
+in the prompt and asserts it is absent from the whole snapshot.
+
+**Item 2 — actionable client error (acceptance met in source for the delivery shape;
+real-client confirmation missing).** The Scheduler now sets the existing
+`RequestOutput.error_code` / `error_metadata` fields with the bounded refusal instead
+of leaving only an exception string. Where the reason appears:
+
+| Surface | Status | Reason |
+|---|---|---|
+| Non-streaming Messages and Chat Completions | 400 | `error`: `message`, `type: invalid_request_error`, `code`, `retryable: false`, `remediation`, `capacity`, `cache_outcome` |
+| Streaming Messages | 200 (committed before admission) | one `event: error` frame with `{"type":"error","error":<the same fields>}`, then close without `message_stop` |
+| Streaming Chat Completions | 200 (committed before admission) | one `{"error":<the same fields>}` data frame, then close without `[DONE]` |
+
+A streaming response commits its status before the Scheduler lane has admitted the
+request, and prefetching the first output before returning the response would remove
+the SSE liveness the transport relies on during long prefill. The 4xx requirement is
+therefore met on the non-streaming surfaces; the streaming surfaces carry the same
+machine-readable reason in an error event and omit the success terminator, where the
+recorded behavior ended a 200 stream with no error frame at all. Separate codes are
+used for the patch budget, the pixel budget, and insufficient coverage, so a smaller
+image set is not implied to fix coverage. The local singleton profile does not
+execute the ordinary Scheduler path, so this refusal cannot occur there; the fields
+are not message-derived, so the code-only message substitution cannot erase them.
+The capability metadata now also publishes `fresh_workload_budget` (patches, and
+pixels where aggregate pixel validation applies); `max_request_patches` and
+`historical_images_require_paired_cache` were already present. Not verified: that a
+real client reads either key, or that any client stops resubmitting identical input
+or keeps the old behavior of ending the stream silently.
+
+**Item 4 — reproduction and retained tests (source reproduction done; deployed
+comparison missing).** The module reproduces the incident's own signature — a
+Messages request whose prior-turn occurrences are deferred at preparation, a genuine
+`no_candidate` cache outcome, all eight images charged at a zero frontier, 38,272
+fresh patches against 36,864 — and now yields 400 `fresh_vision_patch_budget` with
+the numbers above, rather than the 503 the previous source produced. The matrix covers independent
+Messages and Chat Completions in both transports and a production-session SSE turn
+with synthetic images; it distinguishes no candidate, no payload, no lease, failed
+restoration, and a refused candidate; and it keeps the three candidate histories
+(encoded-identity change, prefix change, eviction) as real misses. Boundary tests
+retain limit − 1 / limit / limit + 1, no restoration versus full reuse, the absence
+of 503, the streaming error event, and the numeric failure-record content. The
+`offload`/`compact` cases are prefix changes constructed at the token/cache boundary,
+not observations of a Harness offload or compaction event; that correlation, and any
+comparison against the deployed source identity, remain open.
+
+**Decision made while implementing item 4.** A deterministic refusal before
+`native_started` now leaves a production session's record intact (same
+`request_count`, frontier, history, and retained pair) with `last_error` set to the
+code. Previously any error marked the session `unrecoverable`, conflating a
+capacity refusal with lost paired state. The refusal still cannot be converted into
+a successful continuation by shrinking input in place — the session's canonical
+history is fixed — so the remediation remains a new conversation with a text
+handoff, and a reduced first turn is shown to be admissible by the test.
+
+**Item 3** is unchanged: chunked embeddings, the wired-limit lease, and replacing the
+guard with a measured envelope remain open, and no memory measurement was taken.
+
 ### Non-fixes
 
 Unchanged: raising the limit, repeating the request, restarting the service and
-re-running tools. The workaround stays the only operational guidance until items 1
-and 2 land.
+re-running tools. The workaround stays the only operational guidance for the running
+installation until items 1 and 2 are deployed there and verified against a real
+client.
 
 ### Suggested order
 
-Build the minimal reproduction for item 4 first, and land it as a regression test in
-the same change set as items 1 and 2; those make the next occurrence decidable and
+The minimal reproduction for item 4 was built first and landed as a regression test
+in the same change set as items 1 and 2, so the next occurrence is decidable and
 actionable. Comparison against the deployed source, real-client verification and any
 capacity change stay separate decisions, and item 3 starts only once the
 measurements its acceptance requires exist.

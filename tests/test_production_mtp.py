@@ -173,8 +173,13 @@ def test_upstream_lookup_eviction_and_invalid_pair_miss():
     authority.publish(second)
     timings = {}
     assert len(authority.acquire(list(range(202)), timings=timings)[2]) == 200
-    assert set(timings) == {'cache_lookup_s', 'paired_restore_s'}
-    assert all(value >= 0 for value in timings.values())
+    # The trace now records the bounded cache outcome and candidate frontier.
+    assert set(timings) == {'cache_lookup_s', 'paired_restore_s',
+                            'candidate_frontier', 'cache_outcome'}
+    assert timings['cache_outcome'] == 'restored'
+    assert timings['candidate_frontier'] == 200
+    assert all(value >= 0 for key, value in timings.items()
+               if key in ('cache_lookup_s', 'paired_restore_s'))
     # Earlier edit cannot borrow a later ring. Longest intact earlier pair wins.
     branch = list(range(202))
     branch[195] = -1

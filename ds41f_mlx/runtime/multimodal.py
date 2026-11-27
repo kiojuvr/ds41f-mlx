@@ -13,6 +13,10 @@ import warnings
 from time import perf_counter
 from typing import Any
 
+from ds41f_mlx.capacity_rejection import (
+    COVERAGE, PATCH_BUDGET, PIXEL_BUDGET, CapacityRejection,
+)
+
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 MAX_PIXELS = 2048 * 2048
@@ -61,22 +65,52 @@ class MultimodalInput:
     def identities(self) -> list[dict]:
         return [s.identity() for s in self.spans]
 
+    def workload_diagnostic(self, frontier: int | None = None) -> dict:
+        """Bounded fresh-workload facts at one frontier; never request content.
+
+        ``None`` means no restoration was obtained: every image is charged. The
+        restored frontier is the caller's observation and is never inferred here.
+        """
+        effective = 0 if frontier is None else frontier
+        fresh = [s for s in self.spans if s.start >= effective]
+        return dict(image_count=len(self.spans),
+                    covered_images=sum(1 for s in self.spans if s.start < effective),
+                    total_patches=sum(s.grid[0] * s.grid[1] for s in self.spans),
+                    fresh_patches=sum(s.grid[0] * s.grid[1] for s in fresh),
+                    fresh_pixels=sum(s.source_pixels for s in fresh),
+                    fresh_frontier=effective,
+                    patch_budget=MAX_REQUEST_PATCHES,
+                    pixel_budget=MAX_REQUEST_PIXELS)
+
     def validate_prefix(self, frontier: int, committed: list[dict]) -> None:
         old = [s.identity() for s in self.spans if s.start < frontier]
         if any(s.start < frontier < s.start + s.length for s in self.spans):
-            raise ValueError('committed frontier intersects an image span')
+            raise CapacityRejection(COVERAGE, 'committed frontier intersects an image span',
+                                    diagnostic=self.workload_diagnostic(frontier))
         if old != committed:
-            raise ValueError('continuation changed committed image identity')
+            raise CapacityRejection(COVERAGE, 'continuation changed committed image identity',
+                                    diagnostic=self.workload_diagnostic(frontier))
 
-    def validate_workload(self, frontier: int = 0) -> None:
-        """Physical fresh workload, only after the caller validates paired restore."""
-        if frontier < 0 or any(s.start < frontier < s.start + s.length for s in self.spans):
-            raise ValueError('committed frontier intersects an image span')
-        fresh = [s for s in self.spans if s.start >= frontier]
+    def validate_workload(self, frontier: int | None = 0) -> None:
+        """Physical fresh workload, only after the caller validates paired restore.
+
+        ``frontier=None`` is the no-restoration admission: no image is covered,
+        so previously submitted occurrences are charged at a zero frontier.
+        """
+        effective = 0 if frontier is None else frontier
+        diagnostic = self.workload_diagnostic(frontier)
+        if effective < 0 or any(s.start < effective < s.start + s.length for s in self.spans):
+            raise CapacityRejection(COVERAGE, 'committed frontier intersects an image span',
+                                    diagnostic=diagnostic)
+        fresh = [s for s in self.spans if s.start >= effective]
         if not self.sequential_pixel_validation and sum(s.source_pixels for s in fresh) > MAX_REQUEST_PIXELS:
-            raise ValueError('aggregate decoded pixel budget exceeded (fresh Vision workload)')
+            raise CapacityRejection(PIXEL_BUDGET,
+                                    'aggregate decoded pixel budget exceeded (fresh Vision workload)',
+                                    diagnostic=diagnostic)
         if sum(s.grid[0] * s.grid[1] for s in fresh) > MAX_REQUEST_PATCHES:
-            raise ValueError('aggregate image patch budget exceeded (fresh Vision workload)')
+            raise CapacityRejection(PATCH_BUDGET,
+                                    'aggregate image patch budget exceeded (fresh Vision workload)',
+                                    diagnostic=diagnostic)
 
     def validate_sources(self, frontier: int = 0) -> None:
         """Recheck all fresh immutable sources before any native work starts."""

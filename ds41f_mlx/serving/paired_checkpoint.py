@@ -9,6 +9,11 @@ from copy import deepcopy
 from typing import Any
 from time import perf_counter
 
+from ds41f_mlx.capacity_rejection import (
+    LEASE_UNAVAILABLE, NO_CANDIDATE, PAYLOAD_UNAVAILABLE, REFUSED, RESTORED,
+    RESTORE_FAILED, RETAINED_LEASE_UNAVAILABLE, RETAINED_PAYLOAD_UNAVAILABLE,
+    RETAINED_RESTORE_FAILED,
+)
 from .capacity import TEXT_QUALIFIED_ENVELOPE
 
 
@@ -237,6 +242,7 @@ class PairedCheckpointAuthority:
         # particular, NEVER turn an exact N hit into N-1 by recurrent trimming.
         lookup_t0 = perf_counter()
         restore_s = 0.
+        outcome, candidate = NO_CANDIDATE, None
         if timings is not None:
             timings.update(cache_lookup_s=0., paired_restore_s=0.)
         eligible = list(prompt[:-2])
@@ -244,16 +250,28 @@ class PairedCheckpointAuthority:
             blocks, C = self.paged.get_computed_blocks(eligible, extra_key_ranges=image_ranges(images))
             if not blocks:
                 break
+            # A candidate frontier is not a restored frontier. Record it before
+            # any admission callback so a refusal states what was available.
+            outcome = PAYLOAD_UNAVAILABLE
+            candidate = C
+            if timings is not None:
+                timings['candidate_frontier'] = C
             block = blocks[-1]
             key = block.block_hash
             checkpoint = self._payloads.get(key)
             leased = self.paged.acquire_cached_block(block.block_id, key)
             if leased is None:
+                outcome = LEASE_UNAVAILABLE
                 break
             try:
                 if checkpoint is not None and len(checkpoint.tokens) == C:
                     if admit is not None:
-                        admit(checkpoint)
+                        try:
+                            admit(checkpoint)
+                        except BaseException:
+                            if timings is not None:
+                                timings['cache_outcome'] = REFUSED
+                            raise
                     try:
                         if observe is not None:
                             try:
@@ -273,15 +291,18 @@ class PairedCheckpointAuthority:
                             if timings is not None:
                                 timings.update(paired_restore_s=restore_s,
                                                cache_lookup_s=perf_counter()-lookup_t0-restore_s)
+                        if timings is not None:
+                            timings['cache_outcome'] = RESTORED
                         return target, rings, tokens
                     except (ValueError, TypeError, AttributeError, IndexError):
-                        pass
+                        outcome = RESTORE_FAILED
             finally:
                 self.paged.release_for_eviction([block.block_id])
             # Missing/invalid pair cannot restore target alone. Invalidate the
             # indexed candidate, then let upstream select a shorter root tail.
             self.paged.evict(key)
         if timings is not None:
+            timings['cache_outcome'] = outcome
             timings.update(paired_restore_s=restore_s,
                            cache_lookup_s=perf_counter()-lookup_t0-restore_s)
         return None
@@ -292,23 +313,40 @@ class PairedCheckpointAuthority:
         Upstream's bounded root-tail hint table may forget a still-live pinned
         block. Its hash/refcount lease remains the sole physical authority.
         """
+        def note(outcome):
+            if timings is not None:
+                timings['cache_outcome'] = outcome
         t0 = perf_counter()
         if lease is None:
+            note(RETAINED_LEASE_UNAVAILABLE)
             raise RuntimeError('canonical session pair is not retained; no replay')
         block_id, key = lease
         checkpoint = self._payloads.get(key)
         block = self.paged.acquire_cached_block(block_id, key)
         if block is None:
+            note(RETAINED_LEASE_UNAVAILABLE)
             raise RuntimeError('canonical session pair lease lost; no replay')
         try:
             if checkpoint is None:
+                note(RETAINED_PAYLOAD_UNAVAILABLE)
                 raise RuntimeError('canonical paired payload missing; no replay')
+            if timings is not None:
+                timings['candidate_frontier'] = len(checkpoint.tokens)
             if admit is not None:
-                admit(checkpoint)
+                try:
+                    admit(checkpoint)
+                except BaseException:
+                    note(REFUSED)
+                    raise
             if observe is not None:
                 observe('RESTORING')
             restore_t0 = perf_counter()
-            result = checkpoint.restore(self.identity, prompt, self.mx, images)
+            try:
+                result = checkpoint.restore(self.identity, prompt, self.mx, images)
+            except BaseException:
+                note(RETAINED_RESTORE_FAILED)
+                raise
+            note(RESTORED)
             if timings is not None:
                 timings.update(cache_lookup_s=restore_t0-t0, paired_restore_s=perf_counter()-restore_t0)
             return result

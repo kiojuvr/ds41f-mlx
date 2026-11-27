@@ -53,6 +53,10 @@ def vision_capacity(checkpoint: Path):
                 max_request_pixels=None if sequential_pixels else MAX_REQUEST_PIXELS,
                 source_pixel_validation='sequential_per_image' if sequential_pixels else 'aggregate_fresh',
                 max_request_patches=MAX_REQUEST_PATCHES,
+                # An image-count limit cannot bound patch work; publish the
+                # fresh-workload budget the refusal codes refer to explicitly.
+                fresh_workload_budget=dict(patches=MAX_REQUEST_PATCHES,
+                    pixels=None if sequential_pixels else MAX_REQUEST_PIXELS),
                 pixel_patch_budget_scope=('fresh_patches_with_complete_pair' if sequential_pixels
                                           else 'fresh_pixels_and_patches_with_complete_pair'),
                 historical_discount_qualified=True,

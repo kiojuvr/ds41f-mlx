@@ -34,8 +34,44 @@ PROTOCOL_TYPES = {
 
 
 class RequestError(Exception):
-    def __init__(self, message: str, status_code: int = 400, code: str | None = None) -> None:
+    def __init__(self, message: str, status_code: int = 400, code: str | None = None,
+                 details: dict | None = None) -> None:
         super().__init__(message); self.status_code = status_code; self.code = code
+        self.details = details
+
+
+def capacity_error_message(record) -> str:
+    """Content-free client message; the remedy travels with the error object."""
+    from ds41f_mlx.capacity_rejection import REMEDIATION
+    return f'{record.error}; {REMEDIATION}'
+
+
+def capacity_error_details(code: str, metadata: dict | None) -> dict:
+    """Bounded refusal fields shared by both protocols and both transports."""
+    from ds41f_mlx.capacity_rejection import REMEDIATION, RETRYABLE, bounded_diagnostic
+    metadata = metadata or {}
+    details = dict(code=code, retryable=RETRYABLE, remediation=REMEDIATION,
+                   capacity=bounded_diagnostic(metadata.get('capacity')))
+    if metadata.get('cache_outcome') is not None:
+        details['cache_outcome'] = metadata['cache_outcome']
+    return details
+
+
+def capacity_error_object(record) -> dict:
+    fields = capacity_error_details(record.error_code, record.error_metadata)
+    fields['message'] = capacity_error_message(record)
+    fields['type'] = 'invalid_request_error'
+    fields['param'] = None
+    return fields
+
+
+def capacity_stream_frames(protocol: str, record) -> tuple[str, ...]:
+    """One machine-readable error event before the stream closes; no success terminator."""
+    fields = capacity_error_object(record)
+    if protocol == 'messages':
+        return (sse_frame('error', json.dumps({'type': 'error', 'error': fields},
+                                              separators=(',', ':'))),)
+    return (sse_frame(None, json.dumps({'error': fields}, separators=(',', ':'))),)
 
 
 def load_v41_tokenizer(recipe_path: Path = DEFAULT_RECIPE) -> Any:
@@ -323,7 +359,11 @@ def create_app(*, backend: DeepSeekRecipeRuntimeBackend | None = None, recipe_pa
     async def request_error_handler(_request: Request, exc: RequestError) -> Response:
         error_type = 'internal_error' if exc.status_code >= 500 else 'invalid_request_error'
         code = exc.code or ({400:'invalid_profile_request',404:'session_not_live',409:'session_conflict'}.get(exc.status_code,'request_failed') if local_mtp else error_type)
-        return JSONResponse(status_code=exc.status_code, content={'error': {'message': code if local_mtp else str(exc), 'type': error_type, 'param': None, 'code': code}})
+        error = {'message': code if local_mtp else str(exc), 'type': error_type, 'param': None, 'code': code}
+        if exc.details:
+            # Only bounded refusal facts (already allowlisted) extend the object.
+            error.update(exc.details)
+        return JSONResponse(status_code=exc.status_code, content={'error': error})
 
     @app.exception_handler(ValueError)
     async def value_error_handler(_request: Request, exc: ValueError) -> Response:

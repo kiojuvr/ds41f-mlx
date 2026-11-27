@@ -17,6 +17,7 @@ from omlx.request import Request, RequestOutput, RequestStatus, SamplingParams
 from .internal_mtp import InternalMTPQualificationBackend, QualificationSession
 from .paired_checkpoint import PairedCheckpointAuthority
 from .capacity import context_envelope, validate_ordinary_capacity
+from ds41f_mlx.capacity_rejection import COVERAGE, CapacityRejection
 from ds41f_mlx.observability import phase, metrics, failure
 
 logger = logging.getLogger('ds41f.operator.settlement')
@@ -52,12 +53,36 @@ class ProductionScheduler(Scheduler):
         self.batch_generator = BatchGenerator(*args, **kwargs)
         return self.batch_generator
 
+    @staticmethod
+    def _coverage_rejection(mm, message, frontier, request):
+        """Bounded coverage refusal at the frontier the decision used."""
+        diagnostic = mm.workload_diagnostic(frontier)
+        diagnostic['required_image_frontier'] = request.required_image_frontier
+        return CapacityRejection(COVERAGE, message, diagnostic=diagnostic)
+
+    def _annotate_rejection(self, request, trace, restored, exc):
+        """Attach observed cache context to a refusal before it is recorded."""
+        if not isinstance(exc, CapacityRejection):
+            return
+        exc.annotate(cache_outcome=trace.get('cache_outcome'),
+                     restored_frontier=None if restored is None else len(restored[2]))
+        candidate = trace.get('candidate_frontier')
+        if candidate is not None:
+            exc.annotate(candidate_frontier=candidate)
+        mm = request.prepared.multimodal
+        if mm is not None and 'total_patches' not in exc.diagnostic:
+            frontier = candidate if candidate is not None else (
+                None if restored is None else len(restored[2]))
+            exc.fill(mm.workload_diagnostic(frontier))
+            exc.diagnostic.setdefault('required_image_frontier', request.required_image_frontier)
+
     def _schedule_waiting(self):
         if self.running or not self.waiting:
             return [], []
         request = self.waiting.popleft()
         rec, trace = request.execution, request.trace
         primary_failed = False
+        restored = None
         def capture(target, rings, tokens):
             request.prompt_checkpoint = self.checkpoints.capture(target, rings, tokens, request.image_identities)
         try:
@@ -79,10 +104,17 @@ class ProductionScheduler(Scheduler):
                         if numerical_profile() != 'flash-1017-pre-woa-fp8-v1':
                             raise ValueError('aggregate image patch budget exceeded (unqualified numerical profile)')
                         C = len(checkpoint.tokens)
+                        trace['candidate_frontier'] = C
+                        trace['failure_stage'] = 'historical_image_coverage'
                         mm.validate_prefix(C, list(checkpoint.images))
                         if C < request.required_image_frontier:
-                            raise ValueError('historical image pair unavailable; image replay/re-encode forbidden')
+                            raise self._coverage_rejection(mm,
+                                'historical image pair unavailable; image replay/re-encode forbidden', C, request)
+                        trace['failure_stage'] = 'fresh_vision_workload'
                         mm.validate_workload(C)
+                        # Layout/byte qualification below is admission evidence,
+                        # not a chargeable fresh-workload capacity decision.
+                        trace['failure_stage'] = 'admission'
                         # Include the pinned five-position speculative block,
                         # not only the canonical output reservation.
                         end = len(request.prompt_token_ids) + self.backend.request_max_tokens(request.prepared) + 5
@@ -115,7 +147,8 @@ class ProductionScheduler(Scheduler):
             if logical is not None and logical.canonical and tuple(rec.canonical) != logical.canonical:
                 raise RuntimeError('canonical session pair unavailable or mismatched; prompt replay forbidden')
             if request.prepared.multimodal is not None:
-                trace['failure_stage'] = 'historical_image'
+                restored_frontier = None if restored is None else len(rec.canonical)
+                trace['failure_stage'] = 'historical_image_coverage'
                 request.prepared.multimodal.validate_prefix(len(rec.canonical),
                     [s for s in request.image_identities if s['start'] < len(rec.canonical)])
                 # Wire age is not a numerical input. Independent Messages may
@@ -126,10 +159,16 @@ class ProductionScheduler(Scheduler):
                     ((restored is None and not rec.canonical and rec.cache is None and rec.rings is None)
                      or (restored is not None and bool(rec.canonical))))
                 if len(rec.canonical) < request.required_image_frontier and not reconstruct_messages:
-                    raise ValueError('historical image pair unavailable; image replay/re-encode forbidden')
-                request.prepared.multimodal.validate_workload(len(rec.canonical))
+                    raise self._coverage_rejection(request.prepared.multimodal,
+                        'historical image pair unavailable; image replay/re-encode forbidden',
+                        restored_frontier, request)
+                trace['failure_stage'] = 'fresh_vision_workload'
+                # A genuine no-restoration refusal states the restored frontier
+                # as absent; zero would be indistinguishable from a cache hit.
+                request.prepared.multimodal.validate_workload(restored_frontier)
                 # Validate every fresh source before _start can create native
                 # state. Preparation already decoded these immutable bytes.
+                trace['failure_stage'] = 'vision_preparation'
                 request.prepared.multimodal.validate_sources(len(rec.canonical))
             request.cached_tokens = trace['cached_tokens'] = len(rec.canonical)
             request.remaining_tokens = request.prompt_token_ids[len(rec.canonical):]
@@ -155,6 +194,10 @@ class ProductionScheduler(Scheduler):
             return [request], []
         except BaseException as exc:
             primary_failed = True
+            try:
+                self._annotate_rejection(request, trace, restored, exc)
+            except BaseException:
+                pass  # diagnostics never replace the admission refusal
             self._retire(request, error=exc)
             return [], []
         finally:
@@ -310,6 +353,15 @@ class ProductionScheduler(Scheduler):
             output = RequestOutput(request_id=request.request_id, finished=True,
                                    finish_reason='error' if error else 'abort' if cancelled else semantic_finish,
                                    error=str(error) if error else None)
+            if isinstance(error, CapacityRejection):
+                # Structured, bounded refusal for the API layer. The failure
+                # record already carries the same numbers, not exception text.
+                record = error.failure_record()
+                output.error_code = error.code
+                output.error_metadata = dict(capacity=record['capacity'],
+                                             remediation=error.remediation)
+                if 'cache_outcome' in record:
+                    output.error_metadata['cache_outcome'] = record['cache_outcome']
             if request.prepared.protocol == 'messages' and (cancelled or rec.poisoned):
                 output.error = str(error or trace.get('recovery_error') or 'Messages request cancelled')
             output.recipe_events = (() if output.error or cancelled else rec.pending_delivery[request.delivery_cursor:])
@@ -620,6 +672,15 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
                         deadline = loop.time() + SSE_HEARTBEAT_INTERVAL
                         continue
                     if output.error:
+                        if output.error_code:
+                            # A deterministic refusal is not a broken stream: one
+                            # machine-readable error event replaces the success
+                            # terminator, and nothing is retried or replayed here.
+                            from .server import capacity_stream_frames
+                            completed = True
+                            for frame in capacity_stream_frames(prepared.protocol, output):
+                                yield frame
+                            break
                         completed = output.finished
                         raise RuntimeError(output.error)
                     for event in output.recipe_events:
@@ -663,6 +724,13 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
                 if output.finished:
                     completed = True
                     if output.error:
+                        if output.error_code:
+                            # 4xx, not 503: the identical input can never execute.
+                            from .server import (RequestError, capacity_error_details,
+                                                 capacity_error_message)
+                            raise RequestError(capacity_error_message(output), 400,
+                                output.error_code,
+                                capacity_error_details(output.error_code, output.error_metadata))
                         raise RuntimeError(output.error)
                     return JSONResponse(output.recipe_response)
         except Exception as exc:
