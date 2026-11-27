@@ -59,6 +59,9 @@ class QualificationSession:
 
 class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
     """Explicit object injection only; no env, request or release MTP selector."""
+    # Item-3 measurement candidate only. Production keeps whole-request Vision
+    # preparation until the residency comparison is decided.
+    vision_embedding_mode = 'eager'
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.max_live_sessions = 1
@@ -216,10 +219,14 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             ids = request.token_ids
             C = len(rec.canonical)
             embeddings = None
+            mode = getattr(self, 'vision_embedding_mode', 'eager')
+            chunked_vision = request.multimodal is not None and mode == 'chunked'
             if request.multimodal is not None:
                 trace['failure_stage'] = 'vision_preparation'
+                trace['vision_embedding_mode'] = mode
                 embeddings = self._encode_new_images(request.multimodal, C)
-                trace.update(vision_encoded_count=len(embeddings.rows), vision_s=embeddings.seconds)
+                if not chunked_vision:
+                    trace.update(vision_encoded_count=len(embeddings.rows), vision_s=embeddings.seconds)
             trace['failure_stage'] = 'native_start'
             # Already proved pre-admission on the event-loop thread. Recheck
             # immediately before mutation under the singleton worker lease.
@@ -263,6 +270,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                             app = DeferredPrefillAppend.create(lm, rec.cache, ids[:end], committed_frontier=C, mx=mx, image_embeddings=embeddings)
                         else:
                             app = DeferredPrefillAppend.continue_from_commit(lm, app.commit_certificate, ids[:end], mx=mx, image_embeddings=embeddings)
+                        plan = getattr(app, 'plan', None)
+                        if plan is not None:
+                            trace['p6_segments'] = trace.get('p6_segments', 0) + len(plan.segments)
                         app.execute_all()
                         if observed:
                             hidden = mx.concatenate([mx.concatenate(taps[i], axis=1) for i in taps], axis=-1)
@@ -290,6 +300,12 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                 # No more suffix segments consume sparse image rows. P6 drops
                 # its own input reference on seal/failure; worker graph/retirement
                 # ownership still covers any pending MLX work on failure.
+                if chunked_vision and embeddings is not None:
+                    trace.update(vision_encoded_count=embeddings.encoded,
+                                 vision_s=embeddings.seconds,
+                                 vision_peak_live_rows=embeddings.peak_live_rows,
+                                 vision_peak_live_bytes=embeddings.peak_live_bytes)
+                    embeddings.close()
                 embeddings = None
             trace['prompt_checkpoint_capture_s'] = capture_s
             trace['suffix_append_s'] = perf_counter()-append_t0-capture_s

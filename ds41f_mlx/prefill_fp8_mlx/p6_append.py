@@ -296,6 +296,7 @@ class DeferredPrefillAppend:
             e_before, d_before = self.E, self.D
             execn.runner.execute_batch(segment.commands, execn.arena)
             self._ack_segment(segment, execn.arena, e_before=e_before, d_before=d_before)
+            self._release_consumed_images(segment.end)
             if segment.mode is SegmentMode.ENCODER_SOURCE_ONLY:
                 execn.manager.retire_row_spans()
                 execn.runner.close()
@@ -380,6 +381,12 @@ class DeferredPrefillAppend:
             self._record_segment(segment, arena, e_before, d_before, retired=False)
             return
         raise P6AppendError("unknown segment mode")
+
+    def _release_consumed_images(self, end: int) -> None:
+        """Let a streaming Vision provider drop rows a sealed segment has consumed."""
+        release = getattr(self.image_embeddings, 'release_before', None)
+        if release is not None:
+            release(end)
 
     def readiness(self) -> bool:
         return (

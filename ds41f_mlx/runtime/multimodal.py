@@ -151,6 +151,21 @@ class MultimodalInput:
             self.release_sources()
             rows.clear()
 
+    def encode_stream(self, model: Any, frontier: int = 0, *, span_encoder=None) -> 'StreamingImageEmbeddings':
+        """Consume fresh sources lazily, one complete image at a time.
+
+        A suffix-segment consumer merges the rows it needs and releases them after
+        the segment. Each image is encoded whole when its first segment runs:
+        tokens are merged by absolute position, so a span that crosses a segment
+        boundary is never split at the encoder and no image is encoded twice.
+        """
+        self.validate_workload(frontier)
+        if span_encoder is None:
+            from ds41f_mlx.runtime.resource_admission import resources_for
+            resources_for(model.language_model).validate_binding(model.language_model)
+        encoder = model.encode_image_span if span_encoder is None else span_encoder
+        return StreamingImageEmbeddings(self, frontier, self._config, encoder)
+
 
 def _encode_span(data: bytes, span: ImageSpan, config: Any, encoder) -> Any:
     """Worker-local patch lifetime, ending only after MLX consumes the graph."""
@@ -189,6 +204,89 @@ class ImageEmbeddings:
             if left < right:
                 h[:, left-start:right-start] = values[left-origin:right-origin].astype(h.dtype)
         return h
+
+
+class StreamingImageEmbeddings:
+    """Fresh image rows encoded per consumed suffix segment, never in bulk.
+
+    The producer owns the request's immutable sources after construction. A
+    consumer calls ``merge(h, start)`` for each segment; only spans overlapping
+    that segment are encoded, whole. ``release_before(position)`` drops rows whose
+    span has been fully consumed, so residency is bounded by the images that
+    overlap the segment being executed plus any span still needed by the next
+    segment. Counters are evidence for the capacity measurement; they never
+    admit or reject a request.
+    """
+
+    def __init__(self, inp: 'MultimodalInput', frontier: int, config: Any, encoder: Any):
+        self._spans = inp.spans
+        self._sources = inp._sources
+        self._config = config
+        self._encoder = encoder
+        self.image_token_id = getattr(config, 'image_token_id', None)
+        self._rows: dict[int, Any] = {}
+        self._encoded: set[int] = set()
+        self.encoded = 0
+        self.seconds = 0.0
+        self.live_rows = 0
+        self.live_bytes = 0
+        self.peak_live_rows = 0
+        self.peak_live_bytes = 0
+        self.closed = False
+
+    def _encode(self, span: ImageSpan) -> Any:
+        data = self._sources.pop(span.start, None)
+        if data is None or sha256(data).hexdigest() != span.digest:
+            raise ValueError('new image source unavailable or changed')
+        try:
+            start = perf_counter()
+            value = _encode_span(data, span, self._config, self._encoder)
+            self.seconds += perf_counter() - start
+        finally:
+            data = None
+        self._rows[span.start] = value
+        self._encoded.add(span.start)
+        self.encoded += 1
+        self.live_rows += 1
+        self.live_bytes += int(value.nbytes)
+        self.peak_live_rows = max(self.peak_live_rows, self.live_rows)
+        self.peak_live_bytes = max(self.peak_live_bytes, self.live_bytes)
+        return value
+
+    def merge(self, h: Any, start: int) -> Any:
+        if self.closed:
+            raise ValueError('streaming image embeddings are closed')
+        end = start + h.shape[1]
+        for span in self._spans:
+            if span.start >= end:
+                break
+            if span.start + span.length <= start:
+                continue
+            values = self._rows.get(span.start)
+            if values is None:
+                values = self._encode(span)
+            left, right = max(start, span.start), min(end, span.start + span.length)
+            if left < right:
+                h[:, left-start:right-start] = values[left-span.start:right-span.start].astype(h.dtype)
+        return h
+
+    def release_before(self, position: int) -> None:
+        """Drop rows fully consumed by a segment ending at ``position``."""
+        for span in self._spans:
+            if span.start + span.length > position:
+                break
+            value = self._rows.pop(span.start, None)
+            if value is not None:
+                self.live_rows -= 1
+                self.live_bytes -= int(value.nbytes)
+        if self.live_rows == 0:
+            self.live_bytes = 0
+
+    def close(self) -> None:
+        self._rows.clear()
+        self._sources.clear()
+        self.live_rows = self.live_bytes = 0
+        self.closed = True
 
 
 def image_bytes(source: Any) -> bytes:

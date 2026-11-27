@@ -1,0 +1,380 @@
+{
+  "checkpoint": "DeepSeek-V4.1-Flash-1017",
+  "host": "Apple M3 Ultra 512 GiB, macOS 26.5.2",
+  "candidate_wheel_sha256": "017ea4fcfa9f17dd5ff552ac5ca7baf110541687d639c98704d6599ce18f5c32",
+  "production_limit_change": null,
+  "guard_rejection": {
+    "error": "invalid image: aggregate image patch budget exceeded",
+    "model_loaded": false
+  },
+  "runs": {
+    "run-02": {
+      "order": [
+        "cold-small:eager",
+        "cold-long-images:eager",
+        "partial-hit:eager",
+        "full-reuse:eager",
+        "cold-small:chunked",
+        "cold-long-images:chunked",
+        "partial-hit:chunked",
+        "full-reuse:chunked"
+      ],
+      "cases": {
+        "cold-small:eager": {
+          "mode": "eager",
+          "prompt_tokens": 193,
+          "images": 1,
+          "patches": 1521,
+          "encoded": 1,
+          "cached_tokens": 0,
+          "p6_segments": 2,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 0.8551052919938229,
+          "mlx_peak_bytes": 310419323106,
+          "footprint_peak_bytes": 312072512832,
+          "host_reserve_min_bytes": 193486585856,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "cold-long-images:eager": {
+          "mode": "eager",
+          "prompt_tokens": 61860,
+          "images": 7,
+          "patches": 33488,
+          "encoded": 7,
+          "cached_tokens": 0,
+          "p6_segments": 7,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 2.6170000419951975,
+          "mlx_peak_bytes": 327756012742,
+          "footprint_peak_bytes": 397849679280,
+          "host_reserve_min_bytes": 107590844416,
+          "host_pressure_min_percent": 25,
+          "swap_events": 0
+        },
+        "partial-hit:eager": {
+          "mode": "eager",
+          "prompt_tokens": 62395,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 2,
+          "cached_tokens": 61862,
+          "p6_segments": 2,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 0.27556529198773205,
+          "mlx_peak_bytes": 310677812700,
+          "footprint_peak_bytes": 372522669248,
+          "host_reserve_min_bytes": 190425645056,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "full-reuse:eager": {
+          "mode": "eager",
+          "prompt_tokens": 62407,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 0,
+          "cached_tokens": 62399,
+          "p6_segments": 2,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 6.832997314631939e-06,
+          "mlx_peak_bytes": 309706878694,
+          "footprint_peak_bytes": 314803234568,
+          "host_reserve_min_bytes": null,
+          "host_pressure_min_percent": null,
+          "swap_events": 0
+        },
+        "cold-small:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 193,
+          "images": 1,
+          "patches": 1521,
+          "encoded": 1,
+          "cached_tokens": 0,
+          "p6_segments": 2,
+          "vision_peak_live_rows": 1,
+          "vision_peak_live_bytes": 1884160,
+          "vision_s": 0.10079812497133389,
+          "mlx_peak_bytes": 310420515046,
+          "footprint_peak_bytes": 312163332032,
+          "host_reserve_min_bytes": 193356152832,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "cold-long-images:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 65710,
+          "images": 7,
+          "patches": 33488,
+          "encoded": 7,
+          "cached_tokens": 0,
+          "p6_segments": 7,
+          "vision_peak_live_rows": 2,
+          "vision_peak_live_bytes": 11837440,
+          "vision_s": 2.584565333032515,
+          "mlx_peak_bytes": 327736212206,
+          "footprint_peak_bytes": 387564622736,
+          "host_reserve_min_bytes": 119139532800,
+          "host_pressure_min_percent": 27,
+          "swap_events": 0
+        },
+        "partial-hit:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 66245,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 2,
+          "cached_tokens": 65712,
+          "p6_segments": 2,
+          "vision_peak_live_rows": 2,
+          "vision_peak_live_bytes": 5355520,
+          "vision_s": 0.27622458297992125,
+          "mlx_peak_bytes": 310689487284,
+          "footprint_peak_bytes": 372479627984,
+          "host_reserve_min_bytes": 190135091200,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "full-reuse:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 66257,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 0,
+          "cached_tokens": 66249,
+          "p6_segments": 2,
+          "vision_peak_live_rows": 0,
+          "vision_peak_live_bytes": 0,
+          "vision_s": 0.0,
+          "mlx_peak_bytes": 309733892514,
+          "footprint_peak_bytes": 314704450256,
+          "host_reserve_min_bytes": null,
+          "host_pressure_min_percent": null,
+          "swap_events": 0
+        }
+      },
+      "overall": {
+        "min_reserve_bytes": 107590844416,
+        "min_pressure_percent": 25,
+        "swap_events": 0,
+        "host_samples": 127,
+        "sample_rows": 193
+      }
+    },
+    "run-03": {
+      "order": [
+        "cold-small:chunked",
+        "cold-long-images:chunked",
+        "partial-hit:chunked",
+        "full-reuse:chunked",
+        "cold-small:eager",
+        "cold-long-images:eager",
+        "partial-hit:eager",
+        "full-reuse:eager"
+      ],
+      "cases": {
+        "cold-small:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 193,
+          "images": 1,
+          "patches": 1521,
+          "encoded": 1,
+          "cached_tokens": 0,
+          "p6_segments": 2,
+          "vision_peak_live_rows": 1,
+          "vision_peak_live_bytes": 1884160,
+          "vision_s": 1.7389147919602692,
+          "mlx_peak_bytes": 310419325378,
+          "footprint_peak_bytes": 312024440904,
+          "host_reserve_min_bytes": 193567522816,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "cold-long-images:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 65710,
+          "images": 7,
+          "patches": 33488,
+          "encoded": 7,
+          "cached_tokens": 0,
+          "p6_segments": 7,
+          "vision_peak_live_rows": 2,
+          "vision_peak_live_bytes": 11837440,
+          "vision_s": 2.599132289935369,
+          "mlx_peak_bytes": 327735008454,
+          "footprint_peak_bytes": 384209456304,
+          "host_reserve_min_bytes": 121228263424,
+          "host_pressure_min_percent": 28,
+          "swap_events": 0
+        },
+        "partial-hit:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 66245,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 2,
+          "cached_tokens": 65712,
+          "p6_segments": 2,
+          "vision_peak_live_rows": 2,
+          "vision_peak_live_bytes": 5355520,
+          "vision_s": 0.27758470800472423,
+          "mlx_peak_bytes": 310687845372,
+          "footprint_peak_bytes": 374546664552,
+          "host_reserve_min_bytes": 190124851200,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "full-reuse:chunked": {
+          "mode": "chunked",
+          "prompt_tokens": 66257,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 0,
+          "cached_tokens": 66249,
+          "p6_segments": 2,
+          "vision_peak_live_rows": 0,
+          "vision_peak_live_bytes": 0,
+          "vision_s": 0.0,
+          "mlx_peak_bytes": 309734626170,
+          "footprint_peak_bytes": 314712678136,
+          "host_reserve_min_bytes": null,
+          "host_pressure_min_percent": null,
+          "swap_events": 0
+        },
+        "cold-small:eager": {
+          "mode": "eager",
+          "prompt_tokens": 193,
+          "images": 1,
+          "patches": 1521,
+          "encoded": 1,
+          "cached_tokens": 0,
+          "p6_segments": 2,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 0.10134125000331551,
+          "mlx_peak_bytes": 310420512094,
+          "footprint_peak_bytes": 311918192560,
+          "host_reserve_min_bytes": null,
+          "host_pressure_min_percent": null,
+          "swap_events": 0
+        },
+        "cold-long-images:eager": {
+          "mode": "eager",
+          "prompt_tokens": 61860,
+          "images": 7,
+          "patches": 33488,
+          "encoded": 7,
+          "cached_tokens": 0,
+          "p6_segments": 7,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 2.6526769579504617,
+          "mlx_peak_bytes": 327757215810,
+          "footprint_peak_bytes": 399715685288,
+          "host_reserve_min_bytes": 105730588672,
+          "host_pressure_min_percent": 25,
+          "swap_events": 0
+        },
+        "partial-hit:eager": {
+          "mode": "eager",
+          "prompt_tokens": 62395,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 2,
+          "cached_tokens": 61862,
+          "p6_segments": 2,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 0.276508416980505,
+          "mlx_peak_bytes": 310679224552,
+          "footprint_peak_bytes": 376171156104,
+          "host_reserve_min_bytes": 190399381504,
+          "host_pressure_min_percent": 41,
+          "swap_events": 0
+        },
+        "full-reuse:eager": {
+          "mode": "eager",
+          "prompt_tokens": 62407,
+          "images": 9,
+          "patches": 37592,
+          "encoded": 0,
+          "cached_tokens": 62399,
+          "p6_segments": 2,
+          "vision_peak_live_rows": null,
+          "vision_peak_live_bytes": null,
+          "vision_s": 7.0420210249722e-06,
+          "mlx_peak_bytes": 309707694402,
+          "footprint_peak_bytes": 314684707440,
+          "host_reserve_min_bytes": null,
+          "host_pressure_min_percent": null,
+          "swap_events": 0
+        }
+      },
+      "overall": {
+        "min_reserve_bytes": 105730588672,
+        "min_pressure_percent": 25,
+        "swap_events": 0,
+        "host_samples": 133,
+        "sample_rows": 199
+      }
+    }
+  },
+  "cold_long_images": {
+    "eager": {
+      "mlx_peak_GiB": [
+        305.25,
+        305.25
+      ],
+      "footprint_peak_GiB": [
+        370.53,
+        372.26
+      ],
+      "host_reserve_min_GiB": [
+        100.2,
+        98.5
+      ],
+      "host_pressure_min": [
+        25,
+        25
+      ],
+      "peak_live_rows": [
+        null,
+        null
+      ],
+      "peak_live_bytes": [
+        null,
+        null
+      ]
+    },
+    "chunked": {
+      "mlx_peak_GiB": [
+        305.23,
+        305.23
+      ],
+      "footprint_peak_GiB": [
+        360.95,
+        357.82
+      ],
+      "host_reserve_min_GiB": [
+        111.0,
+        112.9
+      ],
+      "host_pressure_min": [
+        27,
+        28
+      ],
+      "peak_live_rows": [
+        2,
+        2
+      ],
+      "peak_live_bytes": [
+        11837440,
+        11837440
+      ]
+    }
+  }
+}

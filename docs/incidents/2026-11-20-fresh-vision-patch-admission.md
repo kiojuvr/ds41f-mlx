@@ -2,7 +2,7 @@
 
 **Status: unresolved.** We identified the condition that triggered the rejections. We do not yet know what changed after the preceding successful request, what error the client received, or which component should handle a permanent fix. We did not restart the service, change the configuration or limits, or replay production requests. All times are JST.
 
-**Source-only mitigation, not a closure.** Countermeasures 1 and 2 below are implemented in this checkout, together with the minimal reproduction and regression tests requested by countermeasure 4; see [implementation status](#implementation-status-source-only). Nothing was deployed and the incident requests were not replayed. A read-only comparison now identifies the deployed source identity exactly, and a real Harness client recognises the new refusal without resubmitting it while treating the old delivery path as a retryable transport failure; see [deployed-source and real-client verification](#deployed-source-and-real-client-verification). The incident stays unresolved because the deployed installation does not contain the countermeasure, the incident's own client configuration and history changes were not captured, and item 3 has not started; no limit changed.
+**Source-only mitigation, not a closure.** Countermeasures 1 and 2 below are implemented in this checkout, together with the minimal reproduction and regression tests requested by countermeasure 4; see [implementation status](#implementation-status-source-only). Item 3's chunked-embedding candidate is implemented and measured with the real model, and the 36,864-patch guard is retained; see [item 3 measurement](#item-3-candidate-and-measurement). Nothing was deployed and the incident requests were not replayed. A read-only comparison now identifies the deployed source identity exactly, and a real Harness client recognises the new refusal without resubmitting it while treating the old delivery path as a retryable transport failure; see [deployed-source and real-client verification](#deployed-source-and-real-client-verification). The incident stays unresolved because the deployed installation does not contain the countermeasure, the incident's own client configuration and history changes were not captured, and no capacity envelope replaces the guard; no limit changed.
 
 ## Impact and observations
 
@@ -39,8 +39,9 @@ To close the incident, reproduce and explain the failure path, verify that users
 
 ## Proposed countermeasures
 
-**Items 1, 2 and 4 are implemented in this checkout; item 3 is not started.**
-Nothing below assumes a cause or changes the status above. Items are ordered by
+**Items 1, 2 and 4 are implemented in this checkout; item 3's candidate is
+implemented and measured, and its guard is retained.** Nothing below assumes a
+cause or changes the status above. Items are ordered by
 how much of the incident's own evidence each one unlocks. Line numbers are this
 checkout's; the deployed installation is a separate source identity, so each
 code-level statement here needs the same confirmation the record already asks of
@@ -273,8 +274,39 @@ a successful continuation by shrinking input in place — the session's canonica
 history is fixed — so the remediation remains a new conversation with a text
 handoff, and a reduced first turn is shown to be admissible by the test.
 
-**Item 3** is unchanged: chunked embeddings, the wired-limit lease, and replacing the
-guard with a measured envelope remain open, and no memory measurement was taken.
+**Item 3 — chunked embeddings and residency (acceptance met in source, guard
+retained).** The candidate is implemented but not selected in production: a
+`MultimodalInput.encode_stream` producer encodes one complete image when a suffix
+segment first needs it, merges only that segment's positional slice, and releases the
+row after the segment that ends the span; P6 calls the release after each sealed
+segment. Model-free tests show every image is encoded whole and exactly once even
+when its span crosses a planned segment boundary, that chunked merging equals the
+eager rows, and that failure/close releases sources and rows. Production remains
+`vision_embedding_mode == 'eager'`.
+
+With the guard retained, two real-model runs on Flash-1017 (mode order reversed
+between runs) measured a 61,860-token cold request with seven spread 1280×720 images
+(33,488 patches, seven P6 segments), a partial hit restoring 61,862 tokens plus two
+fresh images, and a full reuse. MLX peak was unchanged (305.25 vs 305.23 GiB cold;
+289.34 vs 289.35 GiB partial); chunked embedding residency fell from seven rows
+(~41.4 MiB) to two rows (11.8 MiB); process footprint peak fell by ~10–14 GiB and the
+host reserve proxy rose by ~10–14 GiB in the cold long-context case, consistently in
+both mode orders. Host pressure free reached 25% (no swap) in both modes, driven by
+the long-context cold request rather than embedding rows. An eighth large image
+(38,272 patches) is still rejected before model load. The guard therefore stays: the
+measured benefit does not provide the envelope a replacement needs. Full method,
+evidence and caveats: [item 3 measurement record](../../artifacts/chunked-embedding-residency/report.md).
+
+Decisions recorded while implementing item 3: keep the guard; keep chunking opt-in
+for qualification rather than a production default; keep the coverage refusal rather
+than re-encoding uncovered historical images (measured restoration overlap is
+already host-tight, and re-encoding would add Vision work outside the fresh budget
+without restoring the canonical identity/lease); the wired-limit lease remains a
+set/restore, not an admission reservation.
+
+Remaining for a future capacity change: measure a replacement envelope across
+long-context prefills, partial restoration and checkpoint capture, not only
+embedding rows; this record intentionally does not do that.
 
 ### Deployed-source and real-client verification
 
@@ -318,6 +350,24 @@ are not proven to have been automatic retries; the end-to-end task carried no im
 so image-carrying admission is covered by the regression tests rather than by this
 client run.
 
+### Item 3 candidate and measurement
+
+Full method, evidence and caveats: [chunked-embedding residency record](../../artifacts/chunked-embedding-residency/report.md).
+
+- Candidate: `encode_stream` / `StreamingImageEmbeddings`, a P6 release hook, and an
+  opt-in `vision_embedding_mode`; production stays eager and every admission limit is
+  unchanged ([test_chunked_vision_embeddings.py](../../tests/test_chunked_vision_embeddings.py),
+  5 passing; focused Vision/admission regression 210 passing plus two known
+  environment-profile failures).
+- Real-model measurement (two runs, mode order reversed): cold 61,860-token request
+  with seven spread images and 33,488 patches; partial hit restoring 61,862 tokens
+  plus two fresh images; full reuse. Chunked rows 2 / 11.8 MiB versus 7 / ~41.4 MiB;
+  MLX peak unchanged; process footprint peak and host reserve improved by ~10–14 GiB
+  in the cold case; no swap; pressure free reached 25%.
+- Guard retained: a 38,272-patch request is rejected before model load. The
+  measurements show embedding residency is not the peak driver and chunking alone
+  does not justify replacing the guard.
+
 ### Non-fixes
 
 Unchanged: raising the limit, repeating the request, restarting the service and
@@ -329,7 +379,7 @@ client.
 
 The minimal reproduction for item 4 was built first and landed as a regression test
 in the same change set as items 1 and 2, so the next occurrence is decidable and
-actionable. The deployed-source comparison and real-client verification are now done
-for the delivery shape; deploying the countermeasure, observing a real image-carrying
-request with it installed, and any capacity change stay separate decisions, and item
-3 starts only once the measurements its acceptance requires exist.
+actionable. The deployed-source comparison and real-client verification are done for
+the delivery shape, and item 3's candidate is measured with its guard retained.
+Deploying the countermeasure, observing a real image-carrying request with it
+installed, and any capacity change stay separate decisions.

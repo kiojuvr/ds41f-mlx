@@ -476,6 +476,8 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
             return model.get_input_embeddings(ids, pixel_values=patches,
                 image_grids=[(height, width)], image_spans=[(0, len(kinds))],
                 image_types=[list(kinds)]).inputs_embeds[0]
+        if getattr(self, 'vision_embedding_mode', 'eager') == 'chunked':
+            return multimodal.encode_stream(model, frontier, span_encoder=encode_span)
         return multimodal.encode_new(model, frontier, span_encoder=encode_span)
 
     def _prefill_tap_start(self, ids, frontier, rings):
