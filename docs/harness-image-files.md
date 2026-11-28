@@ -40,12 +40,15 @@ original scope; current independent Messages reconstruction is governed by
 
 ## Supported operations
 
-The operations below describe current checkout source, not the installed
-Production payload. Bounded listing/quota recovery and retained-allocation
-accounting without a default count cap are **not installed in Production**;
-Production retains upload/delete, its earlier 128-ID/payload-byte storage policy
-and aggregate fresh-pixel guard. See [deployment status](operations.md#visual-session-capacity-and-recovery)
-and the [closed soft-cap campaign](../artifacts/soft-cap-campaign-closeout/report.md).
+The operations below describe current checkout source. The installed Production
+payload was updated to source `f2233ae` on 2026-11-28, so the bounded
+listing/quota recovery, retained-allocation accounting without a default count cap
+and the sequential Flash-1017 source-pixel policy described here are installed
+too; the [deployment record](../artifacts/production-fresh-vision-f2233ae/report.md)
+holds the exact identity and rollback. The aggregate 16,777,216 fresh-pixel guard
+applies only to the `flash` variant. See
+[deployment status](operations.md#visual-session-capacity-and-recovery) and the
+[closed soft-cap campaign](../artifacts/soft-cap-campaign-closeout/report.md).
 
 ### `POST /v1/files`
 
@@ -194,7 +197,7 @@ checks expiry immediately. Request-held snapshots may outlive that sweep.
 | Actual Messages JSON wire bytes | Unchanged 16 MiB |
 | Files-mode image occurrences | 600 including inline images and repeated IDs; independent of persistent storage admission |
 | Resolved encoded image bytes | 64 MiB aggregate; counted per occurrence before base64 expansion |
-| Fresh source pixels | Current ordinary Flash-1017 source: no aggregate source-pixel rejection; sequential 4,194,304-pixel/image validation remains. Installed Production: 16,777,216 aggregate fresh pixels |
+| Fresh source pixels | Current ordinary Flash-1017 source: no aggregate source-pixel rejection; sequential 4,194,304-pixel/image validation remains. Installed Production `f2233ae` publishes `max_request_pixels=null` and `source_pixel_validation=sequential_per_image`; the `flash` variant retains the 16,777,216 aggregate fresh-pixel guard |
 
 `create_app(files_limits=FileLimits(file_bytes=..., count=..., storage_bytes=...))`
 can lower the per-file/retained-allocation ceilings and optionally impose a positive
@@ -229,8 +232,9 @@ bound actual fresh work after validated paired coverage; historical wire flags
 only defer early charges, not execution admission. Current ordinary Flash-1017
 source removes the aggregate 16,777,216 source-pixel rejection because decoded
 CPU buffers are sequential; per-image pixel bounds remain. This
-[scoped source correction](../artifacts/fresh-vision-soft-caps/report.md) is not
-installed in Production and does not change Files or HTTP byte policies.
+[scoped source correction](../artifacts/fresh-vision-soft-caps/report.md) is
+installed in Production as of the `f2233ae` deployment and does not change Files
+or HTTP byte policies.
 Conditional aggregate-patch discount still requires complete compatible historical
 coverage and supported pair layouts. Existing independent Messages reconstruction
 rules are unchanged; no new replay/recovery path is added. Files does not allocate
