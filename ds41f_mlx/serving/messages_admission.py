@@ -29,6 +29,21 @@ def cache_control(value):
         raise ValueError('unsupported cache_control ttl')
 
 
+def eager_input_streaming(value):
+    """Admit the standard fine-grained tool-streaming marker as a no-op.
+
+    The shipped pi-ai Messages transport sets `eager_input_streaming: true` on
+    every tool declaration. The field asks the server to emit tool_use input as
+    fragmented `input_json_delta` events instead of buffering it; the Runtime's
+    native Messages generator already streams fragmented input JSON, and the
+    marker is not model input, so it is validated and ignored by conversion.
+    Reject every non-boolean value so an unsupported streaming control cannot be
+    claimed silently.
+    """
+    if not isinstance(value, bool):
+        raise ValueError('unsupported eager_input_streaming: expected a boolean')
+
+
 def blocks(content):
     if not isinstance(content, list):
         return
@@ -84,9 +99,11 @@ def convert_messages(raw, *, default_reasoning_effort='none', _resolved_payload=
             blocks(message.get('content'))
     blocks(payload.get('system'))
     for tool in payload.get('tools') or []:
-        fields(tool, 'name description input_schema defer_loading cache_control')
+        fields(tool, 'name description input_schema defer_loading cache_control eager_input_streaming')
         if isinstance(tool, dict) and 'cache_control' in tool:
             cache_control(tool['cache_control'])
+        if isinstance(tool, dict) and 'eager_input_streaming' in tool:
+            eager_input_streaming(tool['eager_input_streaming'])
     fields(payload.get('thinking'), 'type budget_tokens')
     fields(payload.get('output_config'), 'effort')
     fields(payload.get('metadata'), 'user_id')

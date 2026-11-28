@@ -34,7 +34,10 @@ transport's standard `cache_control` breakpoints are likewise admitted on system
 text blocks, tool declarations and user content blocks, with the documented
 `{"type":"ephemeral"}` shape and optional `5m`/`1h` TTL, and likewise ignored: the
 runtime's automatic paired prefix cache remains the only reuse authority, and no
-breakpoint reserves, bounds or guarantees a cache hit.
+breakpoint reserves, bounds or guarantees a cache hit. pi-ai's per-tool
+`eager_input_streaming` boolean is also admitted and ignored: the native Messages
+generator already emits fragmented `input_json_delta` events, so the marker changes
+neither conversion nor the wire contract, while a non-boolean value still rejects.
 
 Ordinary Messages additionally implements bounded image Files upload/list/delete and
 user/tool-result file-ID resolution; see [Files API scope](harness-image-files.md).

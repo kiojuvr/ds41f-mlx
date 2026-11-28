@@ -67,7 +67,10 @@ after authoritative conversion. The standard Anthropic prompt-cache
 `cache_control` breakpoint is accepted in its documented ephemeral shape (optional
 `5m`/`1h` TTL) as a no-op: the runtime's automatic paired prefix cache already owns
 reuse, so the marker neither selects a breakpoint nor promises a hit, and an
-unsupported shape still rejects. `parallel_tool_calls=true` does not add an
+unsupported shape still rejects. The per-tool `eager_input_streaming` boolean is
+accepted and ignored for the same reason: the native Messages generator already
+streams fragmented input JSON, so the marker selects no buffering behavior, and a
+non-boolean value still rejects. `parallel_tool_calls=true` does not add an
 execution guarantee. This is a small capability deny-list, not a field allowlist.
 Penalties and seed are preserved by the generation policy; seed is best-effort,
 not deterministic reproduction. Defaults and advertised efforts live in
