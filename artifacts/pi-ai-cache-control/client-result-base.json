@@ -1,0 +1,15 @@
+{
+  "stream": {
+    "events": [
+      "start",
+      "error"
+    ],
+    "terminalError": "{\"type\":\"error\",\"error\":{\"code\":\"fresh_vision_patch_budget\",\"retryable\":false,\"remediation\":\"reduce the images in the conversation history, or start a new conversation with a text handoff\",\"capacity\":{\"image_count\":8,\"covered_images\":0,\"total_patches\":38272,\"fresh_patches\":38272,\"fresh_pixels\":7372800,\"fresh_frontier\":0,\"patch_budget\":36864,\"pixel_budget\":16777216,\"restored_frontier\":null},\"cache_outcome\":\"no_candidate\",\"message\":\"aggregate image patch budget exceeded (fresh Vision workload); reduce the images in the conversation history, or start a new conversation with a text handoff\",\"type\":\"invalid_request_error\",\"param\":null}}",
+    "stopReason": null
+  },
+  "non_stream": {
+    "ok": false,
+    "status": 400,
+    "message": "400 {\"error\":{\"message\":\"aggregate image patch budget exceeded (fresh Vision workload); reduce the images in the conversation history, or start a new conversation with a text handoff\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"fresh_vision_patch_budget\",\"retryable\":false,\"remediation\":\"reduce the images in the conversation history, or start a new conversation with a text handoff\",\"capacity\":{\"image_count\":8,\"covered_images\":0,\"total_patches\":38272,\"fresh_patches\":38272,\"fresh_pixels\":7372800,\"fresh_frontier\":0,\"patch_budget\":36864,\"pixel_budget\":16777216,\"restored_frontier\":null},\"cache_outcome\":\"no_candidate\"}}"
+  }
+}
