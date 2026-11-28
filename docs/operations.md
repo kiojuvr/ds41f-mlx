@@ -12,12 +12,17 @@ It installed the retained `87fc245` Runtime and corrected Recipe 0.2.0. The late
 [authorized SSE heartbeat promotion](../artifacts/production-sse-heartbeat/report.md)
 installed Runtime source **`960036e9`** in the same Production environment,
 without changing Recipe, native GLM, checkpoint, dependencies or client settings.
-It was superseded by the
-[authorized fresh-Vision refusal deployment](../artifacts/production-fresh-vision-f2233ae/report.md),
-which now installs Runtime source **`f2233ae8`** with actionable capacity refusals
-(4xx/SSE reason and remedy), an unchanged 36,864-patch guard, and a verified
-image-carrying Harness E2E; the acceptance Runtime was gracefully stopped and a new
-Runtime-only rollback retains the corrected Recipe. Prior rollbacks are unchanged.
+The [authorized fresh-Vision refusal deployment](../artifacts/production-fresh-vision-f2233ae/report.md)
+superseded it with Runtime source **`f2233ae8`**, actionable capacity refusals
+(4xx/SSE reason and remedy), an unchanged 36,864-patch guard and a verified
+image-carrying Harness E2E. The
+[authorized pi-ai and Files-id promotion](../artifacts/production-4d4a9df/report.md)
+then superseded that with Runtime source **`4d4a9dfe`**: the pi-ai `?beta=true`,
+ephemeral `cache_control` and `eager_input_streaming` admissions plus the aggregate
+unresolved Files-API id rejection, verified through the shipped direct adapter and
+pi-ai transport including a Runtime restart. Each step gracefully stopped the
+acceptance Runtime and retained a verified Runtime-only rollback; prior rollbacks
+are unchanged.
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.
@@ -127,9 +132,9 @@ pressure and swap. Files are process-local/expiry-bounded (installed Production:
 64 MiB retained allocations without a default count cap), not
 purged by offload; inline fallback must fit the smaller Runtime body limit.
 Unavailable attachment bytes require reattachment/operator action. A Runtime
-restart still loses every file ID; checkout source reports all unresolved IDs in
-one `file_not_found` so the shipped adapter can invalidate them within its single
-stale-ID retry, while installed Production still names only the first
+restart still loses every file ID; checkout and installed Production report all
+unresolved IDs in one `file_not_found` so the shipped adapter can invalidate them
+within its single stale-ID retry
 ([Files contract](harness-image-files.md#native-post-v1messages-references)).
 Summaries can
 truncate or fail strict shrink without replacing history. Resource refusals are
@@ -149,11 +154,12 @@ installed Runtime environments for `master` are:
 | Variant | Environment | State / evidence |
 | --- | --- | --- |
 | Original Flash (`flash`) | `/Volumes/SDXC-512/ds41f-0910` | Retained unchanged; 2026-10-22 cleanup snapshot only |
-| Flash-1017 (`flash-1017`) | `/Volumes/SDXC-512/ds41f-1017` | Promoted in place to `f2233ae`; installed admission and image-carrying Harness E2E passed; acceptance process gracefully retired |
+| Flash-1017 (`flash-1017`) | `/Volumes/SDXC-512/ds41f-1017` | Promoted in place to `4d4a9dfe` (2026-11-28); installed admission, image-carrying and pi-ai/Files admission E2E passed; acceptance process gracefully retired |
 
 Flash-1017's current installed admission/acceptance is bound by the
-[fresh-Vision refusal deployment](../artifacts/production-fresh-vision-f2233ae/report.md),
-following the [Runtime-only heartbeat promotion](../artifacts/production-sse-heartbeat/report.md)
+[pi-ai and Files-id promotion](../artifacts/production-4d4a9df/report.md), following
+the [fresh-Vision refusal deployment](../artifacts/production-fresh-vision-f2233ae/report.md),
+the [Runtime-only heartbeat promotion](../artifacts/production-sse-heartbeat/report.md)
 and the [corrected-Recipe retry](../artifacts/production-harness-alpha2-retry/report.md);
 original Flash's older snapshot is **not fresh admission or qualification**.
 Do not reprovision either existing environment. The Flash-1017 build directory

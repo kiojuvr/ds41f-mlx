@@ -1,0 +1,45 @@
+{
+  "port": 8000,
+  "indexPath": "/Volumes/SDXC-512/ds41f-mlx/artifacts/production-4d4a9df/upload-index.json",
+  "terminal": {
+    "type": "completed",
+    "text": "Based on the images provided, here are the descriptions:\n\n**Image a.png:**\n*   **Background:** A solid, uniform blue color.\n*   **Text:** In the middle-left area of the image, the text \"**STALE A**\" is written in a small, white, sans-serif font.\n\n"
+  },
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 404,
+      "body": "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"file_not_found\",\"message\":\"file not found or expired: file_bfff5e31fa67436dbae41eee3b6970c5, file_d84d65c231654588aca5787493ba226e\",\"param\":null}}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 200
+    }
+  ],
+  "uploads": 2,
+  "messages": 2,
+  "indexRecords": [
+    {
+      "attachmentId": "sha256:b9b4d9c8120e65b9731348404d61b8a56dd9681dcd7edefb58c256f137bed704",
+      "fileId": "file_55a692e7385a4724acf8a2cfab4f9d5a",
+      "expiresAt": 1796459975000
+    },
+    {
+      "attachmentId": "sha256:f379e8059b1ae1085f4b2a2f889f15468ef23e8016cd9f9c55a82deafab48d1e",
+      "fileId": "file_95158a0c6ae549c08ca02e596d7809fe",
+      "expiresAt": 1796459975000
+    }
+  ]
+}

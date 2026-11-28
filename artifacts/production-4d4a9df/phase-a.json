@@ -1,0 +1,39 @@
+{
+  "port": 8000,
+  "indexPath": "/Volumes/SDXC-512/ds41f-mlx/artifacts/production-4d4a9df/upload-index.json",
+  "terminal": {
+    "type": "completed",
+    "text": "The two images are simple, solid-colored graphics that appear to be test or placeholder images.\n\n**Image a.png (first image):**\n- **Background:** A flat, uniform blue color fills the entire rectangle.\n- **Text:** The text \"STALE A\" appears in small, white capital letters on the left side"
+  },
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 200
+    }
+  ],
+  "uploads": 2,
+  "messages": 1,
+  "indexRecords": [
+    {
+      "attachmentId": "sha256:b9b4d9c8120e65b9731348404d61b8a56dd9681dcd7edefb58c256f137bed704",
+      "fileId": "file_bfff5e31fa67436dbae41eee3b6970c5",
+      "expiresAt": 1796459803000
+    },
+    {
+      "attachmentId": "sha256:f379e8059b1ae1085f4b2a2f889f15468ef23e8016cd9f9c55a82deafab48d1e",
+      "fileId": "file_d84d65c231654588aca5787493ba226e",
+      "expiresAt": 1796459803000
+    }
+  ]
+}

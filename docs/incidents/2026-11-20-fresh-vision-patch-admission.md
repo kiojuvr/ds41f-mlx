@@ -405,7 +405,7 @@ gracefully stopped.
 
 Full evidence: [deployment and image E2E record](../../artifacts/production-fresh-vision-f2233ae/report.md).
 
-### Separate Files-API stale-id finding (checkout fix, not deployed)
+### Separate Files-API stale-id finding (deployed `4d4a9df`)
 
 The restart/stale-id observation above is recorded as finding
 `fnd_0mwzybjen3r0zzhq6` and handled separately from the patch-budget refusal.
@@ -413,11 +413,16 @@ With the installed `f2233ae` source a `file_not_found` named only the first
 unresolved file ID. The shipped DSH 0.2.2-rc.5 adapter invalidates exactly the IDs
 its provider detail names and permits one stale-ID retry per request, so a
 resumed history holding two stale IDs spent that retry on a partial repair and the
-second request still failed with 404. Checkout source now names every unresolved
-ID in one bounded `file_not_found`, so the same history is invalidated in full and
-the retried request reaches the Runtime's normal refusal instead of a file error.
-File IDs stay process-local: a Runtime restart still requires the client to
-re-upload the images, and this does not add Files persistence.
+second request still failed with 404. Checkout source names every unresolved ID in
+one bounded `file_not_found`, so the same history is invalidated in full and the
+retried request reaches the Runtime's normal refusal instead of a file error. This
+was promoted to Production in source `4d4a9df` and verified against the running
+Runtime with the shipped adapter and a real model: after a restart the Runtime
+returned one rejection naming both stale IDs, the adapter re-uploaded both, and
+the retried request produced a real answer
+([promotion record](../../artifacts/production-4d4a9df/report.md)). File IDs stay
+process-local: a Runtime restart still requires the client to re-upload the
+images, and this does not add Files persistence.
 
 Model-free before/after evidence with the real shipped adapter:
 [stale Files-ID recovery](../../artifacts/stale-file-id-recovery/report.md).
