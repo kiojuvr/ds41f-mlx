@@ -1,0 +1,146 @@
+........................................................................ [  3%]
+........................................................................ [  7%]
+........................................................................ [ 11%]
+........................................................................ [ 15%]
+........................................................................ [ 19%]
+............................................................................... [ 23%]
+........................................................................ [ 27%]
+........................................................................ [ 31%]
+........................................................................ [ 35%]
+........................................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 47%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 59%]
+........................................................................ [ 63%]
+........................................................................ [ 67%]
+........................................................................ [ 71%]
+........................................................................ [ 74%]
+...................................................................................................................... [ 81%]
+........................................................................ [ 85%]
+........................................................................ [ 89%]
+........................................................................ [ 93%]
+................................................................ [ 96%]
+..............................................................           [100%]
+=============================== warnings summary ===============================
+../ds41f-1017/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_context_copy.py::test_actual_dspark_target_rejects_copies_and_feeds_controller[0]
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/api/openai_models.py:269: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    class ResponseFormatJsonSchema(BaseModel):
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:330: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_files_quota_recovery.py: 88 warnings
+tests/test_fresh_vision_patch_admission.py: 20 warnings
+tests/test_historical_image_aggregate.py: 4 warnings
+tests/test_http_encoded_soft_caps.py: 96 warnings
+tests/test_image_files.py: 192 warnings
+tests/test_messages_tool_eager_input_streaming.py: 8 warnings
+tests/test_per_image_expanded_token_admission.py: 8 warnings
+tests/test_per_image_source_pixels.py: 8 warnings
+tests/test_production_mtp.py: 20 warnings
+tests/test_production_sessions.py: 4 warnings
+tests/test_recipe02_messages_serving.py: 64 warnings
+tests/test_request_failure_diagnostics.py: 16 warnings
+tests/test_runtime_capacity.py: 4 warnings
+tests/test_sse_heartbeat.py: 28 warnings
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/fastapi/applications.py:4744: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:334: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:344: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:348: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1835 passed, 1122 warnings, 171 subtests passed in 481.89s (0:08:01)

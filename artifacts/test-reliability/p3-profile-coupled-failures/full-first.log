@@ -1,0 +1,710 @@
+........................................................................ [  3%]
+....................................................FFF................. [  7%]
+........................................................................ [ 11%]
+........................................................................ [ 15%]
+........................................................................ [ 19%]
+............................................................................... [ 23%]
+........................................................................ [ 27%]
+........................................................................ [ 31%]
+........................................................................ [ 35%]
+.........FFFF......F.................................................... [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 47%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 59%]
+........................................................................ [ 63%]
+........................................................................ [ 67%]
+........................................................................ [ 71%]
+........................................................................ [ 74%]
+...................................................................................................................... [ 81%]
+........................................................................ [ 85%]
+........................................................................ [ 89%]
+........................................................................ [ 93%]
+................................................................ [ 96%]
+..............................F...............................           [100%]
+=================================== FAILURES ===================================
+_______ test_actual_dspark_target_rejects_copies_and_feeds_controller[0] _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x32a042c80>, flip = 0
+
+    @pytest.mark.parametrize('flip', [0,1,2])
+    def test_actual_dspark_target_rejects_copies_and_feeds_controller(monkeypatch, flip):
+        from test_compressed_growth import small_model
+        from mlx_lm.generate import BatchGenerator
+        from omlx.patches.mlx_lm_mtp import cache_rollback
+        model = small_model()
+        model.configure_mtp(True,3)
+        bg.apply(); cache_rollback.apply()
+        prompt = [3,4,5,6,7,8]
+        def run():
+            gen = BatchGenerator(model,sampler=lambda lp:mx.argmax(lp,-1),max_tokens=40,
+                prefill_batch_size=1,completion_batch_size=1)
+            gen.insert([prompt],max_tokens=[40])
+            out=[]
+            try:
+                for _ in range(100):
+                    _, responses=gen.next()
+                    for r in responses:
+                        out.append(int(r.token))
+                        if r.finish_reason:
+                            return out
+                pytest.fail('generation did not finish')
+            finally:
+                gen.close()
+        monkeypatch.setattr(cc,'ENABLED',False)
+>       expected=run()
+                 ^^^^^
+
+tests/test_context_copy.py:129: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_context_copy.py:120: in run
+    _, responses=gen.next()
+                 ^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1870: in next
+    return self._next()
+           ^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/mlx_lm_mtp/batch_generator.py:352: in patched_bg_next
+    result = original_bg_next(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1857: in _next
+    self._prompt_batch.prompt(prompts)
+../ds41f-1017/lib/python3.13/site-packages/omlx/scheduler.py:1155: in _patched_ppb_prompt
+    return PromptProcessingBatch._omlx_base_prompt(self, tokens)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1199: in prompt
+    self.model(tokens[:, :n_to_process], cache=self.prompt_cache)
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/mtp.py:179: in __call__
+    result = self._forward(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:1002: in _forward
+    h, pre = layer(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[-0.0658863, 0.428261, -1.31773, ..., -0.0329431, -0.296488, -0.494147],
+         [-0.0861488, 0.559967, -1.7...-0.0142905, 0.0294159],
+         [0.613466, -0.251166, 0.582551, ..., 0.250521, -0.145682, 0.166445]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______ test_actual_dspark_target_rejects_copies_and_feeds_controller[1] _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x35148f8c0>, flip = 1
+
+    @pytest.mark.parametrize('flip', [0,1,2])
+    def test_actual_dspark_target_rejects_copies_and_feeds_controller(monkeypatch, flip):
+        from test_compressed_growth import small_model
+        from mlx_lm.generate import BatchGenerator
+        from omlx.patches.mlx_lm_mtp import cache_rollback
+        model = small_model()
+        model.configure_mtp(True,3)
+        bg.apply(); cache_rollback.apply()
+        prompt = [3,4,5,6,7,8]
+        def run():
+            gen = BatchGenerator(model,sampler=lambda lp:mx.argmax(lp,-1),max_tokens=40,
+                prefill_batch_size=1,completion_batch_size=1)
+            gen.insert([prompt],max_tokens=[40])
+            out=[]
+            try:
+                for _ in range(100):
+                    _, responses=gen.next()
+                    for r in responses:
+                        out.append(int(r.token))
+                        if r.finish_reason:
+                            return out
+                pytest.fail('generation did not finish')
+            finally:
+                gen.close()
+        monkeypatch.setattr(cc,'ENABLED',False)
+>       expected=run()
+                 ^^^^^
+
+tests/test_context_copy.py:129: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_context_copy.py:120: in run
+    _, responses=gen.next()
+                 ^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1870: in next
+    return self._next()
+           ^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/mlx_lm_mtp/batch_generator.py:352: in patched_bg_next
+    result = original_bg_next(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1857: in _next
+    self._prompt_batch.prompt(prompts)
+../ds41f-1017/lib/python3.13/site-packages/omlx/scheduler.py:1155: in _patched_ppb_prompt
+    return PromptProcessingBatch._omlx_base_prompt(self, tokens)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1199: in prompt
+    self.model(tokens[:, :n_to_process], cache=self.prompt_cache)
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/mtp.py:179: in __call__
+    result = self._forward(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:1002: in _forward
+    h, pre = layer(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[-0.0658863, 0.428261, -1.31773, ..., -0.0329431, -0.296488, -0.494147],
+         [-0.0861488, 0.559967, -1.7...-0.0142905, 0.0294159],
+         [0.613466, -0.251166, 0.582551, ..., 0.250521, -0.145682, 0.166445]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______ test_actual_dspark_target_rejects_copies_and_feeds_controller[2] _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x32a6079a0>, flip = 2
+
+    @pytest.mark.parametrize('flip', [0,1,2])
+    def test_actual_dspark_target_rejects_copies_and_feeds_controller(monkeypatch, flip):
+        from test_compressed_growth import small_model
+        from mlx_lm.generate import BatchGenerator
+        from omlx.patches.mlx_lm_mtp import cache_rollback
+        model = small_model()
+        model.configure_mtp(True,3)
+        bg.apply(); cache_rollback.apply()
+        prompt = [3,4,5,6,7,8]
+        def run():
+            gen = BatchGenerator(model,sampler=lambda lp:mx.argmax(lp,-1),max_tokens=40,
+                prefill_batch_size=1,completion_batch_size=1)
+            gen.insert([prompt],max_tokens=[40])
+            out=[]
+            try:
+                for _ in range(100):
+                    _, responses=gen.next()
+                    for r in responses:
+                        out.append(int(r.token))
+                        if r.finish_reason:
+                            return out
+                pytest.fail('generation did not finish')
+            finally:
+                gen.close()
+        monkeypatch.setattr(cc,'ENABLED',False)
+>       expected=run()
+                 ^^^^^
+
+tests/test_context_copy.py:129: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_context_copy.py:120: in run
+    _, responses=gen.next()
+                 ^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1870: in next
+    return self._next()
+           ^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/mlx_lm_mtp/batch_generator.py:352: in patched_bg_next
+    result = original_bg_next(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1857: in _next
+    self._prompt_batch.prompt(prompts)
+../ds41f-1017/lib/python3.13/site-packages/omlx/scheduler.py:1155: in _patched_ppb_prompt
+    return PromptProcessingBatch._omlx_base_prompt(self, tokens)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/mlx_lm/generate.py:1199: in prompt
+    self.model(tokens[:, :n_to_process], cache=self.prompt_cache)
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/mtp.py:179: in __call__
+    result = self._forward(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:1002: in _forward
+    h, pre = layer(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[-0.0658863, 0.428261, -1.31773, ..., -0.0329431, -0.296488, -0.494147],
+         [-0.0861488, 0.559967, -1.7...-0.0142905, 0.0294159],
+         [0.613466, -0.251166, 0.582551, ..., 0.250521, -0.145682, 0.166445]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______ test_block_source_reuse_candidate_tail_lifecycle_matches_m45[0] ________
+
+ratio = 0, monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x357f4d5c0>
+
+    @pytest.mark.parametrize('ratio', [0, 1, 2, 4])
+    def test_block_source_reuse_candidate_tail_lifecycle_matches_m45(ratio, monkeypatch):
+        c = config(ratio)
+        layers = [Block(c, i) for i in range(2)]
+        control = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        owned = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        originals = tuple(map(id, owned))
+        producer = DecodeStateProducer(mx, math)
+        # Every prefix crosses compressor completion, empty/nonempty candidates,
+        # chronological top-k, and window eviction. No cloned executable state.
+        for start in range(9):
+            h = mx.random.normal((1, 1, c.hc_mult, c.dim)).astype(mx.bfloat16)
+            pre = mx.ones((1, 1, c.hc_mult), mx.float32)
+            ch, cp, oh, op = h, pre, h, pre
+            expected_shared, shared = {}, {}
+            for i, layer in enumerate(layers):
+>               ch, cp = layer(ch, cp, control[i], expected_shared, start, None)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_m46_state_production.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[1.01174, 1.26467, -0.0843114, ..., -0.302438, -0.336042, -0.117615]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______ test_block_source_reuse_candidate_tail_lifecycle_matches_m45[1] ________
+
+ratio = 1, monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x358489b00>
+
+    @pytest.mark.parametrize('ratio', [0, 1, 2, 4])
+    def test_block_source_reuse_candidate_tail_lifecycle_matches_m45(ratio, monkeypatch):
+        c = config(ratio)
+        layers = [Block(c, i) for i in range(2)]
+        control = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        owned = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        originals = tuple(map(id, owned))
+        producer = DecodeStateProducer(mx, math)
+        # Every prefix crosses compressor completion, empty/nonempty candidates,
+        # chronological top-k, and window eviction. No cloned executable state.
+        for start in range(9):
+            h = mx.random.normal((1, 1, c.hc_mult, c.dim)).astype(mx.bfloat16)
+            pre = mx.ones((1, 1, c.hc_mult), mx.float32)
+            ch, cp, oh, op = h, pre, h, pre
+            expected_shared, shared = {}, {}
+            for i, layer in enumerate(layers):
+>               ch, cp = layer(ch, cp, control[i], expected_shared, start, None)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_m46_state_production.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[0.0937268, -0.266696, 1.1083, ..., 0.266743, -0.236071, -0.4226]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______ test_block_source_reuse_candidate_tail_lifecycle_matches_m45[2] ________
+
+ratio = 2, monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x357f4d940>
+
+    @pytest.mark.parametrize('ratio', [0, 1, 2, 4])
+    def test_block_source_reuse_candidate_tail_lifecycle_matches_m45(ratio, monkeypatch):
+        c = config(ratio)
+        layers = [Block(c, i) for i in range(2)]
+        control = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        owned = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        originals = tuple(map(id, owned))
+        producer = DecodeStateProducer(mx, math)
+        # Every prefix crosses compressor completion, empty/nonempty candidates,
+        # chronological top-k, and window eviction. No cloned executable state.
+        for start in range(9):
+            h = mx.random.normal((1, 1, c.hc_mult, c.dim)).astype(mx.bfloat16)
+            pre = mx.ones((1, 1, c.hc_mult), mx.float32)
+            ch, cp, oh, op = h, pre, h, pre
+            expected_shared, shared = {}, {}
+            for i, layer in enumerate(layers):
+>               ch, cp = layer(ch, cp, control[i], expected_shared, start, None)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_m46_state_production.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[-0.249799, 0.0902051, 0.152655, ..., -0.0650299, -0.307414, -0.0768536]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______ test_block_source_reuse_candidate_tail_lifecycle_matches_m45[4] ________
+
+ratio = 4, monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x357f4f310>
+
+    @pytest.mark.parametrize('ratio', [0, 1, 2, 4])
+    def test_block_source_reuse_candidate_tail_lifecycle_matches_m45(ratio, monkeypatch):
+        c = config(ratio)
+        layers = [Block(c, i) for i in range(2)]
+        control = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        owned = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
+        originals = tuple(map(id, owned))
+        producer = DecodeStateProducer(mx, math)
+        # Every prefix crosses compressor completion, empty/nonempty candidates,
+        # chronological top-k, and window eviction. No cloned executable state.
+        for start in range(9):
+            h = mx.random.normal((1, 1, c.hc_mult, c.dim)).astype(mx.bfloat16)
+            pre = mx.ones((1, 1, c.hc_mult), mx.float32)
+            ch, cp, oh, op = h, pre, h, pre
+            expected_shared, shared = {}, {}
+            for i, layer in enumerate(layers):
+>               ch, cp = layer(ch, cp, control[i], expected_shared, start, None)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_m46_state_production.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[0.552483, -0.710335, -0.710335, ..., 0.531291, -0.490423, -0.0510857]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_____ test_subordinate_mutation_failure_burns_all_original_objects[after] ______
+
+phase = 'after'
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x357f4f2a0>
+
+    @pytest.mark.parametrize('phase', ['before', 'window', 'tails', 'index', 'compressed', 'after'])
+    def test_subordinate_mutation_failure_burns_all_original_objects(phase, monkeypatch):
+        model, gen = session()
+        # Exercise real packed state-producing block within the 40-layer transaction;
+        # remaining layers are explicit lifecycle doubles, never a shadow cache.
+        ratio = 1 if phase in ('compressed', 'after') else 2
+        c = config(ratio)
+        model.layers[0] = Block(c, 0)
+        producer = gen.target_forward.producer
+        cache = gen.initial_cache
+        objects = tuple(map(id, cache))
+        old_history = gen.current_token_history()
+        def fail(*a, **kw):
+            raise RuntimeError('injected producer failure')
+        if phase == 'before':
+            monkeypatch.setattr(producer, 'block', fail)
+        elif phase == 'window':
+            monkeypatch.setattr(producer, 'compressor', fail)
+        elif phase == 'tails':
+            monkeypatch.setattr(producer, 'indexer', fail)
+        elif phase == 'index':
+            original = producer.indexer
+            def index(*a, **kw):
+                original(*a, **kw)
+                fail()
+            monkeypatch.setattr(producer, 'indexer', index)
+        elif phase == 'compressed':
+            monkeypatch.setattr(producer.math, 'packed_sparse_attention', fail)
+        else:
+            original = producer.block
+            def block(*a, **kw):
+                original(*a, **kw)
+                fail()
+            monkeypatch.setattr(producer, 'block', block)
+        # Real input width, source packed slots and compressor rem match frontier 2.
+        model.embed = lambda ids: mx.ones((*ids.shape, 128), mx.bfloat16)
+        model._config.hc_mult = 2
+        cache[0][1] = producer.math.pack_activation(mx.ones((1, 2, 128), mx.bfloat16))
+        cache[0][2] = producer.math.pack_activation(mx.ones((1, 2//ratio, 128), mx.bfloat16), 4, 16, True)
+        cache[0][3] = producer.math.pack_activation(mx.ones((1, 2//ratio, 128), mx.bfloat16), 4)
+        try:
+            with pytest.raises(RuntimeError, match='injected producer'):
+>               gen.start(3)
+
+tests/test_m46_state_production.py:129: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+ds41f_mlx/runtime/target_generation.py:148: in start
+    self._consume(self.mx.array([self.first_input_token], self.mx.uint32))
+ds41f_mlx/runtime/target_generation.py:119: in _consume
+    consumed, pending = self.target_forward.execute(
+ds41f_mlx/runtime/target_forward.py:125: in execute
+    logits = self.forward(token, cache, frontier)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/runtime/target_forward.py:91: in forward
+    h, pre = self.producer.block(layer, h, pre, cache[i], shared, frontier)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_m46_state_production.py:118: in block
+    original(*a, **kw)
+tests/conftest.py:70: in block
+    return original(self, module, h, pre, cache, shared, start)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/runtime/state_production.py:159: in block
+    h = m.hc_post(self.attention(module.attn, x, cache, shared, start), h, ao, ac)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/runtime/state_production.py:145: in attention
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[0.500633, 0.453559, 1.29738, ..., 0.408704, 0.4687, 0.0594312]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+_______________________ test_connected_current_baseline ________________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x35e23e4a0>
+
+    def test_connected_current_baseline(monkeypatch):
+        from test_compressed_growth import small_model
+        import ast
+        from omlx.patches.deepseek_v41 import language as lang, quantization as quant
+        model = small_model()
+        model.configure_mtp(True,3)
+        def run():
+            cache = model.make_cache()
+            out = [model(mx.array([[3,4,5,6,7,8,9]]), cache=cache, return_hidden=True)[0]]
+            states = []
+            for position in range(7,22):
+                if position == 12:
+                    cache = [c.extract(0) for c in cache]
+                if position in (16,19):
+                    out.append(model(mx.array([[21,22,23,24]]),cache=cache,target_verify=True)[0])
+                    assert model.mtp_partial_rollback(cache,1 if position==16 else 0,3)
+                    states.append([[mx.array(v) if v is not None else None for v in c.cache] for c in cache])
+                out.append(model(mx.array([[3+position%20]]),cache=cache,return_hidden=True)[0])
+            mx.eval(*out,*[v for c in cache for v in c.cache if v is not None])
+            states.append([c.cache for c in cache])
+            return out,states
+>       actual = run()
+                 ^^^^^
+
+tests/test_template_reuse.py:158: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_template_reuse.py:145: in run
+    out = [model(mx.array([[3,4,5,6,7,8,9]]), cache=cache, return_hidden=True)[0]]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/mtp.py:179: in __call__
+    result = self._forward(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:1002: in _forward
+    h, pre = layer(
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:823: in __call__
+    self.attn(x, cache, shared, start, ced_kv=ced_kv, ced_kv_start=ced_kv_start),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py:369: in __call__
+    grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ds41f_mlx/model_execution/activation.py:104: in pre_woa
+    return quantize_pre_woa(x)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = array([[[[-0.0658863, 0.428261, -1.31773, ..., -0.0329431, -0.296488, -0.494147],
+         [-0.0861488, 0.559967, -1.7...0.0470135, 0.629601],
+         [-0.0069704, 0.632339, -0.302743, ..., 0.700557, 0.0554051, 0.431257]]]], dtype=float32)
+
+    def quantize_pre_woa(x):
+        """Post-inverse-RoPE BF16 E4M3 Q/DQ, independent 32-feature blocks."""
+        if x.dtype != mx.bfloat16 or x.shape[-1] % 32:
+>           raise ValueError('pre-wo_a requires BF16 and complete 32-feature blocks')
+E           ValueError: pre-wo_a requires BF16 and complete 32-feature blocks
+
+ds41f_mlx/model_execution/activation.py:89: ValueError
+=============================== warnings summary ===============================
+../ds41f-1017/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:330: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_files_quota_recovery.py: 88 warnings
+tests/test_fresh_vision_patch_admission.py: 20 warnings
+tests/test_historical_image_aggregate.py: 4 warnings
+tests/test_http_encoded_soft_caps.py: 96 warnings
+tests/test_image_files.py: 192 warnings
+tests/test_messages_tool_eager_input_streaming.py: 8 warnings
+tests/test_per_image_expanded_token_admission.py: 8 warnings
+tests/test_per_image_source_pixels.py: 8 warnings
+tests/test_production_mtp.py: 20 warnings
+tests/test_production_sessions.py: 4 warnings
+tests/test_recipe02_messages_serving.py: 64 warnings
+tests/test_request_failure_diagnostics.py: 16 warnings
+tests/test_runtime_capacity.py: 4 warnings
+tests/test_sse_heartbeat.py: 28 warnings
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/fastapi/applications.py:4744: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:334: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:344: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_files_quota_recovery.py: 22 warnings
+tests/test_fresh_vision_patch_admission.py: 5 warnings
+tests/test_historical_image_aggregate.py: 1 warning
+tests/test_http_encoded_soft_caps.py: 24 warnings
+tests/test_image_files.py: 48 warnings
+tests/test_messages_tool_eager_input_streaming.py: 2 warnings
+tests/test_per_image_expanded_token_admission.py: 2 warnings
+tests/test_per_image_source_pixels.py: 2 warnings
+tests/test_production_mtp.py: 5 warnings
+tests/test_production_sessions.py: 1 warning
+tests/test_recipe02_messages_serving.py: 16 warnings
+tests/test_request_failure_diagnostics.py: 4 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_sse_heartbeat.py: 7 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:348: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_m20_generation_dependency.py::test_zero_replay_cancel_removes_owner_and_continues
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/api/openai_models.py:269: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    class ResponseFormatJsonSchema(BaseModel):
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_context_copy.py::test_actual_dspark_target_rejects_copies_and_feeds_controller[0]
+FAILED tests/test_context_copy.py::test_actual_dspark_target_rejects_copies_and_feeds_controller[1]
+FAILED tests/test_context_copy.py::test_actual_dspark_target_rejects_copies_and_feeds_controller[2]
+FAILED tests/test_m46_state_production.py::test_block_source_reuse_candidate_tail_lifecycle_matches_m45[0]
+FAILED tests/test_m46_state_production.py::test_block_source_reuse_candidate_tail_lifecycle_matches_m45[1]
+FAILED tests/test_m46_state_production.py::test_block_source_reuse_candidate_tail_lifecycle_matches_m45[2]
+FAILED tests/test_m46_state_production.py::test_block_source_reuse_candidate_tail_lifecycle_matches_m45[4]
+FAILED tests/test_m46_state_production.py::test_subordinate_mutation_failure_burns_all_original_objects[after]
+FAILED tests/test_template_reuse.py::test_connected_current_baseline - ValueE...
+9 failed, 1826 passed, 1122 warnings, 171 subtests passed in 489.97s (0:08:09)

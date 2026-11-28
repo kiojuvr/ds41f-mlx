@@ -1,0 +1,221 @@
+......F..................F......................F............FF..        [100%]
+=================================== FAILURES ===================================
+______________ test_normal_admission_refuses_before_start[pixel] _______________
+
+fault = 'pixel'
+
+    @pytest.mark.parametrize('fault', ['missing', 'modified', 'identity', 'budget', 'pixel', 'logical', 'target_only', 'intersection', 'chat'])
+    def test_normal_admission_refuses_before_start(fault):
+        from dataclasses import replace
+        scheduler, request = queued()
+        mm = request.prepared.multimodal
+        if fault == 'missing': mm.release_sources()
+        if fault == 'modified': mm._sources[2] = b'changed'
+        if fault in ('identity', 'budget', 'pixel'):
+            field = (dict(digest='changed') if fault == 'identity' else
+                     dict(grid=(200, 200)) if fault == 'budget' else dict(source_pixels=17*1024**2))
+            request.prepared.multimodal = replace(mm, spans=(replace(mm.spans[0], **field),))
+        if fault == 'logical':
+            request.logical_session = NS(canonical=(1,), session_id='lost')
+            scheduler.backend.production_sessions = NS(publish=lambda *a: None)
+        if fault == 'target_only': request.execution.cache = pair(211)[0]
+        if fault == 'intersection':
+            scheduler.checkpoints.acquire = lambda *a, **k: pair(190)[:2] + (request.prompt_token_ids[:190],)
+        if fault == 'chat': request.prepared.protocol = 'chat'
+        scheduler.backend._start = lambda *a, **k: pytest.fail('native start on invalid admission')
+        scheduler._schedule_waiting()
+>       assert not request.native_started
+E       AssertionError: assert not True
+E        +  where True = Request(request_id='step2b', prompt=[0, 128803, 129264, 129264, 129264, 129264, 129264, 129264, 129264, 129264, 129264...che_corruption_retries=0, generation_overflow_retries=0, prefill_oom_retries=0, prefill_eviction_retries=0, tools=None).native_started
+
+tests/test_cold_messages_continuation.py:89: AssertionError
+___________________ test_qualification_miss_admission[pixel] ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1693466d0>
+fault = 'pixel'
+
+    @pytest.mark.parametrize('fault', ['none', 'missing', 'modified', 'patch', 'pixel', 'pair', 'lease'])
+    def test_qualification_miss_admission(monkeypatch, fault):
+        prepared, tokenizer, data, _ = prepare_fixture()
+        scheduler = idle_scheduler()
+        backend = SimpleNamespace(scheduler=scheduler, dependency_identity='identity')
+        mm = prepared.multimodal
+        if fault == 'missing':
+            mm.release_sources()
+        if fault == 'modified':
+            mm._sources[mm.spans[0].start] = b'changed'
+        if fault in ('patch', 'pixel'):
+            field = dict(grid=(200, 200)) if fault == 'patch' else dict(source_pixels=17*1024**2)
+            prepared.multimodal = replace(mm, spans=(replace(mm.spans[0], **field),))
+        if fault == 'pair':
+            publish(scheduler, prepared, len(prepared.token_ids)-2)
+        if fault == 'lease':
+            scheduler.session_leases['retained'] = (0, b'lease')
+        calls = []
+        def observe(backend, request, tokenizer, **kwargs):
+            calls.append('existing observer')
+            request.multimodal.validate_prefix(0, [])
+            request.multimodal.validate_workload(0)
+            assert kwargs['source_bytes'] == data
+            return {}
+        monkeypatch.setattr(tool, 'observe_case_b_n2', observe)
+        reasons = dict(missing='source unavailable', modified='source unavailable', patch='patch budget',
+                       pixel='pixel budget', pair='complete paired miss', lease='logical leases')
+        if fault == 'none':
+            result = tool.observe_cold_messages_n2(backend, prepared, tokenizer, source_bytes=data)
+            assert result['cache_miss']['frontier'] == 0
+            assert result['cache_miss']['hit_identity'] is None
+            assert result['cache_miss']['fresh_patches'] == 1551
+            assert result['cache_miss']['covered_images'] == 0
+            assert calls == ['existing observer']
+        else:
+>           with pytest.raises(ValueError, match=reasons[fault]):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: DID NOT RAISE ValueError
+
+tests/test_cold_messages_reconstruction.py:99: Failed
+__________________ test_partial_hit_pre_native_refusal[pixel] __________________
+
+fault = 'pixel'
+
+    @pytest.mark.parametrize('fault', ['missing', 'digest', 'patch', 'pixel', 'discount', 'owner'])
+    def test_partial_hit_pre_native_refusal(fault):
+        scheduler, request = queued(two_images())
+        mm = request.prepared.multimodal
+        frontier = mm.spans[0].start + mm.spans[0].length
+        later = mm.spans[1]
+        if fault == 'missing': del mm._sources[later.start]
+        if fault == 'digest': mm._sources[later.start] = b'corrupt'
+        if fault in ('patch', 'pixel', 'discount'):
+            # Boundary injections exercise accounting, not positive geometry evidence.
+            if fault == 'discount':
+                mm = replace(mm, spans=(replace(mm.spans[0], grid=(200, 200)), later))
+            else:
+                field = dict(source_pixels=17*1024**2) if fault == 'pixel' else dict(grid=(200, 200))
+                mm = replace(mm, spans=(mm.spans[0], replace(later, **field)))
+            request.prepared.multimodal = mm
+            request.image_identities = tuple(mm.identities())
+        saved = publish(scheduler, request.prepared, frontier)
+        before = ([tuple(v.tobytes() for v in c.cache) for c in saved.target],
+                  [r.keys.tobytes() for r in saved.rings])
+        if fault == 'owner': request.execution.owner = NS()
+        scheduler.backend._start = lambda *a, **k: pytest.fail('invalid work entered native start')
+        scheduler._schedule_waiting()
+>       assert not request.native_started
+E       AssertionError: assert not True
+E        +  where True = Request(request_id='step2b', prompt=[0, 128803, 129264, 129264, 129264, 129264, 129264, 129264, 129264, 129264, 129264...che_corruption_retries=0, generation_overflow_retries=0, prefill_oom_retries=0, prefill_eviction_retries=0, tools=None).native_started
+
+tests/test_partial_messages_reconstruction.py:91: AssertionError
+________________ test_current_native_resource_identity_positive ________________
+
+installed_test_variant = CheckpointVariant(name='flash-1017', revision='1bae0e1088993b9b82de08f59de5be5a34e42170', numerics='flash-1017-pre-woa-fp8-v1', inventory_sha256='6f72f6259eae6d8ae64eb4d2c6707f9c6568b1b146e672f9a953570756c7c1d6')
+
+    def test_current_native_resource_identity_positive(installed_test_variant):
+        # The session fixture executes strict installed MTP admission, not the retired
+        # OFF/Recipe 0.1 Python-source pin. No checkpoint payload is read.
+>       assert installed_test_variant.name == 'flash'
+E       AssertionError: assert 'flash-1017' == 'flash'
+E         
+E         - flash
+E         + flash-1017
+
+tests/test_m47_resource_admission.py:24: AssertionError
+____________ test_actual_installed_transformers_import_order[False] ____________
+
+early = False
+
+    @pytest.mark.parametrize('early', [False, True])
+    def test_actual_installed_transformers_import_order(early):
+        code = f'''
+    import sys, json
+    sys.path.append({str(ROOT)!r})
+    from tools.qualify_transformers_import_order import characterize
+    print(json.dumps(characterize(early={early!r}), default=str))
+    '''
+>       result = subprocess.run([sys.executable, '-I', '-B', '-c', code],
+            text=True, capture_output=True, check=True)
+
+tests/test_partial_diagnostic_admission.py:22: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = True, timeout = None, check = True
+popenargs = (['/Volumes/SDXC-512/ds41f-1017/bin/python', '-I', '-B', '-c', "\nimport sys, json\nsys.path.append('/private/tmp/ds41....qualify_transformers_import_order import characterize\nprint(json.dumps(characterize(early=False), default=str))\n"],)
+kwargs = {'text': True, 'stdout': -1, 'stderr': -1}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output & stderr attributes if those streams
+        were captured.
+    
+        If timeout (seconds) is given and the process takes too long,
+         a TimeoutExpired exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+>               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/Volumes/SDXC-512/ds41f-1017/bin/python', '-I', '-B', '-c', "\nimport sys, json\nsys.path.append('/private/tmp/ds41f-p3-before')\nfrom tools.qualify_transformers_import_order import characterize\nprint(json.dumps(characterize(early=False), default=str))\n"]' returned non-zero exit status 1.
+
+/opt/homebrew/Cellar/python@3.13/3.13.15/Frameworks/Python.framework/Versions/3.13/lib/python3.13/subprocess.py:577: CalledProcessError
+=========================== short test summary info ============================
+FAILED tests/test_cold_messages_continuation.py::test_normal_admission_refuses_before_start[pixel]
+FAILED tests/test_cold_messages_reconstruction.py::test_qualification_miss_admission[pixel]
+FAILED tests/test_partial_messages_reconstruction.py::test_partial_hit_pre_native_refusal[pixel]
+FAILED tests/test_m47_resource_admission.py::test_current_native_resource_identity_positive
+FAILED tests/test_partial_diagnostic_admission.py::test_actual_installed_transformers_import_order[False]
+5 failed, 60 passed in 206.26s (0:03:26)

@@ -1,0 +1,5 @@
+installed variant: flash-1017 | flash-1017-pre-woa-fp8-v1
+flash-1017 | source_pixel_validation: sequential_per_image | max_request_pixels: None | fresh_workload_budget: {'patches': 36864, 'pixels': None}
+flash | source_pixel_validation: aggregate_fresh | max_request_pixels: 16777216 | fresh_workload_budget: {'patches': 36864, 'pixels': 16777216}
+flash-1017 | injected 17,777,216-pixel span -> accepted (aggregate guard absent by design) | sequential_pixel_validation: True
+flash | injected 17,777,216-pixel span -> refused: fresh_vision_pixel_budget | sequential_pixel_validation: False
