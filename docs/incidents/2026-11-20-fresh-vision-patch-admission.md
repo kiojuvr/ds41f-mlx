@@ -405,6 +405,49 @@ gracefully stopped.
 
 Full evidence: [deployment and image E2E record](../../artifacts/production-fresh-vision-f2233ae/report.md).
 
+### Future client-side proposal (recorded 2026-11-28, not implemented)
+
+The deployed Runtime now answers the incident condition, but the investigation's
+remaining blind spot is the client side. The following proposal is recorded only;
+no Harness bundle, client log, Runtime protocol change or adapter change was made
+in this session, and none should be read as current behavior.
+
+**Proposal: a ds41f-specific DeepSeek Harness bundle with a content-free failure
+log.** Three separable pieces:
+
+1. **Client policy (A案).** A ds41f-scoped bundle that reads
+   `/health`/`/v1/models` capability metadata (including `fresh_workload_budget`
+   and `historical_images_require_paired_cache`), sizes image offload to the
+   Runtime's fresh-workload budget, treats a likely cache miss (new session/prefix
+   change) conservatively, surfaces `fresh_vision_patch_budget` and
+   `historical_image_coverage` as a new-conversation-with-text-handoff action
+   instead of an automatic retry, and recovers Files-API stale ids after a Runtime
+   restart. The Runtime stays a standard Messages endpoint.
+2. **Content-free client failure log (official-API request-log analogue).** A
+   local-only, bounded JSONL ring under `$DSH_HOME/logs` recording: time,
+   session/turn/step/attempt, effective provider/model/settings identity, HTTP
+   status, provider `code`/`type`, Runtime request id, retry decisions
+   (provider/agent/stale-file), usage and cache tokens, message count and image
+   count/bytes, a normalized-history digest, and offload/compaction events. Never
+   prompts, image bytes, tool output, credentials or headers. This is what would
+   have answered the incident's open questions: whether the twelve failures were
+   automatic retries, what changed in the history, and which error body was
+   received.
+3. **Correlation prerequisites.** The Runtime currently returns
+   `X-DS41F-Request-ID` only on streaming responses; extending it to every response
+   (and optionally the error object) is a small Runtime change. The direct DSH
+   adapter also collapses provider errors to `INVALID_REQUEST` and drops the
+   provider `code`, status and response headers; preserving them on the failure
+   object is a small adapter change needed for deterministic plugin behavior.
+
+Acceptance sketch for a later authorized session: content-free log tests and
+rotation; a live under-guard image request, a cold eight-image refusal, and the
+restart/stale-file case each traceable to the Runtime failure record by request id;
+no prompt/image bytes in the log; and no automatic resubmission. Privacy and
+retention are local-only and bounded by default; uploading such logs is a separate
+decision. This proposal mitigates, but does not retroactively recover, the
+2026-11-20 client state.
+
 ### Non-fixes
 
 Unchanged: raising the limit, repeating the request, restarting the service and
