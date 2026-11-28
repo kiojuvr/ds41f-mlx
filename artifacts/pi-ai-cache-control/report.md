@@ -116,9 +116,12 @@ Raw: [`client-result-base.json`](client-result-base.json),
   fixture is over the fresh-Vision budget by design, a sub-budget request would
   require native generation, and no model was loaded. It also does not establish
   pi-ai **tool** compatibility: a pi-ai request that declares tools additionally
-  sends `eager_input_streaming: true` on every tool definition, which Messages
-  admission still rejects; that blocker is recorded as
-  `fnd_0mx00akl2hyd1atzn` rather than widened into this change.
+  sends `eager_input_streaming: true` on every tool definition; the captured
+  envelope is [`tool-request-body.json`](tool-request-body.json)
+  ([`probe-tools.mjs`](probe-tools.mjs)) and the exact admission result is
+  [`tool-admission-rejection.txt`](tool-admission-rejection.txt)
+  (`unsupported Messages fields: eager_input_streaming`). That blocker is recorded
+  as `fnd_0mx00akl2hyd1atzn` rather than widened into this change.
 - Does **not** deploy: installed `f2233ae` still rejects the `?beta=true` marker
   and still rejects `cache_control`. Deployment requires a new package and a
   Runtime restart, which clears the in-memory Files store; that remains an
