@@ -66,7 +66,14 @@ def test_partial_hit_same_schedule_lifecycle(monkeypatch, covered, fault):
 
 
 @pytest.mark.parametrize('fault', ['missing', 'digest', 'patch', 'pixel', 'discount', 'owner'])
-def test_partial_hit_pre_native_refusal(fault):
+def test_partial_hit_pre_native_refusal(fault, monkeypatch):
+    if fault == 'pixel':
+        # Aggregate fresh-pixel admission belongs to the profiles that retain
+        # it; the installed production closure admits flash-1017 and validates
+        # pixels per image. Pin the profile this fault exercises instead of
+        # inheriting the host's installed manifest.
+        monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                            lambda: 'flash-original-woa-v1')
     scheduler, request = queued(two_images())
     mm = request.prepared.multimodal
     frontier = mm.spans[0].start + mm.spans[0].length

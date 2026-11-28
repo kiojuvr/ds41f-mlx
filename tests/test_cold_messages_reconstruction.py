@@ -63,6 +63,13 @@ def publish(scheduler, prepared, C, images=None):
 
 @pytest.mark.parametrize('fault', ['none', 'missing', 'modified', 'patch', 'pixel', 'pair', 'lease'])
 def test_qualification_miss_admission(monkeypatch, fault):
+    if fault == 'pixel':
+        # Aggregate fresh-pixel admission belongs to the profiles that retain
+        # it; the installed production closure admits flash-1017 and validates
+        # pixels per image. Pin the profile this fault exercises instead of
+        # inheriting the host's installed manifest.
+        monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                            lambda: 'flash-original-woa-v1')
     prepared, tokenizer, data, _ = prepare_fixture()
     scheduler = idle_scheduler()
     backend = SimpleNamespace(scheduler=scheduler, dependency_identity='identity')

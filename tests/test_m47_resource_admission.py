@@ -11,6 +11,7 @@ import sys
 import weakref
 import pytest
 from test_m44_target_generation import mx, session
+from ds41f_mlx.mtp_identity import VARIANTS
 from ds41f_mlx.runtime import resource_admission as a
 from ds41f_mlx.runtime.target_forward import TargetForwardTransaction
 
@@ -20,8 +21,10 @@ MATH = 'ds41f_mlx.model_execution.language'
 
 def test_current_native_resource_identity_positive(installed_test_variant):
     # The session fixture executes strict installed MTP admission, not the retired
-    # OFF/Recipe 0.1 Python-source pin. No checkpoint payload is read.
-    assert installed_test_variant.name == 'flash'
+    # OFF/Recipe 0.1 Python-source pin. No checkpoint payload is read. Both
+    # package-fixed checkpoint variants are supported installed closures; the
+    # provisioned one is authenticated by the manifest, not by a literal name.
+    assert installed_test_variant in VARIANTS.values()
     a.check_dispatch(PIN)
 
 

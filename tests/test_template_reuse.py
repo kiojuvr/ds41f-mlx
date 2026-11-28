@@ -138,6 +138,11 @@ def test_connected_current_baseline(monkeypatch):
     from test_compressed_growth import small_model
     import ast
     from omlx.patches.deepseek_v41 import language as lang, quantization as quant
+    # The synthetic float32 target is a structural fixture. The installed
+    # flash-1017 pre-wo_a profile quantizes bfloat16 attention output, so pin the
+    # identity profile this fixture models instead of the host's manifest.
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     model = small_model()
     model.configure_mtp(True,3)
     def run():

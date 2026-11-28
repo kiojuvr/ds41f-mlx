@@ -106,6 +106,11 @@ def test_actual_dspark_target_rejects_copies_and_feeds_controller(monkeypatch, f
     from test_compressed_growth import small_model
     from mlx_lm.generate import BatchGenerator
     from omlx.patches.mlx_lm_mtp import cache_rollback
+    # The synthetic float32 target is a structural fixture. The installed
+    # flash-1017 pre-wo_a profile quantizes bfloat16 attention output, so pin
+    # the identity profile this target models instead of the host's manifest.
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     model = small_model()
     model.configure_mtp(True,3)
     bg.apply(); cache_rollback.apply()

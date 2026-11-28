@@ -50,10 +50,17 @@ def characterize(*, early):
             media_type='image/jpeg', data=base64.b64encode(
                 (checkpoint/'inference/examples/images/corn.jpeg').read_bytes()).decode())),
             dict(type='text', text='Identify this food in one short sentence.')])])
-    prepared = prepare_request('messages', json.dumps(raw).encode(), tokenizer=tokenizer,
-                               checkpoint=checkpoint, ordinary=True)
-    assert len(prepared.token_ids) == 202
-    prepared.multimodal.release_sources()
+    try:
+        prepared = prepare_request('messages', json.dumps(raw).encode(), tokenizer=tokenizer,
+                                   checkpoint=checkpoint, ordinary=True)
+    except RuntimeError as exc:
+        # Numerical preparation requires installed MTP admission. An unadmitted
+        # process is refused here, before any image work, so record the refusal
+        # and keep characterizing the late import order instead of aborting.
+        result['preparation_refusal'] = str(exc)
+    else:
+        assert len(prepared.token_ids) == 202
+        prepared.multimodal.release_sources()
     result['after'] = transformers_origin()
     if early:
         import mlx.core as mx

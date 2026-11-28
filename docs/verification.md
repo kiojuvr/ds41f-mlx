@@ -16,11 +16,19 @@ From the repository root, for a new disposable environment (targets must be abse
 ```sh
 /opt/homebrew/opt/python@3.13/bin/python3.13 -m ds41f_mlx.mtp_setup \
   --venv /tmp/ds41f-source-tests --build-dir /tmp/ds41f-source-test-build \
-  --checkpoint-variant flash --glm-profile native
+  --checkpoint-variant flash-1017 --glm-profile native
 TEST_ENV=/tmp/ds41f-source-tests
 PYTHONDONTWRITEBYTECODE=1 "$TEST_ENV/bin/python" -m pytest tests native/tests --collect-only -q
 PYTHONDONTWRITEBYTECODE=1 "$TEST_ENV/bin/python" -m pytest tests native/tests -q -ra
 ```
+
+Provision the default `flash-1017` variant: the cold/partial Messages
+qualification tools refuse any other admitted profile, so the source suite is
+defined for admitted Flash-1017 numerics. Tests that assert a policy belonging to
+another package-fixed profile pin `ds41f_mlx.execution_identity.numerical_profile`
+for that case (for example the `flash` aggregate source-pixel guard); tests that
+authenticate the installed closure derive its variant from the manifest instead of
+a literal name.
 
 The recorded correction run reused the disposable environment
 `/tmp/ds41f-unified-flash-install`, previously constructed by that workflow.

@@ -27,6 +27,11 @@ def equal(a, b):
 
 @pytest.mark.parametrize('ratio', [0, 1, 2, 4])
 def test_block_source_reuse_candidate_tail_lifecycle_matches_m45(ratio, monkeypatch):
+    # The small float32 state target is a structural fixture. The installed
+    # flash-1017 pre-wo_a profile quantizes bfloat16 attention output, so pin the
+    # identity profile this fixture models instead of the host's manifest.
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     c = config(ratio)
     layers = [Block(c, i) for i in range(2)]
     control = [DeepseekV41Cache(ratio), DeepseekV41Cache(0)]
@@ -86,6 +91,11 @@ def test_producer_requires_pending_and_rejects_verification_state():
 
 @pytest.mark.parametrize('phase', ['before', 'window', 'tails', 'index', 'compressed', 'after'])
 def test_subordinate_mutation_failure_burns_all_original_objects(phase, monkeypatch):
+    # The small float32 state target is a structural fixture. The installed
+    # flash-1017 pre-wo_a profile quantizes bfloat16 attention output, so pin the
+    # identity profile this fixture models instead of the host's manifest.
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     model, gen = session()
     # Exercise real packed state-producing block within the 40-layer transaction;
     # remaining layers are explicit lifecycle doubles, never a shadow cache.

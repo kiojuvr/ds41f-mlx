@@ -27,10 +27,16 @@ print(json.dumps(characterize(early={early!r}), default=str))
     assert proof['before']['resolved_locations'] == proof['after']['resolved_locations']
     assert proof['after']['actual_directory'] == proof['after']['installed_directory']
     if early:
+        assert 'preparation_refusal' not in proof
         assert proof['admission']['actual_pre_woa_materialized']
         assert proof['preserved']['actual_post_import_pre_woa']
         assert proof['preserved']['identity_object'] and proof['preserved']['function_object']
     else:
+        # An unadmitted process is refused at numerical preparation before any
+        # image work; the late admission still detects the transformers origin
+        # that preparation imported from outside the installed site.
+        assert proof['preparation_refusal'].startswith(
+            'numerical execution requires installed MTP admission')
         assert proof['late_error'] == 'non-installed executable origin: transformers'
 
 
