@@ -137,17 +137,25 @@ conversion, policy, origin classification and existing image admission. Recipe
 still owns semantic source ordering (including result reordering to call order).
 No expanded internal JSON is submitted to the raw network-body limit again.
 
-Missing references fail before inference with the ordinary error envelope:
+Missing references fail before inference with the ordinary error envelope. One
+response names every unresolvable ID in request order, each value at most once, so
+a resumed history whose IDs are all gone fails once instead of one ID per retry:
 
 ```json
-{"error":{"type":"invalid_request_error","code":"file_not_found","message":"file not found or expired: file_opaque_server_id","param":null}}
+{"error":{"type":"invalid_request_error","code":"file_not_found","message":"file not found or expired: file_opaque_server_id, file_other_unresolved_id","param":null}}
 ```
 
 This matches rc.2 `providerRejectedFileId` text classification and names the exact
-ID for bounded mapping invalidation/reupload. Other errors are non-2xx as well:
-invalid form/schema/image/expiry 400, excessive upload 413, retained-storage quota
-429 (`file_storage_quota`), busy upload 503 (`upload_busy`). No inference retry,
-blank image substitution, history removal or filename reconstruction is performed.
+IDs for bounded mapping invalidation/reupload. The shipped Harness adapter
+invalidates exactly the IDs its provider detail names and permits one stale-ID
+retry per request, so naming only the first of several unresolvable IDs spent that
+retry on a partial repair and the next attempt still failed. A received value
+longer than 96 characters is truncated in the report; issued IDs are 37
+characters, so an admitted ID is never abbreviated. Other errors are non-2xx as
+well: invalid form/schema/image/expiry 400, excessive upload 413, retained-storage
+quota 429 (`file_storage_quota`), busy upload 503 (`upload_busy`). No inference
+retry, blank image substitution, history removal or filename reconstruction is
+performed.
 
 ## Ownership, memory and lifecycle
 
@@ -166,7 +174,11 @@ Malformed, oversized, disconnected and otherwise incomplete uploads publish
 nothing; their request buffers are released on unwinding. A complete admitted
 upload whose response is lost can remain until deletion/expiry (an uncertain
 receipt is not a partial image). There is no persistent file-ID availability.
-Graceful shutdown clears the mapping; process exit/restart loses all IDs. Passive
+Graceful shutdown clears the mapping; process exit/restart loses all IDs. A client
+history that still references them is rejected before inference with one
+`file_not_found` naming every unresolved ID
+(see [native references](#native-post-v1messages-references)), which is the
+actionable input for the shipped adapter's one stale-ID retry. Passive
 expired entries are swept every 30 seconds, and every upload/resolve/delete also
 checks expiry immediately. Request-held snapshots may outlive that sweep.
 

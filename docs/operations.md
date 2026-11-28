@@ -126,7 +126,12 @@ Keep one application/model lifetime per process and monitor physical reserve,
 pressure and swap. Files are process-local/expiry-bounded (installed Production:
 64 MiB retained allocations without a default count cap), not
 purged by offload; inline fallback must fit the smaller Runtime body limit.
-Unavailable attachment bytes require reattachment/operator action. Summaries can
+Unavailable attachment bytes require reattachment/operator action. A Runtime
+restart still loses every file ID; checkout source reports all unresolved IDs in
+one `file_not_found` so the shipped adapter can invalidate them within its single
+stale-ID retry, while installed Production still names only the first
+([Files contract](harness-image-files.md#native-post-v1messages-references)).
+Summaries can
 truncate or fail strict shrink without replacing history. Resource refusals are
 not guaranteed automatic recovery. Stop and reconcile incomplete protocol or
 uncertain effects; never resend an unsettled generation. Gracefully stop/restart

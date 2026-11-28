@@ -292,6 +292,7 @@ def resolve_messages(payload, store):
     d.MessagesRequest(json.dumps(original).encode())  # original structure, not a repaired request
     # JSON owns this request-local tree; no shared mutable objects are published.
     count = encoded = 0
+    references = []  # (image block, referenced id) in request order, at most MAX_OCCURRENCES
 
     def visit(content, *, allowed, nested=False):
         nonlocal count, encoded
@@ -316,16 +317,9 @@ def resolve_messages(payload, store):
                     fields(source, 'type file_id')
                     if not allowed or set(source) != {'type', 'file_id'} or not isinstance(source['file_id'], str):
                         raise FileError('file image in unsupported location or schema')
-                    image = store.snapshot(source['file_id'])
-                    encoded += len(image.data)
-                    # Bound transport residency BEFORE the base64 copy. There
-                    # is no paired frontier here: full per-image validation is
-                    # retained, but fresh pixel/patch work belongs to admission
-                    # after verified paired lookup, not cumulative wire history.
-                    if encoded > MAX_REQUEST_IMAGE_BYTES:
-                        raise FileError('aggregate encoded image byte budget exceeded')
-                    block['source'] = dict(type='base64', media_type=image.mime,
-                                           data=base64.b64encode(image.data).decode('ascii'))
+                    # Resolve after the walk so one rejection can name every
+                    # unresolved id (see the aggregate report below).
+                    references.append((block, source['file_id']))
                 elif source.get('type') == 'base64':
                     data = source.get('data', '')
                     if isinstance(data, str):
@@ -336,4 +330,34 @@ def resolve_messages(payload, store):
     visit(payload.get('system'), allowed=False)
     for message in payload.get('messages', []):
         visit(message.get('content'), allowed=message.get('role') == 'user')
+    if references:
+        images, unresolved = [], []
+        for block, key in references:
+            try:
+                image = store.snapshot(key)
+            except FileError:
+                if key not in unresolved:
+                    unresolved.append(key)
+                continue
+            images.append((block, image))
+        if unresolved:
+            # Name every unresolved id, not only the first. The official
+            # Harness client's bounded stale-id recovery invalidates exactly
+            # which ids the provider detail names and permits one retry, so a
+            # detail naming one of several unresolvable ids spends that retry
+            # on a partial repair. Reported tokens are bounded (opaque ids are
+            # 37 characters; the request body and occurrence budget bound the
+            # list), and the client still classifies on code=file_not_found.
+            named = ', '.join(key[:96] + ('…' if len(key) > 96 else '') for key in unresolved)
+            raise FileError(f'file not found or expired: {named}', 404, 'file_not_found')
+        for block, image in images:
+            # Bound transport residency BEFORE the base64 copy. There
+            # is no paired frontier here: full per-image validation is
+            # retained, but fresh pixel/patch work belongs to admission
+            # after verified paired lookup, not cumulative wire history.
+            encoded += len(image.data)
+            if encoded > MAX_REQUEST_IMAGE_BYTES:
+                raise FileError('aggregate encoded image byte budget exceeded')
+            block['source'] = dict(type='base64', media_type=image.mime,
+                                   data=base64.b64encode(image.data).decode('ascii'))
     return payload

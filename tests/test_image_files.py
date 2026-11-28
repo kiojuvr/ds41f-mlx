@@ -294,6 +294,49 @@ def test_stale_scope_expiry_delete_before_execution(http):
     assert not store._files and not prepared
 
 
+def test_one_rejection_names_every_unresolved_file_id(http):
+    client, _, prepared = http
+    live = upload(client)['id']
+    missing = [upload(client)['id'], upload(client)['id']]
+    for key in missing:
+        client.delete('/v1/files/' + key)
+    r = client.post('/v1/messages', json=body(
+        [ref(missing[0]), ref(live), ref(missing[1]), ref(missing[0])]))
+    assert r.status_code == 404 and not prepared, r.text
+    error = r.json()['error']
+    assert error['type'] == 'invalid_request_error'
+    assert error['code'] == 'file_not_found' and error['param'] is None
+    # Every distinct unresolved id appears exactly once and a resolvable id never
+    # appears; the official Harness client invalidates exactly the ids the
+    # provider detail names and permits one stale-id retry per request.
+    assert error['message'] == f'file not found or expired: {missing[0]}, {missing[1]}'
+    assert live not in error['message']
+
+
+def test_reuploaded_bytes_recover_a_multi_id_stale_request(http):
+    client, _, prepared = http
+    original = [upload(client)['id'], upload(client)['id']]
+    for key in original:
+        client.delete('/v1/files/' + key)
+    stale = client.post('/v1/messages', json=body([ref(key) for key in original]))
+    assert stale.status_code == 404 and not prepared
+    replacement = [upload(client)['id'], upload(client)['id']]
+    recovered = client.post('/v1/messages', json=body([ref(key) for key in replacement]))
+    assert recovered.status_code == 200, recovered.text
+    assert len(prepared) == 1
+
+
+def test_unresolved_id_reporting_stays_bounded(http):
+    client, _, prepared = http
+    long_id = 'x' * 4096
+    r = client.post('/v1/messages', json=body([ref(long_id)]))
+    assert r.status_code == 404 and not prepared
+    named = r.json()['error']['message'].removeprefix('file not found or expired: ')
+    # Opaque server ids are 37 characters; a longer received value is truncated
+    # so a malformed body cannot scale the error document with its own ids.
+    assert named == 'x' * 96 + '…'
+
+
 def test_cache_control_breakpoints_are_admitted_for_file_images(http):
     client, _, prepared = http
     image = ref(upload(client)['id'])
