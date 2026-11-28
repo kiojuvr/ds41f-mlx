@@ -1,0 +1,46 @@
+{
+  "port": 18621,
+  "indexPath": "artifacts/stale-file-id-recovery/before/upload-index.json",
+  "terminal": {
+    "type": "error",
+    "name": "LlmError",
+    "code": "INVALID_REQUEST",
+    "message": "file not found or expired: file_fd0203538bd64d38b582af708922b6e5",
+    "cause": "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"file_not_found\",\"message\":\"file not found or expired: file_fd0203538bd64d38b582af708922b6e5\",\"param\":null}}",
+    "causeStack": [
+      "Error: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"file_not_found\",\"message\":\"file not found or expired: file_fd0203538bd64d38b582af708922b6e5\",\"param\":null}}",
+      "    at DeepSeekAdapter.request (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js:2325:18)",
+      "    at async Object.next (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-timeout/lib/index.js:113:12)",
+      "    at async DeepSeekAdapter.generate (file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js:2225:19)",
+      "    at async file:///Volumes/SDXC-512/ds41f-mlx/artifacts/stale-file-id-recovery/drive.mjs:89:20"
+    ]
+  },
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 404,
+      "body": "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"file_not_found\",\"message\":\"file not found or expired: file_9ec1ee5aa84d42d1aa73c434407b934e\",\"param\":null}}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 404,
+      "body": "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"file_not_found\",\"message\":\"file not found or expired: file_fd0203538bd64d38b582af708922b6e5\",\"param\":null}}"
+    }
+  ],
+  "uploads": 1,
+  "messages": 2,
+  "indexRecords": [
+    {
+      "attachmentId": "sha256:b9b4d9c8120e65b9731348404d61b8a56dd9681dcd7edefb58c256f137bed704",
+      "fileId": "file_aa0ad3fe48384e7596f618a2fd559879",
+      "expiresAt": 1796452049000
+    }
+  ]
+}

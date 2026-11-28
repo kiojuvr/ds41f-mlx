@@ -1,0 +1,44 @@
+{
+  "port": 18621,
+  "indexPath": "artifacts/stale-file-id-recovery/before/upload-index.json",
+  "terminal": {
+    "type": "error",
+    "name": "LlmError",
+    "code": "INVALID_REQUEST",
+    "message": "aggregate image patch budget exceeded (fresh Vision workload); reduce the images in the conversation history, or start a new conversation with a text handoff",
+    "causeStack": [
+      ""
+    ]
+  },
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 200
+    }
+  ],
+  "uploads": 2,
+  "messages": 1,
+  "indexRecords": [
+    {
+      "attachmentId": "sha256:b9b4d9c8120e65b9731348404d61b8a56dd9681dcd7edefb58c256f137bed704",
+      "fileId": "file_9ec1ee5aa84d42d1aa73c434407b934e",
+      "expiresAt": 1796452047000
+    },
+    {
+      "attachmentId": "sha256:f379e8059b1ae1085f4b2a2f889f15468ef23e8016cd9f9c55a82deafab48d1e",
+      "fileId": "file_fd0203538bd64d38b582af708922b6e5",
+      "expiresAt": 1796452047000
+    }
+  ]
+}
