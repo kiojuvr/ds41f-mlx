@@ -150,7 +150,13 @@ class LocalBoundary:
                          '/docs','/redoc','/openapi.json','/_ds41f/diagnostics') or re.fullmatch(r'/v1/sessions/[^/]+/(persist|responses|messages)', path)
         if not supported:
             return await deny(400 if known else 404, 'unsupported_capability' if known else 'not_found')
-        if scope.get('query_string') and not file_list:
+        # The Anthropic SDK's beta namespace marks Messages with ?beta=true. The
+        # marker selects the SDK's routing, not Runtime input, so admit exactly
+        # that form on the ordinary Messages endpoint and keep every other query
+        # (and every other route) fail-closed.
+        messages_beta = (self.ordinary and method == 'POST' and path == '/v1/messages'
+                         and scope.get('query_string') == b'beta=true')
+        if scope.get('query_string') and not file_list and not messages_beta:
             return await deny(400, 'unsupported_query')
         if values(b'content-encoding'):
             return await deny(400, 'json_uncompressed_required')

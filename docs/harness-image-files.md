@@ -81,7 +81,10 @@ using the same file objects as upload. Supported query parameters only:
 `limit` (decimal 1..1000, default 1000) and `after_id` (an existing live ID,
 exclusive). Parameters may appear in either order, once each; malformed,
 duplicate, encoded or unsupported parameters return 400. Other routes still
-reject query strings. A page contains `data`, `first_id`, `last_id`, `has_more`;
+reject query strings, except `POST /v1/messages?beta=true`: the Anthropic SDK's
+beta namespace always appends that marker, and Runtime admits exactly that form
+on that endpoint and ignores it (no beta behavior is negotiated). A page
+contains `data`, `first_id`, `last_id`, `has_more`;
 empty pages have null cursors and `has_more=false`.
 
 The existing lock covers expiry and page selection; at most 1000 metadata

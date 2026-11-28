@@ -69,6 +69,41 @@ def test_actual_encoded_boundary_before_next_base64(http, monkeypatch, mixed):
     assert len(prepared) == 1  # Rejection released the preparation lease.
 
 
+def test_messages_beta_query_marker_is_admitted(http):
+    """The Anthropic SDK's beta namespace marks /v1/messages with ?beta=true."""
+    client, _, prepared = http
+    assert client.post('/v1/messages?beta=true', json=body([])).status_code == 200
+    assert len(prepared) == 1
+
+
+@pytest.mark.parametrize('path', ['/v1/chat/completions'])
+def test_beta_query_marker_is_not_admitted_on_other_messages_peer(http, path):
+    client, _, prepared = http
+    response = client.post(path + '?beta=true', json=body([]))
+    assert response.status_code == 400
+    assert response.json()['error']['code'] == 'unsupported_query'
+    assert not prepared
+
+
+@pytest.mark.parametrize('path', ['/health', '/v1/models'])
+def test_beta_query_marker_is_not_admitted_on_get(http, path):
+    client, _, prepared = http
+    response = client.get(path + '?beta=true')
+    assert response.status_code == 400
+    assert response.json()['error']['code'] == 'unsupported_query'
+    assert not prepared
+
+
+@pytest.mark.parametrize('query', ['beta=false', 'beta=1', 'beta=true ', 'beta', 'x=1',
+                                   'beta=true&x=1', 'x=1&beta=true', 'beta=true&beta=true'])
+def test_unsupported_messages_query_forms_still_denied(http, query):
+    client, _, prepared = http
+    response = client.post('/v1/messages?' + query, json=body([]))
+    assert response.status_code == 400
+    assert response.json()['error']['code'] == 'unsupported_query'
+    assert not prepared
+
+
 def test_inline_harness_sized_body_mismatch(http):
     client, _, prepared = http
     image = inline(sized_png(1024 * 1024))

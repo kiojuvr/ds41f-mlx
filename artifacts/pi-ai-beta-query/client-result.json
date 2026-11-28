@@ -1,0 +1,52 @@
+{
+  "classifier": {
+    "source": 136890,
+    "defaultRetryableCodes": [
+      "EMPTY_RESPONSE",
+      "RATE_LIMIT",
+      "SERVER",
+      "TIMEOUT",
+      "TRANSPORT"
+    ]
+  },
+  "new_stream": {
+    "events": [
+      "error"
+    ],
+    "stopReason": "error",
+    "errorMessage": "400 {\"error\":{\"message\":\"unsupported Messages fields: cache_control\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}",
+    "requests": 1,
+    "dshFailureCode": "INVALID_REQUEST",
+    "retriedByDefaultPolicy": false
+  },
+  "old_stream": {
+    "events": [
+      "error"
+    ],
+    "stopReason": "error",
+    "errorMessage": "400 {\"error\":{\"code\":\"unsupported_query\",\"message\":\"unsupported_query\"}}",
+    "requests": 1,
+    "dshFailureCode": "INVALID_REQUEST",
+    "retriedByDefaultPolicy": false
+  },
+  "new_non_stream": {
+    "attempts": 0,
+    "status": 400,
+    "type": "invalid_request_error",
+    "name": "Error",
+    "errorMessage": "400 {\"error\":{\"message\":\"aggregate image patch budget exceeded (fresh Vision workload); reduce the images in the conversation history, or start a new conversation with a text handoff\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"fresh_vision_patch_budget\",\"retryable\":false,\"remediation\":\"reduce the images in the conversation history, or start a new conversation with a text handoff\",\"capacity\":{\"image_count\":8,\"covered_images\":0,\"total_patches\":38272,\"fresh_patches\":38272,\"fresh_pixels\":7372800,\"fresh_frontier\":0,\"patch_budget\":36864,\"pixel_budget\":16777216,\"restored_frontier\":null},\"cache_outcome\":\"no_candidate\"}}",
+    "requests": 1,
+    "dshFailureCode": "INVALID_REQUEST",
+    "retriedByDefaultPolicy": false
+  },
+  "old_non_stream": {
+    "attempts": 0,
+    "status": 400,
+    "type": "invalid_request_error",
+    "name": "Error",
+    "errorMessage": "400 {\"error\":{\"message\":\"aggregate image patch budget exceeded (fresh Vision workload); reduce the images in the conversation history, or start a new conversation with a text handoff\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"fresh_vision_patch_budget\",\"retryable\":false,\"remediation\":\"reduce the images in the conversation history, or start a new conversation with a text handoff\",\"capacity\":{\"image_count\":8,\"covered_images\":0,\"total_patches\":38272,\"fresh_patches\":38272,\"fresh_pixels\":7372800,\"fresh_frontier\":0,\"patch_budget\":36864,\"pixel_budget\":16777216,\"restored_frontier\":null},\"cache_outcome\":\"no_candidate\"}}",
+    "requests": 1,
+    "dshFailureCode": "INVALID_REQUEST",
+    "retriedByDefaultPolicy": false
+  }
+}

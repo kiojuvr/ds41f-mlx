@@ -27,6 +27,9 @@ Successful streaming terminates with **`message_stop`**, not Chat's `[DONE]`.
 Tool suffix delivery waits for canonical settlement; a `tool_use` stop reason or
 argument-end observation alone never authorizes effects. Production sessions
 remain **Chat-only**; Messages has no logical-session or persistence contract.
+The Anthropic SDK's `?beta=true` marker on `POST /v1/messages` is admitted and
+ignored, so the SDK's beta namespace can reach the endpoint; no beta behavior is
+negotiated and other routes still reject query strings.
 
 Ordinary Messages additionally implements bounded image Files upload/list/delete and
 user/tool-result file-ID resolution; see [Files API scope](harness-image-files.md).
