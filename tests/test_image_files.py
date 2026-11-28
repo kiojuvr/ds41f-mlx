@@ -294,6 +294,25 @@ def test_stale_scope_expiry_delete_before_execution(http):
     assert not store._files and not prepared
 
 
+def test_cache_control_breakpoints_are_admitted_for_file_images(http):
+    client, _, prepared = http
+    image = ref(upload(client)['id'])
+    image['cache_control'] = {'type': 'ephemeral', 'ttl': '1h'}
+    request = body([image])
+    request['messages'][0]['content'][-1]['cache_control'] = {'type': 'ephemeral'}
+    response = client.post('/v1/messages', json=request)
+    assert response.status_code == 200, response.text
+    assert prepared
+
+
+def test_invalid_cache_control_shape_on_file_image_is_rejected(http):
+    client, _, prepared = http
+    image = ref(upload(client)['id'])
+    image['cache_control'] = {'type': 'persistent'}
+    assert client.post('/v1/messages', json=body([image])).status_code == 400
+    assert not prepared
+
+
 @pytest.mark.parametrize('location', ['assistant', 'system', 'source_extra', 'block_extra', 'nested_result'])
 def test_invalid_locations_and_fields(http, location):
     client, _, prepared = http

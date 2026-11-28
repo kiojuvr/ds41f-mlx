@@ -29,7 +29,12 @@ argument-end observation alone never authorizes effects. Production sessions
 remain **Chat-only**; Messages has no logical-session or persistence contract.
 The Anthropic SDK's `?beta=true` marker on `POST /v1/messages` is admitted and
 ignored, so the SDK's beta namespace can reach the endpoint; no beta behavior is
-negotiated and other routes still reject query strings.
+negotiated and other routes still reject query strings. The shipped pi-ai Messages
+transport's standard `cache_control` breakpoints are likewise admitted on system
+text blocks, tool declarations and user content blocks, with the documented
+`{"type":"ephemeral"}` shape and optional `5m`/`1h` TTL, and likewise ignored: the
+runtime's automatic paired prefix cache remains the only reuse authority, and no
+breakpoint reserves, bounds or guarantees a cache hit.
 
 Ordinary Messages additionally implements bounded image Files upload/list/delete and
 user/tool-result file-ID resolution; see [Files API scope](harness-image-files.md).

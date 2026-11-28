@@ -123,10 +123,11 @@ cleanup accesses Scheduler, model state or paired KV.
 
 Supported only in user-message image content, or image content inside a user
 `tool_result`. Not assistant/system images, recursively nested tool results,
-documents, paths or URLs. Image blocks accept exactly `type,source`; file sources
-accept exactly `type,file_id`. All other native field/capability rejection remains
-in force. Arbitrary tool-input JSON and ignored inventory metadata are not scanned
-for images or interpreted as file references.
+documents, paths or URLs. Image blocks accept `type,source` plus the admitted
+no-op `cache_control` breakpoint; file sources accept exactly `type,file_id`. All
+other native field/capability rejection remains in force. Arbitrary tool-input
+JSON and ignored inventory metadata are not scanned for images or interpreted as
+file references.
 
 Strict duplicate-key/depth/raw-body admission and native Recipe deserialization
 validate the original structure. The request-local resolver replaces only admitted

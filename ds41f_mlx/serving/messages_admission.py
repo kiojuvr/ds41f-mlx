@@ -6,18 +6,36 @@ before conversion/executable admission, including nested ignored controls.
 from .ordinary_admission import admit_structure, admit_capabilities
 
 
+CACHE_CONTROL_TTLS = frozenset(('5m', '1h'))
+
+
 def fields(value, supported):
     if isinstance(value, dict) and set(value) - set(supported.split()):
         raise ValueError('unsupported Messages fields: ' + ', '.join(sorted(set(value) - set(supported.split()))))
 
 
+def cache_control(value):
+    """Admit only the standard ephemeral prompt-cache breakpoint, as a no-op.
+
+    The shipped pi-ai Messages transport marks the system prompt, its last tool
+    and the last text/image/tool-result block with `cache_control`. Runtime owns
+    paired prefix reuse, so the marker never selects, reserves or promises a cache
+    hit; it is validated, then ignored by conversion. Reject every other shape so
+    an unsupported caching control cannot be claimed silently.
+    """
+    if not isinstance(value, dict) or set(value) - {'type', 'ttl'} or value.get('type') != 'ephemeral':
+        raise ValueError('unsupported cache_control: expected an ephemeral breakpoint')
+    if 'ttl' in value and value['ttl'] not in CACHE_CONTROL_TTLS:
+        raise ValueError('unsupported cache_control ttl')
+
+
 def blocks(content):
     if not isinstance(content, list):
         return
-    supported = {'text': 'type text', 'thinking': 'type thinking signature',
-                 'image': 'type source', 'tool_use': 'type id name input',
-                 'tool_result': 'type tool_use_id content is_error',
-                 'tool_addition': 'type tool'}
+    supported = {'text': 'type text cache_control', 'thinking': 'type thinking signature',
+                 'image': 'type source cache_control', 'tool_use': 'type id name input cache_control',
+                 'tool_result': 'type tool_use_id content is_error cache_control',
+                 'tool_addition': 'type tool cache_control'}
     for block in content:
         if not isinstance(block, dict):
             continue  # Native schema reports malformed input.
@@ -25,6 +43,8 @@ def blocks(content):
         if kind not in supported:
             raise ValueError(f'unsupported Messages block: {kind}')
         fields(block, supported[kind])
+        if 'cache_control' in block:
+            cache_control(block['cache_control'])
         if kind == 'image':
             source = block.get('source')
             fields(source, 'type media_type data')
@@ -64,7 +84,9 @@ def convert_messages(raw, *, default_reasoning_effort='none', _resolved_payload=
             blocks(message.get('content'))
     blocks(payload.get('system'))
     for tool in payload.get('tools') or []:
-        fields(tool, 'name description input_schema defer_loading')
+        fields(tool, 'name description input_schema defer_loading cache_control')
+        if isinstance(tool, dict) and 'cache_control' in tool:
+            cache_control(tool['cache_control'])
     fields(payload.get('thinking'), 'type budget_tokens')
     fields(payload.get('output_config'), 'effort')
     fields(payload.get('metadata'), 'user_id')

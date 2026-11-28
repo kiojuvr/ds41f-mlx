@@ -282,7 +282,7 @@ def resolve_messages(payload, store):
             isinstance(m, dict) and has_file(m.get('content')) for m in payload.get('messages', []) or [])):
         return payload
     import deepseek_recipe as d
-    from .messages_admission import fields
+    from .messages_admission import cache_control, fields
     from .generation_policy import with_sampling_defaults
     original = dict(payload)
     original.pop('dsh_plugin_packages', None)
@@ -310,7 +310,9 @@ def resolve_messages(payload, store):
                 if count > MAX_OCCURRENCES:
                     raise FileError('image occurrence budget exceeded')
                 if source.get('type') == 'file':
-                    fields(block, 'type source')
+                    fields(block, 'type source cache_control')
+                    if 'cache_control' in block:
+                        cache_control(block['cache_control'])
                     fields(source, 'type file_id')
                     if not allowed or set(source) != {'type', 'file_id'} or not isinstance(source['file_id'], str):
                         raise FileError('file image in unsupported location or schema')
