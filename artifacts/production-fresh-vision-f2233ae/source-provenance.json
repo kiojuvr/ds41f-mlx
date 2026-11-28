@@ -1,0 +1,24 @@
+{
+  "source_commit": "f2233ae88a50a9b62639b9551e9e4bf267a583fd",
+  "source_subject": "Measure chunked Vision embedding residency with the patch guard retained",
+  "worktree_status": "M docs/incidents/2026-11-20-fresh-vision-patch-admission.md\n M docs/operations.md\n?? .deploy/",
+  "wheel_sha256": "2693bc4b69e2fe95c40ce7563c7313998640e8f1a5378941f70b0cb753c77a1c",
+  "wheel_bytes": 477762,
+  "build_command": "tools/build_execution_package.py --output .deploy/wheels --checkpoint-variant flash-1017 --glm-profile native",
+  "candidate_env": "disposable copy of /Volumes/SDXC-512/ds41f-1017; admission PASS before production mutation",
+  "installed_python_files": 115,
+  "selected_source_hashes": {
+    "capacity_rejection.py": "ec1f14bf93625cda24d9f09c0778b340508bbd711b40c5c9467e8328b9996b2d",
+    "runtime/multimodal.py": "e276ce38c212e97be8ec720f174bbefd6f2d0950d4db6a61e1302a8deba8fd5e",
+    "prefill_fp8_mlx/p6_append.py": "eb17d1fc77a510d9d10618d6f3c7a951f4f31a88e9d1ad5873650ef09b83d213",
+    "serving/internal_mtp.py": "df8988ae5e362c4cbce3beadfb9c9b8e89bc1c6c138390c6d5a28032ad1716b3",
+    "serving/production_mtp.py": "0ed15fe588d645091562099d3b569f8ab464cb30de23cff353f92848208cb34f",
+    "serving/server.py": "40ca465072032a2991b14800191f4cda572285f209184ae0a724e9efcdddc6e1",
+    "serving/paired_checkpoint.py": "ce12c55b72c898a101ab9253f5bfbcc98ca21c68f90005361d42bfcbb961e44a",
+    "observability.py": "749c46dab57520dcbba8e708a5f673d2015266f6c18d4abac9d7b62df720d280"
+  },
+  "worktree_clean_before_build": true,
+  "package_source_unchanged_build_to_deploy": true,
+  "worktree_status_after_evidence_edits": "M docs/incidents/2026-11-20-fresh-vision-patch-admission.md\n M docs/operations.md\n?? .deploy/",
+  "note": "The wheel was built from clean f2233ae before documentation/evidence edits; the built package sources are the installed 115 files whose hashes are listed."
+}

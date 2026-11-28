@@ -1,8 +1,16 @@
 # 2026-11-20 initial investigation: consecutive rejections of requests with images in their history
 
-**Status: unresolved.** We identified the condition that triggered the rejections. We do not yet know what changed after the preceding successful request, what error the client received, or which component should handle a permanent fix. We did not restart the service, change the configuration or limits, or replay production requests. All times are JST.
+**Status: resolved for the deployed runtime (2026-11-28), with the original history
+changes still unknown.** We identified the condition that triggered the rejections
+and reproduced it; we did not recover what changed after the preceding successful
+request or the incident client's own configuration. The countermeasures were
+deployed and verified end-to-end on the running environment: an image-carrying
+Harness session with the same image-history/cache-miss condition now receives the
+actionable refusal and is not resubmitted. The original investigation did not
+restart the service, change limits or replay production requests; the later
+authorized deployment and E2E are recorded separately. All times are JST.
 
-**Source-only mitigation, not a closure.** Countermeasures 1 and 2 below are implemented in this checkout, together with the minimal reproduction and regression tests requested by countermeasure 4; see [implementation status](#implementation-status-source-only). Item 3's chunked-embedding candidate is implemented and measured with the real model, and the 36,864-patch guard is retained; see [item 3 measurement](#item-3-candidate-and-measurement). Nothing was deployed and the incident requests were not replayed. A read-only comparison now identifies the deployed source identity exactly, and a real Harness client recognises the new refusal without resubmitting it while treating the old delivery path as a retryable transport failure; see [deployed-source and real-client verification](#deployed-source-and-real-client-verification). The incident stays unresolved because the deployed installation does not contain the countermeasure, the incident's own client configuration and history changes were not captured, and no capacity envelope replaces the guard; no limit changed.
+**Deployed and verified.** Countermeasures 1, 2 and 4 are implemented in this checkout and now installed in `/Volumes/SDXC-512/ds41f-1017` as source `f2233ae`; item 3's chunked-embedding candidate is implemented and measured with the real model, and the 36,864-patch guard is retained ([item 3 measurement](#item-3-candidate-and-measurement)). The installed Runtime passed admission and an image-carrying Harness E2E: Vision executes for under-guard requests, and the cold 8-image history is refused with the bounded `fresh_vision_patch_budget` reason, remedy text and no automatic resubmission; see [deployment and image E2E](#deployed-and-verified). A read-only comparison had identified the previous deployed source `960036e` exactly, and a real Harness client recognised the new refusal while treating the old delivery path as a retryable transport failure ([deployed-source and real-client verification](#deployed-source-and-real-client-verification)). The incident's own client configuration and history changes were not captured, and no capacity envelope replaces the guard; no limit changed.
 
 ## Impact and observations
 
@@ -39,7 +47,7 @@ To close the incident, reproduce and explain the failure path, verify that users
 
 ## Proposed countermeasures
 
-**Items 1, 2 and 4 are implemented in this checkout; item 3's candidate is
+**Items 1, 2 and 4 are implemented and deployed; item 3's candidate is
 implemented and measured, and its guard is retained.** Nothing below assumes a
 cause or changes the status above. Items are ordered by
 how much of the incident's own evidence each one unlocks. Line numbers are this
@@ -368,18 +376,46 @@ Full method, evidence and caveats: [chunked-embedding residency record](../../ar
   measurements show embedding residency is not the peak driver and chunking alone
   does not justify replacing the guard.
 
+### Deployed and verified
+
+The new Runtime is installed in `/Volumes/SDXC-512/ds41f-1017` (source `f2233ae`,
+wheel SHA256 `2693bc4b…`) with installed admission PASS, unchanged execution
+identity/Recipe/native GLM/checkpoint/dependencies and a verified Runtime-only
+rollback archive. The acceptance Runtime was started with the real Flash-1017
+checkpoint, exercised through DSH 0.2.2-rc.5's direct Messages adapter and then
+gracefully stopped.
+
+- Under-guard image path: `read_image` of a real PNG reached the Runtime, the
+  answer described the image correctly, and the follow-up restored the paired
+  prefix (`cacheReadTokens 5,852`).
+- Eight 1280×720 images accumulated across eight Harness turns with normal paired
+  reuse. Resuming with a changed top-level system prompt produced a genuine cache
+  miss (`cached_tokens=0`, 13,252 prompt tokens); the Runtime recorded
+  `capacity_rejection` / `fresh_vision_workload` /
+  `fresh_vision_patch_budget` with image_count 8, total and fresh patches 38,272,
+  budget 36,864, restored frontier null and `no_candidate`.
+- The client received `INVALID_REQUEST` with the remediation text and exit 1; the
+  access log shows exactly one `POST /v1/messages` with `maxRetries: 2` available,
+  so the identical input was not resubmitted. `/health` stayed ready with no fatal
+  error.
+- A separate first attempt that restarted the Runtime to clear cache hit stale
+  Files-API ids (404 during preparation, one replacement attempt, still 404). That
+  is an independent Files-persistence finding, not the patch-budget refusal; the
+  successful run kept the process and file ids alive.
+
+Full evidence: [deployment and image E2E record](../../artifacts/production-fresh-vision-f2233ae/report.md).
+
 ### Non-fixes
 
 Unchanged: raising the limit, repeating the request, restarting the service and
-re-running tools. The workaround stays the only operational guidance for the running
-installation until items 1 and 2 are deployed there and verified against a real
+re-running tools. The workaround is no longer needed for the deployed Runtime:
+items 1 and 2 are installed and verified against a real image-carrying Harness
 client.
 
 ### Suggested order
 
 The minimal reproduction for item 4 was built first and landed as a regression test
 in the same change set as items 1 and 2, so the next occurrence is decidable and
-actionable. The deployed-source comparison and real-client verification are done for
-the delivery shape, and item 3's candidate is measured with its guard retained.
-Deploying the countermeasure, observing a real image-carrying request with it
-installed, and any capacity change stay separate decisions.
+actionable. The deployed-source comparison, real-client verification, deployment
+and image-carrying E2E are done for the delivery shape, and item 3's candidate is
+measured with its guard retained. Any capacity change remains a separate decision.

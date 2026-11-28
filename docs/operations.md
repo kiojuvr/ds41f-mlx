@@ -10,11 +10,14 @@ was rolled back after a malformed acceptance fixture. The authorized
 [2026-11-01 retry](../artifacts/production-harness-alpha2-retry/report.md) **passed**:
 It installed the retained `87fc245` Runtime and corrected Recipe 0.2.0. The later
 [authorized SSE heartbeat promotion](../artifacts/production-sse-heartbeat/report.md)
-now installs Runtime source **`960036e9`** in the same Production environment,
+installed Runtime source **`960036e9`** in the same Production environment,
 without changing Recipe, native GLM, checkpoint, dependencies or client settings.
-Installed admission, actual HTTP keepalive and bounded real-model exact-ID/paired
-continuation pass; the acceptance Runtime was gracefully stopped. A new verified
-Runtime-only rollback retains the corrected Recipe; prior rollbacks are unchanged.
+It was superseded by the
+[authorized fresh-Vision refusal deployment](../artifacts/production-fresh-vision-f2233ae/report.md),
+which now installs Runtime source **`f2233ae8`** with actionable capacity refusals
+(4xx/SSE reason and remedy), an unchanged 36,864-patch guard, and a verified
+image-carrying Harness E2E; the acceptance Runtime was gracefully stopped and a new
+Runtime-only rollback retains the corrected Recipe. Prior rollbacks are unchanged.
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.
@@ -141,11 +144,12 @@ installed Runtime environments for `master` are:
 | Variant | Environment | State / evidence |
 | --- | --- | --- |
 | Original Flash (`flash`) | `/Volumes/SDXC-512/ds41f-0910` | Retained unchanged; 2026-10-22 cleanup snapshot only |
-| Flash-1017 (`flash-1017`) | `/Volumes/SDXC-512/ds41f-1017` | Promoted in place; installed acceptance passed; acceptance process gracefully retired |
+| Flash-1017 (`flash-1017`) | `/Volumes/SDXC-512/ds41f-1017` | Promoted in place to `f2233ae`; installed admission and image-carrying Harness E2E passed; acceptance process gracefully retired |
 
 Flash-1017's current installed admission/acceptance is bound by the
-[Runtime-only heartbeat promotion](../artifacts/production-sse-heartbeat/report.md),
-following the [corrected-Recipe retry](../artifacts/production-harness-alpha2-retry/report.md);
+[fresh-Vision refusal deployment](../artifacts/production-fresh-vision-f2233ae/report.md),
+following the [Runtime-only heartbeat promotion](../artifacts/production-sse-heartbeat/report.md)
+and the [corrected-Recipe retry](../artifacts/production-harness-alpha2-retry/report.md);
 original Flash's older snapshot is **not fresh admission or qualification**.
 Do not reprovision either existing environment. The Flash-1017 build directory
 `/Volumes/SDXC-512/ds41f-1017-build` was removed; original Flash retains only
