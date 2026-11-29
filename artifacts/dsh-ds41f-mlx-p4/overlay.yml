@@ -1,0 +1,26 @@
+# Disposable P4 verification overlay: status command and display resources.
+- id: ds41f-mlx
+  name: dsh-ds41f-mlx
+  config:
+    runtime:
+      baseURL: http://127.0.0.1:8000
+      probeIntervalMs: 15000
+      probeTimeoutMs: 2000
+    provider:
+      displayName: ds41f-mlx (local)
+      maxTokens: 131072
+    log:
+      enabled: true
+      dir: /Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p4/evidence/logs
+      maxBytes: 8388608
+      maxFiles: 5
+- id: ds41f-mlx-p4-harness
+  name: dsh-ds41f-mlx-p4-harness
+  config:
+    evidenceDir: /Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p4/evidence
+    route: ds41f-mlx
+    fakePort: 8000
+    pluginDir: /Volumes/SDXC-512/ds41f-mlx/plugins/dsh-ds41f-mlx
+- id: session-title-llm
+  name: "@deepseek-ai/dsh-session-title-first-prompt-llm"
+  disabled: true

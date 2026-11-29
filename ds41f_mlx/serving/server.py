@@ -40,6 +40,12 @@ class RequestError(Exception):
         self.details = details
 
 
+def request_id_headers(request: Request) -> dict:
+    """R1: one content-free id on non-2xx responses, same as Projection failures."""
+    rid = request.scope.get('ds41f.diagnostic_id')
+    return {'X-Request-ID': rid} if isinstance(rid, str) and rid else {}
+
+
 def capacity_error_message(record) -> str:
     """Content-free client message; the remedy travels with the error object."""
     from ds41f_mlx.capacity_rejection import REMEDIATION
@@ -304,8 +310,8 @@ def create_app(*, backend: DeepSeekRecipeRuntimeBackend | None = None, recipe_pa
         app.state.image_files = ImageFiles(files_limits)
 
         @app.exception_handler(FileError)
-        async def file_error_handler(_request, exc):
-            return JSONResponse(status_code=exc.status_code, content={'error': {
+        async def file_error_handler(request, exc):
+            return JSONResponse(status_code=exc.status_code, headers=request_id_headers(request), content={'error': {
                 'type': 'invalid_request_error', 'code': exc.code, 'message': str(exc), 'param': None}})
 
         @app.post('/v1/files')
@@ -350,25 +356,26 @@ def create_app(*, backend: DeepSeekRecipeRuntimeBackend | None = None, recipe_pa
             await backend.shutdown_serving()
 
     @app.exception_handler(ConversionError)
-    async def conversion_error_handler(_request: Request, exc: ConversionError) -> Response:
+    async def conversion_error_handler(request: Request, exc: ConversionError) -> Response:
+        headers = request_id_headers(request)
         if local_mtp:
-            return JSONResponse(status_code=exc.status_code,content={'error':{'code':'conversion_rejected','message':'conversion_rejected'}})
-        return Response(content=exc.body, status_code=exc.status_code, media_type='application/json')
+            return JSONResponse(status_code=exc.status_code, headers=headers, content={'error':{'code':'conversion_rejected','message':'conversion_rejected'}})
+        return Response(content=exc.body, status_code=exc.status_code, headers=headers, media_type='application/json')
 
     @app.exception_handler(RequestError)
-    async def request_error_handler(_request: Request, exc: RequestError) -> Response:
+    async def request_error_handler(request: Request, exc: RequestError) -> Response:
         error_type = 'internal_error' if exc.status_code >= 500 else 'invalid_request_error'
         code = exc.code or ({400:'invalid_profile_request',404:'session_not_live',409:'session_conflict'}.get(exc.status_code,'request_failed') if local_mtp else error_type)
         error = {'message': code if local_mtp else str(exc), 'type': error_type, 'param': None, 'code': code}
         if exc.details:
             # Only bounded refusal facts (already allowlisted) extend the object.
             error.update(exc.details)
-        return JSONResponse(status_code=exc.status_code, content={'error': error})
+        return JSONResponse(status_code=exc.status_code, headers=request_id_headers(request), content={'error': error})
 
     @app.exception_handler(ValueError)
-    async def value_error_handler(_request: Request, exc: ValueError) -> Response:
+    async def value_error_handler(request: Request, exc: ValueError) -> Response:
         code = 'invalid_profile_request' if local_mtp else 'invalid_request_error'
-        return JSONResponse(status_code=400, content={'error': {'message': code if local_mtp else str(exc), 'type': 'invalid_request_error', 'param': None, 'code': code}})
+        return JSONResponse(status_code=400, headers=request_id_headers(request), content={'error': {'message': code if local_mtp else str(exc), 'type': 'invalid_request_error', 'param': None, 'code': code}})
 
     def api_handler(protocol: str) -> Callable[[Request], Awaitable[Response]]:
         async def handler(request: Request) -> Response:
@@ -417,7 +424,7 @@ def create_app(*, backend: DeepSeekRecipeRuntimeBackend | None = None, recipe_pa
                     from omlx.exceptions import SchedulerQueueFullError
                     if isinstance(exc, SchedulerQueueFullError):
                         return JSONResponse({'error': {'message': str(exc), 'code': 'queue_full'}},
-                                            status_code=503, headers={'Retry-After': '1'})
+                                            status_code=503, headers={'Retry-After': '1', **request_id_headers(request)})
                     raise
             output = response_body(prepared, backend.infer, tokenizer=tokenizer, model_id=model_id)
             if prepared.stream:
@@ -677,6 +684,15 @@ def create_app(*, backend: DeepSeekRecipeRuntimeBackend | None = None, recipe_pa
                 'model_ready': getattr(backend, '_model', None) is not None,
                 'fatal_error': getattr(backend, 'fatal_error', None),
             })
+
+    if ordinary_mtp:
+        @app.exception_handler(Exception)
+        async def unhandled_exception_handler(request: Request, exc: Exception) -> Response:
+            # Starlette's ServerErrorMiddleware sits outside the request-id
+            # boundary, so an uncaught preparation failure needs its own handler
+            # to keep the ingress id in the 500 response.
+            return JSONResponse(status_code=500, headers=request_id_headers(request), content={
+                'error': {'message': 'internal_error', 'type': 'internal_error', 'code': 'internal_error'}})
 
     for path, protocol in (('/v1/chat/completions','chat_completions'),('/v1/responses','responses'),('/v1/messages','messages')):
         app.add_api_route(path, api_handler(protocol), methods=['POST'], name=protocol)

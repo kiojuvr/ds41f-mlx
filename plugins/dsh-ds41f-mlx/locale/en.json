@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "ds41f-mlx local route",
+    "description": "Adds a dedicated ds41f-mlx provider route for a local ds41f-mlx Runtime. The default runtime.baseURL is loopback at http://127.0.0.1:8000. Requests, prompts and images are sent to the configured Runtime endpoint; if baseURL is non-loopback, they leave this machine for that host. The plugin itself does not upload logs, and it sends no credential. The route probes /v1/models and /health and appends a bounded, content-free JSONL record for each Harness model call. Use /ds41f-mlx to print readiness, model/context, the fresh Vision patch budget, log counters and the latest attempt or refusal. The optional vision estimator is record-only: it computes sent and Runtime-planned dimensions and patches but never requests offload, retries or blocks a request. The shipped DeepSeek adapter keeps its existing IMAGE_OFFLOAD_REQUIRED error path for its own image-count/byte limits; this plugin adds no automatic offload path. Limitations: the mapped refusal keeps INVALID_REQUEST; a streaming capacity refusal has no client status or request id, and R1 correlates non-2xx responses only.",
+    "detail": "docs/DETAIL.md"
+  }
+}

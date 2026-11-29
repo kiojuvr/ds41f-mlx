@@ -6,6 +6,8 @@ the singleton profile retains its literal loopback authority.
 import asyncio
 import json
 import re
+from uuid import uuid4
+
 from fastapi.responses import JSONResponse
 from ds41f_mlx.mtp_profile import PROFILE, LIMITS, certificate_projection, sequence
 from .internal_mtp import InternalMTPQualificationBackend
@@ -115,8 +117,14 @@ class LocalBoundary:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
+        if self.ordinary:
+            # R1 correlation starts at ingress so even a request rejected by the
+            # boundary carries the same id as its Projection failure record.
+            scope.setdefault('ds41f.diagnostic_id', uuid4().hex)
         async def deny(status, code):
-            await JSONResponse({'error':{'code':code,'message':code}}, status_code=status)(scope, receive, send)
+            rid = scope.get('ds41f.diagnostic_id')
+            headers = {'X-Request-ID': rid} if isinstance(rid, str) and rid else None
+            await JSONResponse({'error':{'code':code,'message':code}}, status_code=status, headers=headers)(scope, receive, send)
         headers = scope['headers']
         def values(key):
             return [v for k,v in headers if k.lower() == key]
@@ -201,8 +209,7 @@ class LocalBoundary:
             if cl and int(cl[0]) > body_limit:
                 return await deny(413, 'body_limit')
             if self.telemetry is not None and self.ordinary and (chat or path in ('/v1/chat/completions', '/v1/messages')):
-                from uuid import uuid4
-                scope['ds41f.diagnostic_id'] = uuid4().hex
+                scope.setdefault('ds41f.diagnostic_id', uuid4().hex)
                 self.telemetry.begin(scope['ds41f.diagnostic_id'])
                 if self.preparation_lock.locked():
                     self.telemetry.phase(scope['ds41f.diagnostic_id'], 'QUEUED', queue_reason='http_preparation')
@@ -246,6 +253,13 @@ class LocalBoundary:
             nonlocal owned, started
             if event['type'] == 'http.response.start':
                 started = True
+                status = event.get('status')
+                rid = scope.get('ds41f.diagnostic_id')
+                if self.ordinary and isinstance(rid, str) and rid and isinstance(status, int) and status >= 400:
+                    headers = list(event.get('headers') or ())
+                    if not any(name.lower() == b'x-request-id' for name, _ in headers):
+                        headers.append((b'x-request-id', rid.encode()))
+                        event = dict(event, headers=headers)
                 release_preparation()
             try:
                 await asyncio.wait_for(send(event), self.send_timeout)

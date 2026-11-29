@@ -60,6 +60,43 @@ Other unlisted reports and JSON receipts are source-scoped evidence, not current
 contract owners. Obsolete milestone prose and editorial duplicates are available
 in Git at `c1d1f716:<path>` rather than a new archive.
 
+The [dsh-ds41f-mlx plugin specification](dsh-ds41f-mlx-plugin-specification.md)
+is an **external-review draft** for a future DeepSeek Harness client bundle. It
+records a design, the verified Runtime and Harness prerequisites it depends on, and
+the questions a reviewer must settle. External review on 2026-11-28 approved the
+provider-route spike (P0/P1) and rejected automatic image offload; the revised
+document makes the vision estimator record-only. P1 established the Host module
+anchor and attempt/retry observability. P2 now implements the bundle skeleton,
+dedicated `ds41f-mlx` route, lazy capability/readiness probe and content-free
+attempt log in `plugins/dsh-ds41f-mlx/`. A follow-up review fixed recorder
+retention, unbounded retry configuration, last-catalog preservation after a
+transient probe failure, and log rotation ordering/capacity; the isolated
+re-run passes A2/A3/A6/A7/A9 (58 checks, 0 failures, 52 unit tests), recorded in
+the [P2 report](../artifacts/dsh-ds41f-mlx-p2/report.md). A disposable harness defect
+crashed the desktop Host during the first installed attempt; it was fixed and
+unit-tested, and verification moved to a separate disposable profile. The user
+disabled the plugin and the desktop install was removed; no Runtime or profile
+behavior remains changed. P3 implements the record-only vision estimator
+(`vision.mode: record`): A1 planner parity and A4 inertness pass model-free, a
+record-mode isolated run still passes the P2 suite, and the real Flash-1017 A5
+image E2E passes 19 checks (cross-session seven-plus-one, cold eight-image
+refusal, changed-system acceptance) after the follow-up shape/budget/log fixes
+([P3 report](../artifacts/dsh-ds41f-mlx-p3/report.md)). P4 adds localized
+Plugin Manager metadata, a detail page, an icon and `/ds41f-mlx`; the command and
+declared resources pass 19 isolated checks, while browser-rendered display is
+unverified ([P4 report](../artifacts/dsh-ds41f-mlx-p4/report.md)). P5 implements
+Runtime R1: non-2xx responses carry `X-Request-ID` matching the Runtime failure
+record; an installed Flash-1017 E2E matched the plugin-log id end to end, while
+streaming SSE refusals remain outside R1 ([P5 report](../artifacts/dsh-ds41f-mlx-p5/report.md)).
+A5(e) mid-session tool addition and a mid-history system update also pass (7
+checks), and R3 is deferred as having no current consumer ([A5(e) report](../artifacts/dsh-ds41f-mlx-a5e/report.md)).
+
+For another machine, use the installable bundle in
+[`release/dsh-ds41f-mlx-0.1.0-p5`](../release/dsh-ds41f-mlx-0.1.0-p5/README.md):
+a local npm tarball, a Windows/LAN profile override, and install guides. The
+reference Runtime for a remote DSH is `http://192.168.68.55:8000` on a trusted
+LAN; it has no authentication and must not be exposed to the internet.
+
 [Policy](documentation-policy.md) and the [small current-owner map](doc-classification.json)
 define this distinction. See [tools](../tools/README.md) for surviving verification
 entry points. No documentation cleanup constitutes inference, release promotion

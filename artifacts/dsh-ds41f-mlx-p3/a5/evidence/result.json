@@ -1,0 +1,717 @@
+{
+  "generatedAt": "2026-11-28T16:10:25.262Z",
+  "startedAt": "2026-11-28T16:09:50.479Z",
+  "env": {
+    "node": "24.21.0",
+    "electron": "44.7.0",
+    "profile": {
+      "name": "p2test",
+      "dir": "/Users/kioju/.dsh/profiles/p2test",
+      "home": "/Users/kioju/.dsh"
+    }
+  },
+  "route": "ds41f-mlx",
+  "model": "deepseek-v4.1-flash",
+  "imageManifest": [
+    {
+      "file": "img-01.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 18274,
+      "sha256": "33a15d1fd87e097fff80aad3d1c0d352fed4319ce0b85305ed2bca75a488eee6"
+    },
+    {
+      "file": "img-02.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 18118,
+      "sha256": "ac2e05938a66f9a7a65cf1d81e2ed315f081ff4891f57427f8ac4f6b4c0d2674"
+    },
+    {
+      "file": "img-03.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 19710,
+      "sha256": "3b9b1aa6ed72bf7deb021471b40c36d4fa94797aabe47085b8e720e21fdad771"
+    },
+    {
+      "file": "img-04.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 19060,
+      "sha256": "a4dc6783ca9b74b2f53f270e748daee3337c4446d82a4b9fa0f7dd7f4415fec8"
+    },
+    {
+      "file": "img-05.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 18832,
+      "sha256": "9fa822d65c916d464e9e947a9e5c8ff4b7f32320ff9a2d4b05e813c80b4711df"
+    },
+    {
+      "file": "img-06.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 18246,
+      "sha256": "4c43a00ca61c4b0bf5007b451024ed9d86cc3d8b6b4eceb4ef7932a2a1ab2dcd"
+    },
+    {
+      "file": "img-07.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 19758,
+      "sha256": "6fac03fdbcfb43914781a751a6879f8cd5cf920dc7ac01525e2b071ffbe85834"
+    },
+    {
+      "file": "img-08.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 18281,
+      "sha256": "6993dd79e98dc51d8b768b23f1cc421343b516c01618ac0a38a51786cf277b1b"
+    },
+    {
+      "file": "img-09.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 18994,
+      "sha256": "d8e8b01ca0d4cef5bb8b3cc257797b63f905c8535824865d12bf99ffa150edd9"
+    },
+    {
+      "file": "img-10.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 19457,
+      "sha256": "a8f492675b467b57d30ddfd7e35e9a53ebe0b84ca5286c54948174efe3442f6a"
+    },
+    {
+      "file": "img-11.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 17188,
+      "sha256": "397dcfab54d2c5ce23d60ca385ebc30faea5d0df67824f3b4664ccf40a780cce"
+    },
+    {
+      "file": "img-12.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 19429,
+      "sha256": "2558fd3b57afa8e609e57917c19a79a3125bbdd4088c7e686beece3405567b7a"
+    },
+    {
+      "file": "img-13.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 20531,
+      "sha256": "70e337d8d9e5bc63f200b208e132e4a460b9d31521b70c994f62b935c6680181"
+    },
+    {
+      "file": "img-14.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 19203,
+      "sha256": "aa5e3d7a86c2c2488bdbc7bae710c34402f6c6c5c80efa6e4938eef2a329c0a2"
+    },
+    {
+      "file": "img-15.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 20126,
+      "sha256": "3b764572d6e2973202c2bdbbd41247769b7fb9645ad4a9567cea9101f431c752"
+    },
+    {
+      "file": "img-16.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 20195,
+      "sha256": "e17c67a48a3afe8aac0dd36a1cae2b61ae4c78f6eab801d6496d13103257e03b"
+    }
+  ],
+  "scenarios": {
+    "warm": {
+      "sessionId": "session-a5-warm-9e63d568-6bf2-408b-92a0-774d58ecabd9",
+      "turn1": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      },
+      "turn2": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      },
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "outcome": "ok",
+          "failure": null,
+          "usage": {
+            "input": 1781,
+            "output": 1,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": null
+          },
+          "requestShapeChanged": false,
+          "estimator": {
+            "imageCount": 1,
+            "attachmentBytes": 18274,
+            "totalPatches": 4784,
+            "budgetPatches": 36864,
+            "overBudget": false,
+            "unresolvedImageCount": 0,
+            "incomplete": false,
+            "images": 1,
+            "imagesTruncated": false
+          },
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          }
+        },
+        {
+          "seq": 2,
+          "turn": 2,
+          "step": 1,
+          "outcome": "ok",
+          "failure": null,
+          "usage": {
+            "input": 13,
+            "output": 1,
+            "cacheRead": 1783,
+            "cacheWrite": 0,
+            "reasoning": null
+          },
+          "requestShapeChanged": true,
+          "estimator": {
+            "imageCount": 1,
+            "attachmentBytes": 18274,
+            "totalPatches": 4784,
+            "budgetPatches": 36864,
+            "overBudget": false,
+            "unresolvedImageCount": 0,
+            "incomplete": false,
+            "images": 1,
+            "imagesTruncated": false
+          },
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          }
+        }
+      ]
+    },
+    "crossSession": {
+      "warmSessionId": "session-a5-seven-61c4a11d-2b3b-4851-8336-a80279c77465",
+      "warmReason": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      },
+      "sessionId": "session-a5-cross-521b9ab2-2612-472e-b9e3-140c4391ca28",
+      "reason": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      },
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 2,
+          "step": 1,
+          "outcome": "ok",
+          "failure": null,
+          "usage": {
+            "input": 758,
+            "output": 1,
+            "cacheRead": 6281,
+            "cacheWrite": 0,
+            "reasoning": null
+          },
+          "requestShapeChanged": false,
+          "estimator": {
+            "imageCount": 8,
+            "attachmentBytes": 150279,
+            "totalPatches": 38272,
+            "budgetPatches": 36864,
+            "overBudget": true,
+            "unresolvedImageCount": 0,
+            "incomplete": false,
+            "images": 8,
+            "imagesTruncated": false
+          },
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          }
+        }
+      ]
+    },
+    "cold": {
+      "sessionId": "session-a5-cold-4aa26a30-71f2-404f-b18e-91d9a41a0d5d",
+      "reason": {
+        "kind": "error",
+        "code": "INVALID_REQUEST",
+        "messageRemedy": true
+      },
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 3,
+          "step": 1,
+          "outcome": "error",
+          "failure": {
+            "code": "INVALID_REQUEST",
+            "status": null,
+            "requestId": null,
+            "class": "refusal-suspect"
+          },
+          "usage": null,
+          "requestShapeChanged": false,
+          "estimator": {
+            "imageCount": 8,
+            "attachmentBytes": 155123,
+            "totalPatches": 38272,
+            "budgetPatches": 36864,
+            "overBudget": true,
+            "unresolvedImageCount": 0,
+            "incomplete": false,
+            "images": 8,
+            "imagesTruncated": false
+          },
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          }
+        }
+      ],
+      "retries": 0,
+      "retryStarted": 0,
+      "rawLogHasOffload": false,
+      "runtimeStatus": {
+        "http": 200,
+        "body": {
+          "schema": "ds41f.live.v1",
+          "sampled_at": 1795882220.451114,
+          "sampled_mono": 528329.666846916,
+          "state": "READY",
+          "endpoint": {
+            "host": "127.0.0.1",
+            "port": 8000,
+            "profile": "mtp-serving-v1",
+            "glm_profile": "native",
+            "context_tokens": 1048576
+          },
+          "current_request": null,
+          "failures": [
+            {
+              "request_id": "25ce703777f04a1f93944efd660193a2",
+              "scheduler_request_id": null,
+              "stage": "preparation",
+              "exception_type": "ValueError",
+              "category": "unexpected_exception",
+              "source": {
+                "module": "ds41f_mlx.runtime.multimodal",
+                "function": "prepare_multimodal",
+                "line": 409
+              },
+              "native_started": false,
+              "canonical_settled": false,
+              "cache_published": false,
+              "runtime_fatal": false,
+              "secondary": false,
+              "timestamp": 1795881820.544636
+            },
+            {
+              "request_id": "044f7bf3bb7a4977a15d793ea5a00dd7",
+              "scheduler_request_id": null,
+              "stage": "preparation",
+              "exception_type": "ValueError",
+              "category": "unexpected_exception",
+              "source": {
+                "module": "ds41f_mlx.runtime.multimodal",
+                "function": "prepare_multimodal",
+                "line": 409
+              },
+              "native_started": false,
+              "canonical_settled": false,
+              "cache_published": false,
+              "runtime_fatal": false,
+              "secondary": false,
+              "timestamp": 1795881820.858216
+            },
+            {
+              "request_id": "c269e8fe0d7e476382434b9472583ec8",
+              "scheduler_request_id": "90eed9a46aff44299295e55b11ba9623",
+              "stage": "fresh_vision_workload",
+              "exception_type": "CapacityRejection",
+              "category": "capacity_rejection",
+              "source": {
+                "module": "ds41f_mlx.runtime.multimodal",
+                "function": "validate_workload",
+                "line": 111
+              },
+              "native_started": false,
+              "canonical_settled": false,
+              "cache_published": false,
+              "runtime_fatal": false,
+              "secondary": false,
+              "timestamp": 1795882157.327583,
+              "rejection_code": "fresh_vision_patch_budget",
+              "capacity": {
+                "image_count": 8,
+                "covered_images": 0,
+                "total_patches": 38272,
+                "fresh_patches": 38272,
+                "fresh_pixels": 7372800,
+                "fresh_frontier": 0,
+                "patch_budget": 36864,
+                "pixel_budget": 16777216,
+                "restored_frontier": null
+              },
+              "cache_outcome": "no_candidate"
+            },
+            {
+              "request_id": "5acbf3e9f0e549799c8935c8263e6d5a",
+              "scheduler_request_id": "8e506463a4a4435baeb90a1c2823d12a",
+              "stage": "fresh_vision_workload",
+              "exception_type": "CapacityRejection",
+              "category": "capacity_rejection",
+              "source": {
+                "module": "ds41f_mlx.runtime.multimodal",
+                "function": "validate_workload",
+                "line": 111
+              },
+              "native_started": false,
+              "canonical_settled": false,
+              "cache_published": false,
+              "runtime_fatal": false,
+              "secondary": false,
+              "timestamp": 1795882220.268228,
+              "rejection_code": "fresh_vision_patch_budget",
+              "capacity": {
+                "image_count": 8,
+                "covered_images": 0,
+                "total_patches": 38272,
+                "fresh_patches": 38272,
+                "fresh_pixels": 7372800,
+                "fresh_frontier": 0,
+                "patch_budget": 36864,
+                "pixel_budget": 16777216,
+                "restored_frontier": null
+              },
+              "cache_outcome": "no_candidate"
+            }
+          ],
+          "requests": [],
+          "queued_requests": 0,
+          "active_requests": 0,
+          "last_request": {
+            "request_id": "5acbf3e9f0e549799c8935c8263e6d5a",
+            "request_received_at": 1795882220.222604,
+            "request_started_at": 1795882220.222604,
+            "request_started_mono": 528329.438338083,
+            "current_phase": "ERROR",
+            "phase_started_at": 1795882220.268363,
+            "phase_started_mono": 528329.484096125,
+            "last_progress_at": 1795882220.268363,
+            "completed_phase_durations": {
+              "received_ms": 0.22554199676960707,
+              "encoding_ms": 42.655666009522974,
+              "queued_ms": 0.7648749742656946,
+              "cache_lookup_ms": 1.4617090346291661,
+              "settling_ms": 0.6502500036731362
+            },
+            "metrics": {
+              "recipe_convert_s": 0.0013930830173194408,
+              "recipe_render_s": 0.00015691597945988178,
+              "recipe_encode_s": 0.001655625062994659,
+              "request_prepare_s": 0.04268025001510978,
+              "prompt_tokens": 7040,
+              "generated": 0,
+              "decode_s": 0,
+              "cache_lookup_s": 0.0014144170563668013,
+              "paired_restore_s": 0
+            },
+            "queue_entered_at": 1795882220.265486,
+            "queue_entered_mono": 528329.481219291,
+            "queue_reason": "scheduler_worker",
+            "scheduler_request_id": "8e506463a4a4435baeb90a1c2823d12a",
+            "failure": {
+              "request_id": "5acbf3e9f0e549799c8935c8263e6d5a",
+              "scheduler_request_id": "8e506463a4a4435baeb90a1c2823d12a",
+              "stage": "fresh_vision_workload",
+              "exception_type": "CapacityRejection",
+              "category": "capacity_rejection",
+              "source": {
+                "module": "ds41f_mlx.runtime.multimodal",
+                "function": "validate_workload",
+                "line": 111
+              },
+              "native_started": false,
+              "canonical_settled": false,
+              "cache_published": false,
+              "runtime_fatal": false,
+              "secondary": false,
+              "timestamp": 1795882220.268228,
+              "rejection_code": "fresh_vision_patch_budget",
+              "capacity": {
+                "image_count": 8,
+                "covered_images": 0,
+                "total_patches": 38272,
+                "fresh_patches": 38272,
+                "fresh_pixels": 7372800,
+                "fresh_frontier": 0,
+                "patch_budget": 36864,
+                "pixel_budget": 16777216,
+                "restored_frontier": null
+              },
+              "cache_outcome": "no_candidate"
+            },
+            "native_started": false,
+            "canonical_settled": false,
+            "cache_published": false,
+            "finish_reason": "error",
+            "finished_at": 1795882220.268364,
+            "finished_mono": 528329.484097875
+          },
+          "cache": {
+            "hits": 14,
+            "misses": 62,
+            "evictions": 44,
+            "total_blocks": 19,
+            "allocated_blocks": 19,
+            "free_blocks": 0,
+            "shared_blocks": 0,
+            "total_tokens_cached": 71160,
+            "cow_copies": 0,
+            "total_queries": 76,
+            "hit_rate": 0.18421052631578946,
+            "utilization": 1
+          }
+        }
+      }
+    },
+    "systemAlt": {
+      "sessionId": "session-a5-alt-dd20f858-8188-4ef8-b655-ff4a341e0e3e",
+      "cwd": "/tmp/ds41f-a5-alt",
+      "reason": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      },
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "outcome": "ok",
+          "failure": null,
+          "usage": {
+            "input": 1790,
+            "output": 1,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": null
+          },
+          "requestShapeChanged": false,
+          "estimator": {
+            "imageCount": 1,
+            "attachmentBytes": 18274,
+            "totalPatches": 4784,
+            "budgetPatches": 36864,
+            "overBudget": false,
+            "unresolvedImageCount": 0,
+            "incomplete": false,
+            "images": 1,
+            "imagesTruncated": false
+          },
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          }
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "name": "A5a:two-turns",
+      "pass": true,
+      "detail": {
+        "turn1": {
+          "kind": "completed",
+          "code": null,
+          "messageRemedy": false
+        },
+        "turn2": {
+          "kind": "completed",
+          "code": null,
+          "messageRemedy": false
+        }
+      }
+    },
+    {
+      "name": "A5a:cache-read",
+      "pass": true,
+      "detail": {
+        "cacheRead": 1783
+      }
+    },
+    {
+      "name": "A5a:shape-after-history",
+      "pass": true,
+      "detail": {
+        "field": true
+      }
+    },
+    {
+      "name": "A5b:warm-seven-completed",
+      "pass": true,
+      "detail": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      }
+    },
+    {
+      "name": "A5b:cross-completed",
+      "pass": true,
+      "detail": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      }
+    },
+    {
+      "name": "A5b:estimator-over-budget",
+      "pass": true,
+      "detail": {
+        "totalPatches": 38272,
+        "overBudget": true
+      }
+    },
+    {
+      "name": "A5b:no-failure",
+      "pass": true,
+      "detail": {
+        "failure": null
+      }
+    },
+    {
+      "name": "A5b:cache-restored",
+      "pass": true,
+      "detail": {
+        "cacheRead": 6281
+      }
+    },
+    {
+      "name": "A5c:refused",
+      "pass": true,
+      "detail": {
+        "kind": "error",
+        "code": "INVALID_REQUEST",
+        "messageRemedy": true
+      }
+    },
+    {
+      "name": "A5c:remedy",
+      "pass": true,
+      "detail": {
+        "messageRemedy": true
+      }
+    },
+    {
+      "name": "A5c:one-call",
+      "pass": true,
+      "detail": {
+        "calls": 1
+      }
+    },
+    {
+      "name": "A5c:mapped-refusal",
+      "pass": true,
+      "detail": {
+        "failure": {
+          "code": "INVALID_REQUEST",
+          "status": null,
+          "requestId": null,
+          "class": "refusal-suspect"
+        }
+      }
+    },
+    {
+      "name": "A5c:estimator-over-budget",
+      "pass": true,
+      "detail": {
+        "totalPatches": 38272,
+        "overBudget": true
+      }
+    },
+    {
+      "name": "A5c:no-retry",
+      "pass": true,
+      "detail": {
+        "retries": 0,
+        "retryStarted": 0
+      }
+    },
+    {
+      "name": "A5c:no-offload",
+      "pass": true
+    },
+    {
+      "name": "A5c:runtime-code",
+      "pass": true,
+      "detail": {
+        "statusKeys": [
+          "http",
+          "body"
+        ]
+      }
+    },
+    {
+      "name": "A5d:changed-system-accepted",
+      "pass": true,
+      "detail": {
+        "kind": "completed",
+        "code": null,
+        "messageRemedy": false
+      }
+    },
+    {
+      "name": "A5d:system-shape-differs",
+      "pass": true,
+      "detail": {
+        "warmSystemChars": 2752,
+        "altSystemChars": 2838
+      }
+    },
+    {
+      "name": "A5d:first-call-no-shape-claim",
+      "pass": true,
+      "detail": {
+        "requestShapeChanged": false
+      }
+    }
+  ],
+  "failures": [],
+  "acceptance": {
+    "A5a": true,
+    "A5b": true,
+    "A5c": true,
+    "A5d": true
+  },
+  "pluginLog": {
+    "dir": "/Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p3/a5/evidence/logs",
+    "files": [
+      "attempts-20261128.jsonl"
+    ]
+  }
+}

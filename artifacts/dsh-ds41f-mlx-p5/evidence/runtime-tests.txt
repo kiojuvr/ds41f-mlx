@@ -1,0 +1,63 @@
+...........................                                              [100%]
+=============================== warnings summary ===============================
+../ds41f-1017/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_request_id_header.py: 5 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_request_failure_diagnostics.py: 4 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:336: DeprecationWarning:
+          on_event is deprecated, use lifespan event handlers instead.
+
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+
+    @app.on_event('startup')
+
+tests/test_request_id_header.py: 20 warnings
+tests/test_runtime_capacity.py: 4 warnings
+tests/test_request_failure_diagnostics.py: 16 warnings
+  /Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/fastapi/applications.py:4744: DeprecationWarning:
+          on_event is deprecated, use lifespan event handlers instead.
+
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_request_id_header.py: 5 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_request_failure_diagnostics.py: 4 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:340: DeprecationWarning:
+          on_event is deprecated, use lifespan event handlers instead.
+
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+
+    @app.on_event('shutdown')
+
+tests/test_request_id_header.py: 5 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_request_failure_diagnostics.py: 4 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:350: DeprecationWarning:
+          on_event is deprecated, use lifespan event handlers instead.
+
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+
+    @app.on_event('startup')
+
+tests/test_request_id_header.py: 5 warnings
+tests/test_runtime_capacity.py: 1 warning
+tests/test_request_failure_diagnostics.py: 4 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:354: DeprecationWarning:
+          on_event is deprecated, use lifespan event handlers instead.
+
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+
+    @app.on_event('shutdown')
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+27 passed, 81 warnings in 42.10s

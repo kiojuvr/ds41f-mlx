@@ -1,0 +1,141 @@
+{
+  "generatedAt": "2026-11-29T04:57:43.762Z",
+  "startedAt": "2026-11-29T04:57:34.583Z",
+  "sessionId": "session-a5e-5587cf7d-2f37-4b46-8d29-45a781b0000b",
+  "turns": 2,
+  "reasons": [
+    {
+      "kind": "completed",
+      "code": null,
+      "status": null
+    },
+    {
+      "kind": "completed",
+      "code": null,
+      "status": null
+    }
+  ],
+  "systemChars": [
+    2752,
+    2828
+  ],
+  "toolResults": 1,
+  "retries": 0,
+  "offloads": 0,
+  "eventTypes": [
+    "permission/preset",
+    "sandbox/mode",
+    "approval/policy",
+    "agent/inbox/spliced",
+    "turn/start",
+    "step/start",
+    "system/message",
+    "user/message",
+    "request/header",
+    "request/context",
+    "session/title",
+    "assistant/message",
+    "step/end",
+    "turn/end",
+    "tool-registered",
+    "system-section-registered",
+    "developer/message",
+    "tool/call",
+    "tool/result"
+  ],
+  "calls": [
+    {
+      "turn": 1,
+      "step": 1,
+      "msgCount": 3,
+      "outcome": "ok",
+      "requestShapeChanged": false,
+      "failure": null
+    },
+    {
+      "turn": 2,
+      "step": 1,
+      "msgCount": 7,
+      "outcome": "ok",
+      "requestShapeChanged": true,
+      "failure": null
+    },
+    {
+      "turn": 2,
+      "step": 2,
+      "msgCount": 9,
+      "outcome": "ok",
+      "requestShapeChanged": true,
+      "failure": null
+    }
+  ],
+  "checks": [
+    {
+      "name": "A5e:two-turns",
+      "pass": true,
+      "detail": {
+        "turns": 2
+      }
+    },
+    {
+      "name": "A5e:turn2-completed",
+      "pass": true,
+      "detail": {
+        "reasons": [
+          {
+            "kind": "completed",
+            "code": null,
+            "status": null
+          },
+          {
+            "kind": "completed",
+            "code": null,
+            "status": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "A5e:system-chars-differ",
+      "pass": true,
+      "detail": {
+        "before": 2752,
+        "after": 2828
+      }
+    },
+    {
+      "name": "A5e:tool-result",
+      "pass": true,
+      "detail": {
+        "toolResults": 1
+      }
+    },
+    {
+      "name": "A5e:no-retry",
+      "pass": true,
+      "detail": {
+        "retries": 0
+      }
+    },
+    {
+      "name": "A5e:no-offload",
+      "pass": true,
+      "detail": {
+        "offloads": 0
+      }
+    },
+    {
+      "name": "A5e:request-count",
+      "pass": true,
+      "detail": {
+        "calls": 3,
+        "turns": [
+          1,
+          2,
+          2
+        ]
+      }
+    }
+  ],
+  "failures": []
+}

@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-11-29T02:15:00+09:00",
+  "note": "Post-hoc strict verification of the saved A5 run; the harness auto-check was hardened after this run, so this file records exact Runtime-log evidence rather than claiming a rerun.",
+  "coldSessionId": "session-a5-cold-4aa26a30-71f2-404f-b18e-91d9a41a0d5d",
+  "runtimeFailure": {
+    "request_id": "5acbf3e9f0e549799c8935c8263e6d5a",
+    "stage": "fresh_vision_workload",
+    "category": "capacity_rejection",
+    "rejection_code": "fresh_vision_patch_budget",
+    "cache_outcome": "no_candidate",
+    "capacity": {
+      "image_count": 8,
+      "covered_images": 0,
+      "total_patches": 38272,
+      "fresh_patches": 38272,
+      "fresh_pixels": 7372800,
+      "fresh_frontier": 0,
+      "patch_budget": 36864,
+      "pixel_budget": 16777216,
+      "restored_frontier": null
+    }
+  },
+  "offloadEvents": 0,
+  "checks": {
+    "coldFailureInRuntimeLog": true,
+    "coveredImagesZero": true,
+    "freshPatches38272": true,
+    "patchBudget36864": true,
+    "cacheOutcomeNoCandidate": true,
+    "coldSessionOffloadEventsZero": true
+  },
+  "allPass": true
+}

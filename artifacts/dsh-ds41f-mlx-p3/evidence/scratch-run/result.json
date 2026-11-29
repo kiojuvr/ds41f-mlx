@@ -1,0 +1,1260 @@
+{
+  "generatedAt": "2026-11-28T16:11:39.948Z",
+  "startedAt": "2026-11-28T16:11:04.025Z",
+  "env": {
+    "node": "24.21.0",
+    "electron": "44.7.0",
+    "profile": {
+      "name": "p2test",
+      "dir": "/Users/kioju/.dsh/profiles/p2test",
+      "installAnchor": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json"
+    },
+    "pluginHome": "/Users/kioju/.dsh"
+  },
+  "installedPackage": {
+    "name": "dsh-ds41f-mlx",
+    "version": "0.1.0-p2",
+    "path": "/Users/kioju/.dsh/profiles/p2test/node_modules/dsh-ds41f-mlx/package.json"
+  },
+  "anchor": {
+    "bareImportFails": true,
+    "adapterExtendsHostLlmAdapter": true,
+    "anchorPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json",
+    "deepseekVersion": "0.2.2-rc.5",
+    "llmVersion": "0.2.2-rc.5"
+  },
+  "route": {
+    "id": "ds41f-mlx",
+    "providers": [
+      {
+        "id": "deepseek-official",
+        "name": "DeepSeek"
+      },
+      {
+        "id": "deepseek-account",
+        "name": "DeepSeek Account"
+      },
+      {
+        "id": "ds41f-mlx",
+        "name": "ds41f-mlx (local)"
+      }
+    ]
+  },
+  "scenes": {
+    "degraded": {
+      "ok": true,
+      "sessionId": "session-p2-degraded-68d28584-caef-46de-80e0-8df7e4fdf2c4",
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "error",
+          "failure": {
+            "code": "TRANSPORT",
+            "status": null,
+            "requestId": null,
+            "class": "transient"
+          },
+          "retry": {
+            "scheduled": true,
+            "started": false,
+            "retryId": "84f4d394-3394-4faf-92eb-a997e22dde02"
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "retry"
+        },
+        {
+          "seq": 3,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "error",
+          "failure": {
+            "code": "TRANSPORT",
+            "status": null,
+            "requestId": null,
+            "class": "transient"
+          },
+          "retry": {
+            "scheduled": true,
+            "started": true,
+            "retryId": "84f4d394-3394-4faf-92eb-a997e22dde02"
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "retry"
+        },
+        {
+          "seq": 4,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "error",
+          "failure": {
+            "code": "TRANSPORT",
+            "status": null,
+            "requestId": null,
+            "class": "transient"
+          },
+          "retry": {
+            "scheduled": false,
+            "started": true,
+            "retryId": "84f4d394-3394-4faf-92eb-a997e22dde02"
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "boundary"
+        }
+      ]
+    },
+    "not-ready": {
+      "ok": true,
+      "sessionId": "session-p2-alive-1e385a50-359e-45e9-9964-3c4b445ed502",
+      "failureRecords": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "error",
+          "failure": {
+            "code": "SERVER",
+            "status": null,
+            "requestId": null,
+            "class": "transient"
+          },
+          "retry": "unknown",
+          "maxTokens": null,
+          "effectiveMaxTokens": null,
+          "msgCount": 0,
+          "imageCount": 0,
+          "finalizeReason": "boundary"
+        }
+      ]
+    },
+    "wire": {
+      "ok": true,
+      "sessionId": "session-p2-wire-9283e168-24da-407c-8a59-273d7501d9af",
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "ok",
+          "failure": null,
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "assistant"
+        }
+      ],
+      "titleCalls": 1,
+      "conversation": [
+        {
+          "scenario": "wire",
+          "conversation": true,
+          "attempt": 1,
+          "requestId": "p2-reqid-wire-1",
+          "sessionId": "session-p2-wire-9283e168-24da-407c-8a59-273d7501d9af",
+          "keys": [
+            "max_tokens",
+            "messages",
+            "model",
+            "output_config",
+            "stream",
+            "system",
+            "thinking",
+            "tools"
+          ],
+          "unknownKeys": [],
+          "model": "ds41f-p2-model",
+          "maxTokens": 128,
+          "thinkingType": "enabled",
+          "effort": "high",
+          "messageCount": 1,
+          "toolCount": 1,
+          "hasSystem": true,
+          "apiKeyHeaderPresent": false,
+          "authorizationHeaderPresent": false,
+          "anthropicVersion": "2023-06-01",
+          "sessionHeader": true
+        }
+      ]
+    },
+    "catalog-retention": {
+      "ok": true,
+      "sessionId": "session-p2-catalog-6d1242e0-d8b5-4b88-a24f-65729142d245",
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "ok",
+          "failure": null,
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "assistant"
+        }
+      ],
+      "conversation": [
+        {
+          "scenario": "catalog-retention",
+          "conversation": true,
+          "attempt": 1,
+          "requestId": "p2-reqid-catalog-retention-1",
+          "sessionId": "session-p2-catalog-6d1242e0-d8b5-4b88-a24f-65729142d245",
+          "keys": [
+            "max_tokens",
+            "messages",
+            "model",
+            "output_config",
+            "stream",
+            "system",
+            "thinking",
+            "tools"
+          ],
+          "unknownKeys": [],
+          "model": "ds41f-p2-model",
+          "maxTokens": 128,
+          "thinkingType": "enabled",
+          "effort": "high",
+          "messageCount": 1,
+          "toolCount": 1,
+          "hasSystem": true,
+          "apiKeyHeaderPresent": false,
+          "authorizationHeaderPresent": false,
+          "anthropicVersion": "2023-06-01",
+          "sessionHeader": true
+        }
+      ]
+    },
+    "refusal": {
+      "ok": true,
+      "sessionId": "session-p2-refusal-9e26a6d5-5a06-450e-b7cd-90fb3859a9ac",
+      "call": {
+        "seq": 1,
+        "turn": 1,
+        "step": 1,
+        "loop": true,
+        "purpose": null,
+        "outcome": "error",
+        "failure": {
+          "code": "INVALID_REQUEST",
+          "status": 400,
+          "requestId": "p2-reqid-refusal-1",
+          "class": "refusal-suspect"
+        },
+        "retry": {
+          "scheduled": false,
+          "started": false,
+          "retryId": null
+        },
+        "maxTokens": 128,
+        "effectiveMaxTokens": 128,
+        "msgCount": 3,
+        "imageCount": 0,
+        "finalizeReason": "boundary"
+      }
+    },
+    "retry": {
+      "ok": true,
+      "sessionId": "session-p2-retry-48e63131-b48f-4992-b176-f5e82e030d87",
+      "calls": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "error",
+          "failure": {
+            "code": "SERVER",
+            "status": 500,
+            "requestId": "p2-reqid-retry-1",
+            "class": "transient"
+          },
+          "retry": {
+            "scheduled": true,
+            "started": false,
+            "retryId": "a526e020-bbfc-40d3-86e2-beaab181baa2"
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "retry"
+        },
+        {
+          "seq": 3,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "error",
+          "failure": {
+            "code": "SERVER",
+            "status": 500,
+            "requestId": "p2-reqid-retry-2",
+            "class": "transient"
+          },
+          "retry": {
+            "scheduled": true,
+            "started": true,
+            "retryId": "a526e020-bbfc-40d3-86e2-beaab181baa2"
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "retry"
+        },
+        {
+          "seq": 4,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "ok",
+          "failure": null,
+          "retry": {
+            "scheduled": false,
+            "started": true,
+            "retryId": "a526e020-bbfc-40d3-86e2-beaab181baa2"
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "assistant"
+        },
+        {
+          "seq": 5,
+          "turn": 2,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "ok",
+          "failure": null,
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 5,
+          "imageCount": 0,
+          "finalizeReason": "assistant"
+        }
+      ]
+    },
+    "log-hygiene": {
+      "ok": true,
+      "recordCount": 22,
+      "files": 1,
+      "sessionIds": 6,
+      "kinds": [
+        "probe",
+        "call",
+        "failure"
+      ]
+    }
+  },
+  "wire": [
+    {
+      "scenario": "wire",
+      "conversation": true,
+      "attempt": 1,
+      "requestId": "p2-reqid-wire-1",
+      "sessionId": "session-p2-wire-9283e168-24da-407c-8a59-273d7501d9af",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 1,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "wire",
+      "conversation": false,
+      "attempt": 1,
+      "requestId": "p2-reqid-title-1",
+      "sessionId": "session-p2-wire-9283e168-24da-407c-8a59-273d7501d9af",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "system",
+        "thinking"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 4096,
+      "thinkingType": "disabled",
+      "effort": null,
+      "messageCount": 1,
+      "toolCount": 0,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "catalog-retention",
+      "conversation": true,
+      "attempt": 1,
+      "requestId": "p2-reqid-catalog-retention-1",
+      "sessionId": "session-p2-catalog-6d1242e0-d8b5-4b88-a24f-65729142d245",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 1,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "catalog-retention",
+      "conversation": false,
+      "attempt": 2,
+      "requestId": "p2-reqid-title-2",
+      "sessionId": "session-p2-catalog-6d1242e0-d8b5-4b88-a24f-65729142d245",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "system",
+        "thinking"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 4096,
+      "thinkingType": "disabled",
+      "effort": null,
+      "messageCount": 1,
+      "toolCount": 0,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "refusal",
+      "conversation": true,
+      "attempt": 1,
+      "requestId": "p2-reqid-refusal-1",
+      "sessionId": "session-p2-refusal-9e26a6d5-5a06-450e-b7cd-90fb3859a9ac",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 1,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "refusal",
+      "conversation": false,
+      "attempt": 3,
+      "requestId": "p2-reqid-title-3",
+      "sessionId": "session-p2-refusal-9e26a6d5-5a06-450e-b7cd-90fb3859a9ac",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "system",
+        "thinking"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 4096,
+      "thinkingType": "disabled",
+      "effort": null,
+      "messageCount": 1,
+      "toolCount": 0,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "retry",
+      "conversation": true,
+      "attempt": 1,
+      "requestId": "p2-reqid-retry-1",
+      "sessionId": "session-p2-retry-48e63131-b48f-4992-b176-f5e82e030d87",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 1,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "retry",
+      "conversation": false,
+      "attempt": 4,
+      "requestId": "p2-reqid-title-4",
+      "sessionId": "session-p2-retry-48e63131-b48f-4992-b176-f5e82e030d87",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "system",
+        "thinking"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 4096,
+      "thinkingType": "disabled",
+      "effort": null,
+      "messageCount": 1,
+      "toolCount": 0,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "retry",
+      "conversation": true,
+      "attempt": 2,
+      "requestId": "p2-reqid-retry-2",
+      "sessionId": "session-p2-retry-48e63131-b48f-4992-b176-f5e82e030d87",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 1,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "retry",
+      "conversation": true,
+      "attempt": 3,
+      "requestId": "p2-reqid-retry-3",
+      "sessionId": "session-p2-retry-48e63131-b48f-4992-b176-f5e82e030d87",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 1,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    },
+    {
+      "scenario": "retry",
+      "conversation": true,
+      "attempt": 4,
+      "requestId": "p2-reqid-retry-4",
+      "sessionId": "session-p2-retry-48e63131-b48f-4992-b176-f5e82e030d87",
+      "keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+      ],
+      "unknownKeys": [],
+      "model": "ds41f-p2-model",
+      "maxTokens": 128,
+      "thinkingType": "enabled",
+      "effort": "high",
+      "messageCount": 3,
+      "toolCount": 1,
+      "hasSystem": true,
+      "apiKeyHeaderPresent": false,
+      "authorizationHeaderPresent": false,
+      "anthropicVersion": "2023-06-01",
+      "sessionHeader": true
+    }
+  ],
+  "pluginLog": {
+    "dir": "/Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p3/evidence/scratch-run/logs",
+    "files": [
+      "attempts-20261128.jsonl"
+    ],
+    "records": 22
+  },
+  "checks": [
+    {
+      "name": "A2:bare-import-fails",
+      "pass": true,
+      "detail": {
+        "code": "ERR_MODULE_NOT_FOUND"
+      }
+    },
+    {
+      "name": "A2:anchor-host-copy",
+      "pass": true,
+      "detail": {
+        "deepseekVersion": "0.2.2-rc.5",
+        "llmVersion": "0.2.2-rc.5"
+      }
+    },
+    {
+      "name": "A2:route-registered",
+      "pass": true
+    },
+    {
+      "name": "A7:stopped-bounded-failure",
+      "pass": true,
+      "detail": {
+        "kind": "error",
+        "code": "TRANSPORT"
+      }
+    },
+    {
+      "name": "A7:stopped-three-attempts",
+      "pass": true,
+      "detail": {
+        "count": 3
+      }
+    },
+    {
+      "name": "A7:stopped-no-success",
+      "pass": true,
+      "detail": {
+        "outcomes": [
+          "error",
+          "error",
+          "error"
+        ]
+      }
+    },
+    {
+      "name": "A7:stopped-transport-class",
+      "pass": true,
+      "detail": {
+        "codes": [
+          "TRANSPORT",
+          "TRANSPORT",
+          "TRANSPORT"
+        ]
+      }
+    },
+    {
+      "name": "A7:stopped-bounded-retry",
+      "pass": true,
+      "detail": {
+        "retry": [
+          {
+            "scheduled": true,
+            "started": false,
+            "retryId": "84f4d394-3394-4faf-92eb-a997e22dde02"
+          },
+          {
+            "scheduled": true,
+            "started": true,
+            "retryId": "84f4d394-3394-4faf-92eb-a997e22dde02"
+          },
+          {
+            "scheduled": false,
+            "started": true,
+            "retryId": "84f4d394-3394-4faf-92eb-a997e22dde02"
+          }
+        ]
+      }
+    },
+    {
+      "name": "A7:stopped-no-http",
+      "pass": true,
+      "detail": {
+        "httpAttempts": 0
+      }
+    },
+    {
+      "name": "A7:stopped-coordinates",
+      "pass": true,
+      "detail": {
+        "coordinates": [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "A7:alive-catalog",
+      "pass": true,
+      "detail": {
+        "ids": [
+          "ds41f-p2-model"
+        ]
+      }
+    },
+    {
+      "name": "A7:alive-context",
+      "pass": true,
+      "detail": {
+        "contextWindow": 1048576
+      }
+    },
+    {
+      "name": "A7:alive-fails-fast",
+      "pass": true,
+      "detail": {
+        "kind": "error",
+        "code": "SERVER"
+      }
+    },
+    {
+      "name": "A7:alive-failure-record",
+      "pass": true,
+      "detail": {
+        "count": 1,
+        "code": "SERVER"
+      }
+    },
+    {
+      "name": "A7:alive-no-conversation",
+      "pass": true,
+      "detail": {
+        "httpAttempts": 0
+      }
+    },
+    {
+      "name": "A2:catalog-from-probe",
+      "pass": true,
+      "detail": {
+        "ids": [
+          "ds41f-p2-model"
+        ]
+      }
+    },
+    {
+      "name": "A2:catalog-image-modality",
+      "pass": true
+    },
+    {
+      "name": "A2:catalog-local-badge",
+      "pass": true
+    },
+    {
+      "name": "A2:context-from-probe",
+      "pass": true
+    },
+    {
+      "name": "A2:admit-unknown-model",
+      "pass": true
+    },
+    {
+      "name": "A2:turn-ok",
+      "pass": true,
+      "detail": {
+        "kind": "completed",
+        "code": null
+      }
+    },
+    {
+      "name": "A2:loop-call-record",
+      "pass": true,
+      "detail": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "ok",
+          "failure": null,
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "assistant"
+        }
+      ]
+    },
+    {
+      "name": "A2:title-call-record",
+      "pass": true,
+      "detail": [
+        {
+          "seq": 2,
+          "turn": "unknown",
+          "step": "unknown",
+          "loop": false,
+          "purpose": "session-title",
+          "outcome": "ok",
+          "failure": null,
+          "retry": "unknown",
+          "maxTokens": 4096,
+          "effectiveMaxTokens": 4096,
+          "msgCount": 1,
+          "imageCount": 0,
+          "finalizeReason": "non-loop"
+        }
+      ]
+    },
+    {
+      "name": "A2:one-conversation-request",
+      "pass": true,
+      "detail": {
+        "count": 1
+      }
+    },
+    {
+      "name": "A2:wire-thinking",
+      "pass": true,
+      "detail": {
+        "thinkingType": "enabled",
+        "effort": "high"
+      }
+    },
+    {
+      "name": "A2:wire-no-official-extension",
+      "pass": true,
+      "detail": {
+        "unknownKeys": []
+      }
+    },
+    {
+      "name": "A2:wire-no-auth",
+      "pass": true
+    },
+    {
+      "name": "A2:wire-values",
+      "pass": true,
+      "detail": {
+        "model": "ds41f-p2-model",
+        "maxTokens": 128,
+        "toolCount": 1,
+        "hasSystem": true,
+        "anthropicVersion": "2023-06-01",
+        "sessionHeader": true
+      }
+    },
+    {
+      "name": "A2:title-wire",
+      "pass": true,
+      "detail": {
+        "toolCount": 0,
+        "maxTokens": 4096
+      }
+    },
+    {
+      "name": "A2:catalog-retained",
+      "pass": true,
+      "detail": {
+        "ids": [
+          "ds41f-p2-model"
+        ]
+      }
+    },
+    {
+      "name": "A2:catalog-retained-dispatch",
+      "pass": true,
+      "detail": {
+        "kind": "completed",
+        "code": null
+      }
+    },
+    {
+      "name": "A2:catalog-retained-wire",
+      "pass": true,
+      "detail": {
+        "count": 1,
+        "model": "ds41f-p2-model"
+      }
+    },
+    {
+      "name": "A2:catalog-retained-call",
+      "pass": true,
+      "detail": [
+        {
+          "seq": 1,
+          "turn": 1,
+          "step": 1,
+          "loop": true,
+          "purpose": null,
+          "outcome": "ok",
+          "failure": null,
+          "retry": {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          },
+          "maxTokens": 128,
+          "effectiveMaxTokens": 128,
+          "msgCount": 3,
+          "imageCount": 0,
+          "finalizeReason": "assistant"
+        }
+      ]
+    },
+    {
+      "name": "A3:mapped-failure",
+      "pass": true,
+      "detail": {
+        "kind": "error",
+        "code": "INVALID_REQUEST"
+      }
+    },
+    {
+      "name": "A3:no-resubmission",
+      "pass": true,
+      "detail": {
+        "count": 1
+      }
+    },
+    {
+      "name": "A3:no-retry-events",
+      "pass": true,
+      "detail": {
+        "retries": 0,
+        "retryStarted": 0
+      }
+    },
+    {
+      "name": "A3:log-failure-fields",
+      "pass": true,
+      "detail": {
+        "code": "INVALID_REQUEST",
+        "status": 400,
+        "requestId": "p2-reqid-refusal-1",
+        "class": "refusal-suspect"
+      }
+    },
+    {
+      "name": "A3:log-no-retry",
+      "pass": true,
+      "detail": {
+        "scheduled": false,
+        "started": false,
+        "retryId": null
+      }
+    },
+    {
+      "name": "A3:log-coordinates",
+      "pass": true
+    },
+    {
+      "name": "A3:no-provider-code-claim",
+      "pass": true
+    },
+    {
+      "name": "A9:two-turns",
+      "pass": true,
+      "detail": {
+        "turns": 2
+      }
+    },
+    {
+      "name": "A9:retry-events",
+      "pass": true,
+      "detail": {
+        "retries": 2,
+        "retryStarted": 2
+      }
+    },
+    {
+      "name": "A9:four-http-attempts",
+      "pass": true,
+      "detail": {
+        "count": 4
+      }
+    },
+    {
+      "name": "A9:four-call-records",
+      "pass": true,
+      "detail": {
+        "count": 4
+      }
+    },
+    {
+      "name": "A9:coordinates",
+      "pass": true,
+      "detail": {
+        "coordinates": [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "A9:outcomes",
+      "pass": true,
+      "detail": {
+        "outcomes": [
+          "error",
+          "error",
+          "ok",
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "A9:request-ids",
+      "pass": true,
+      "detail": {
+        "ids": [
+          "p2-reqid-retry-1",
+          "p2-reqid-retry-2",
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "name": "A9:retry-fields",
+      "pass": true,
+      "detail": {
+        "retry": [
+          {
+            "scheduled": true,
+            "started": false,
+            "retryId": "a526e020-bbfc-40d3-86e2-beaab181baa2"
+          },
+          {
+            "scheduled": true,
+            "started": true,
+            "retryId": "a526e020-bbfc-40d3-86e2-beaab181baa2"
+          },
+          {
+            "scheduled": false,
+            "started": true,
+            "retryId": "a526e020-bbfc-40d3-86e2-beaab181baa2"
+          },
+          {
+            "scheduled": false,
+            "started": false,
+            "retryId": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "A9:no-retry-in-second-turn",
+      "pass": true
+    },
+    {
+      "name": "A6:no-prompt-canary",
+      "pass": true
+    },
+    {
+      "name": "A6:no-output-canary",
+      "pass": true
+    },
+    {
+      "name": "A6:no-provider-code",
+      "pass": true
+    },
+    {
+      "name": "A6:record-kinds",
+      "pass": true,
+      "detail": {
+        "kinds": [
+          "probe",
+          "call",
+          "failure"
+        ]
+      }
+    },
+    {
+      "name": "A6:no-message-field",
+      "pass": true
+    },
+    {
+      "name": "A6:allowlisted-sessions",
+      "pass": true,
+      "detail": {
+        "count": 6,
+        "outside": 0
+      }
+    },
+    {
+      "name": "A6:probe-recorded",
+      "pass": true
+    },
+    {
+      "name": "A6:file-mode-0600",
+      "pass": true,
+      "detail": {
+        "modes": [
+          384
+        ]
+      }
+    },
+    {
+      "name": "A6:dir-mode-0700",
+      "pass": true,
+      "detail": {
+        "mode": 448
+      }
+    }
+  ],
+  "failures": [],
+  "acceptance": {
+    "A2": true,
+    "A3": true,
+    "A6": true,
+    "A7": true,
+    "A9": true
+  },
+  "evidence": {
+    "eventsPath": "/Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p3/evidence/scratch-run/harness-events-1795882264025.jsonl"
+  }
+}

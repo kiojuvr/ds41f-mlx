@@ -1,0 +1,13 @@
+# One insert row: the plugin never overrides the official route, the model
+# default, compaction or the session log.
+- insert:
+    - id: ds41f-mlx
+      name: dsh-ds41f-mlx
+      config:
+        runtime:
+          baseURL: http://127.0.0.1:8000
+        provider:
+          displayName: ds41f-mlx (local)
+          maxTokens: 131072
+        log:
+          enabled: true

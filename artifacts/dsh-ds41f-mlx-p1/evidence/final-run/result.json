@@ -1,0 +1,262 @@
+{
+  "generatedAt": "2026-11-28T14:04:33.875Z",
+  "env": {
+    "dshInstallDir": null,
+    "dshProfileDir": null,
+    "dshHome": null,
+    "dshProfile": null,
+    "resourcesPath": "/Applications/DeepSeek Harness.app/Contents/Resources",
+    "execPath": "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
+    "processType": null,
+    "envDshKeys": [
+      "DSH_CLIENT_VERSION",
+      "DSH_PRIMARY_RUNTIME",
+      "DSH_USER_AGENT_SUFFIX"
+    ],
+    "profileContext": {
+      "name": "desktop",
+      "dir": "/Users/kioju/.dsh/profiles/desktop",
+      "patchPath": "/Users/kioju/.dsh/profiles/desktop/cordis.patch.yml",
+      "installAnchor": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json",
+      "cwd": "/Users/kioju/.dsh/profiles/desktop",
+      "home": "/Users/kioju/.dsh",
+      "startedBundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app"
+      ],
+      "hasPackageManager": true
+    },
+    "pluginUrl": "file:///Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p1/spike-plugin/index.js",
+    "node": "24.21.0",
+    "electron": "44.7.0"
+  },
+  "imports": {
+    "bareDeepseek": {
+      "specifier": "@deepseek-ai/dsh-llm-deepseek",
+      "ok": false,
+      "resolved": "ERR:ERR_MODULE_NOT_FOUND",
+      "ms": 1,
+      "code": "ERR_MODULE_NOT_FOUND",
+      "message": "Cannot find package '@deepseek-ai/dsh-llm-deepseek' imported from /Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p1/spike-plugin/index.js"
+    },
+    "bareLlm": {
+      "specifier": "@deepseek-ai/dsh-llm",
+      "ok": false,
+      "resolved": "ERR:ERR_MODULE_NOT_FOUND",
+      "ms": 0,
+      "code": "ERR_MODULE_NOT_FOUND",
+      "message": "Cannot find package '@deepseek-ai/dsh-llm' imported from /Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p1/spike-plugin/index.js"
+    }
+  },
+  "anchor": {
+    "candidate": "profileContext.installAnchor",
+    "anchorPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json",
+    "deepseekPackageJson": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-llm-deepseek/package.json",
+    "deepseekEntryUrl": "file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js",
+    "llmEntryUrl": "file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js"
+  },
+  "identity": {
+    "bareDeepseekAdapterEqualsAnchor": "bare import unavailable",
+    "bareLlmErrorEqualsAnchor": "bare import unavailable",
+    "anchorAdapterExtendsAnchorLlmAdapter": true,
+    "isAgentLoopRequestExported": true,
+    "resolveRetryPolicyExported": true,
+    "createUserMessageExported": true
+  },
+  "scenarios": {
+    "retry": {
+      "sessionId": "session-p1-e4a55524-982b-49b1-be25-e73d47a424b4",
+      "turns": 2,
+      "durationMs": 563,
+      "httpAttempts": 5,
+      "conversationAttempts": 4
+    },
+    "refusal": {
+      "sessionId": "session-p1-7ae2d942-4e90-48a3-8799-e4b97ea6899e",
+      "turns": 1,
+      "durationMs": 114,
+      "httpAttempts": 2,
+      "conversationAttempts": 1
+    }
+  },
+  "analysis": {
+    "sessions": {
+      "session-p1-e4a55524-982b-49b1-be25-e73d47a424b4": {
+        "scenario": true,
+        "agentRequests": 4,
+        "loopStreams": 4,
+        "assistantEvents": 4,
+        "attempts": [
+          {
+            "turn": 1,
+            "step": 1,
+            "streams": 1,
+            "callId": 1,
+            "outcome": "error",
+            "failureCode": "SERVER",
+            "failureStatus": 500,
+            "failureRequestId": "p1-reqid-retry-1",
+            "assistantType": "assistant/attempt",
+            "assistantTurn": 1,
+            "assistantStep": 1,
+            "turnMatches": true,
+            "retryScheduled": 1,
+            "retryStarted": 0
+          },
+          {
+            "turn": 1,
+            "step": 1,
+            "streams": 1,
+            "callId": 3,
+            "outcome": "error",
+            "failureCode": "SERVER",
+            "failureStatus": 500,
+            "failureRequestId": "p1-reqid-retry-3",
+            "assistantType": "assistant/attempt",
+            "assistantTurn": 1,
+            "assistantStep": 1,
+            "turnMatches": true,
+            "retryScheduled": 1,
+            "retryStarted": 1
+          },
+          {
+            "turn": 1,
+            "step": 1,
+            "streams": 1,
+            "callId": 4,
+            "outcome": "stop",
+            "failureCode": null,
+            "failureStatus": null,
+            "failureRequestId": null,
+            "assistantType": "assistant/message",
+            "assistantTurn": 1,
+            "assistantStep": 1,
+            "turnMatches": true,
+            "retryScheduled": 0,
+            "retryStarted": 1
+          },
+          {
+            "turn": 2,
+            "step": 1,
+            "streams": 1,
+            "callId": 5,
+            "outcome": "stop",
+            "failureCode": null,
+            "failureStatus": null,
+            "failureRequestId": null,
+            "assistantType": "assistant/message",
+            "assistantTurn": 2,
+            "assistantStep": 1,
+            "turnMatches": true,
+            "retryScheduled": 0,
+            "retryStarted": 0
+          }
+        ],
+        "eventTypes": {
+          "permission/preset": 1,
+          "sandbox/mode": 1,
+          "approval/policy": 1,
+          "agent/inbox/spliced": 4,
+          "turn/start": 2,
+          "step/start": 2,
+          "system/message": 1,
+          "user/message": 3,
+          "request/header": 1,
+          "request/context": 1,
+          "session/title": 2,
+          "session/title-llm-request": 1,
+          "assistant/attempt": 2,
+          "llm/retry": 2,
+          "llm/retry-started": 2,
+          "assistant/message": 2,
+          "step/end": 2,
+          "turn/end": 2
+        },
+        "orderedMatch": true
+      },
+      "session-p1-7ae2d942-4e90-48a3-8799-e4b97ea6899e": {
+        "scenario": true,
+        "agentRequests": 1,
+        "loopStreams": 1,
+        "assistantEvents": 1,
+        "attempts": [
+          {
+            "turn": 1,
+            "step": 1,
+            "streams": 1,
+            "callId": 6,
+            "outcome": "error",
+            "failureCode": "INVALID_REQUEST",
+            "failureStatus": 400,
+            "failureRequestId": "p1-reqid-refusal-1",
+            "assistantType": "assistant/attempt",
+            "assistantTurn": 1,
+            "assistantStep": 1,
+            "turnMatches": true,
+            "retryScheduled": 0,
+            "retryStarted": 0
+          }
+        ],
+        "eventTypes": {
+          "permission/preset": 1,
+          "sandbox/mode": 1,
+          "approval/policy": 1,
+          "agent/inbox/spliced": 2,
+          "turn/start": 1,
+          "step/start": 1,
+          "system/message": 1,
+          "user/message": 2,
+          "request/header": 1,
+          "request/context": 1,
+          "session/title": 2,
+          "session/title-llm-request": 1,
+          "assistant/attempt": 1,
+          "step/end": 1,
+          "turn/end": 1
+        },
+        "orderedMatch": true
+      }
+    },
+    "unmatched": {
+      "session-p1-e4a55524-982b-49b1-be25-e73d47a424b4": {
+        "streamsWithoutAttempt": [],
+        "assistantsWithoutAttempt": [],
+        "retriesWithoutAttempt": [],
+        "retryStartedPending": 0
+      },
+      "session-p1-7ae2d942-4e90-48a3-8799-e4b97ea6899e": {
+        "streamsWithoutAttempt": [],
+        "assistantsWithoutAttempt": [],
+        "retriesWithoutAttempt": [],
+        "retryStartedPending": 0
+      }
+    },
+    "verdict": {
+      "orderedMatch": true,
+      "scenarioSessions": 2,
+      "attemptsMatched": 5,
+      "retriesBound": 4,
+      "nextNormalStep": {
+        "turn": 2,
+        "step": 1,
+        "retryScheduled": 0,
+        "retryStarted": 0,
+        "outcome": "stop"
+      },
+      "refusalRequestId": "p1-reqid-refusal-1",
+      "refusalCode": "INVALID_REQUEST"
+    }
+  },
+  "jsonl": "/Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p1/evidence/events-1795874673180.jsonl",
+  "recordCount": 88,
+  "sessionFilter": {
+    "allowed": [
+      "session-p1-e4a55524-982b-49b1-be25-e73d47a424b4",
+      "session-p1-7ae2d942-4e90-48a3-8799-e4b97ea6899e"
+    ],
+    "recordedSessions": [
+      "session-p1-e4a55524-982b-49b1-be25-e73d47a424b4",
+      "session-p1-7ae2d942-4e90-48a3-8799-e4b97ea6899e"
+    ]
+  }
+}

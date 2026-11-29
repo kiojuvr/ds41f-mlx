@@ -1,0 +1,213 @@
+{
+  "generatedBy": "tools/generate_dsh_ds41f_mlx_grid_fixture.py",
+  "planner": "ds41f_mlx.model_execution.processing.plan_image_grid",
+  "args": {
+    "patchSize": 14,
+    "downsampleRatio": 3,
+    "maxImageTokens": 1024,
+    "minPixels": 295936,
+    "maxWhRatio": null
+  },
+  "cases": [
+    {
+      "label": "overview-1280x720",
+      "source": {
+        "width": 1280,
+        "height": 720
+      },
+      "sent": {
+        "width": 1280,
+        "height": 720
+      },
+      "planned": {
+        "width": 1288,
+        "height": 728
+      },
+      "tokens": {
+        "height": 18,
+        "width": 31
+      },
+      "patches": 4784
+    },
+    {
+      "label": "unaligned-1000x1000",
+      "source": {
+        "width": 1000,
+        "height": 1000
+      },
+      "sent": {
+        "width": 1000,
+        "height": 1000
+      },
+      "planned": {
+        "width": 1008,
+        "height": 1008
+      },
+      "tokens": {
+        "height": 24,
+        "width": 24
+      },
+      "patches": 5184
+    },
+    {
+      "label": "small-floor-300x300",
+      "source": {
+        "width": 300,
+        "height": 300
+      },
+      "sent": {
+        "width": 300,
+        "height": 300
+      },
+      "planned": {
+        "width": 546,
+        "height": 546
+      },
+      "tokens": {
+        "height": 13,
+        "width": 13
+      },
+      "patches": 1521
+    },
+    {
+      "label": "over-cap-source-4000x3000",
+      "source": {
+        "width": 4000,
+        "height": 3000
+      },
+      "sent": {
+        "width": 4000,
+        "height": 3000
+      },
+      "planned": {
+        "width": 1512,
+        "height": 1134
+      },
+      "tokens": {
+        "height": 27,
+        "width": 36
+      },
+      "patches": 8748
+    },
+    {
+      "label": "image-pixel-budget-512x512-sent-682x384",
+      "source": {
+        "width": 1280,
+        "height": 720
+      },
+      "sent": {
+        "width": 682,
+        "height": 384
+      },
+      "planned": {
+        "width": 728,
+        "height": 420
+      },
+      "tokens": {
+        "height": 10,
+        "width": 18
+      },
+      "patches": 1560
+    },
+    {
+      "label": "tiny-10x10",
+      "source": {
+        "width": 10,
+        "height": 10
+      },
+      "sent": {
+        "width": 10,
+        "height": 10
+      },
+      "planned": {
+        "width": 546,
+        "height": 546
+      },
+      "tokens": {
+        "height": 13,
+        "width": 13
+      },
+      "patches": 1521
+    },
+    {
+      "label": "square-4096x4096",
+      "source": {
+        "width": 4096,
+        "height": 4096
+      },
+      "sent": {
+        "width": 4096,
+        "height": 4096
+      },
+      "planned": {
+        "width": 1302,
+        "height": 1302
+      },
+      "tokens": {
+        "height": 31,
+        "width": 31
+      },
+      "patches": 8649
+    },
+    {
+      "label": "extreme-tall-100x5000",
+      "source": {
+        "width": 100,
+        "height": 5000
+      },
+      "sent": {
+        "width": 100,
+        "height": 5000
+      },
+      "planned": {
+        "width": 112,
+        "height": 5012
+      },
+      "tokens": {
+        "height": 120,
+        "width": 3
+      },
+      "patches": 2864
+    },
+    {
+      "label": "extreme-wide-5000x100",
+      "source": {
+        "width": 5000,
+        "height": 100
+      },
+      "sent": {
+        "width": 5000,
+        "height": 100
+      },
+      "planned": {
+        "width": 5012,
+        "height": 112
+      },
+      "tokens": {
+        "height": 3,
+        "width": 120
+      },
+      "patches": 2864
+    },
+    {
+      "label": "overview-1280x720-repeat",
+      "source": {
+        "width": 1280,
+        "height": 720
+      },
+      "sent": {
+        "width": 1280,
+        "height": 720
+      },
+      "planned": {
+        "width": 1288,
+        "height": 728
+      },
+      "tokens": {
+        "height": 18,
+        "width": 31
+      },
+      "patches": 4784
+    }
+  ]
+}

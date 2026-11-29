@@ -1,0 +1,197 @@
+{
+  "generatedAt": "2026-11-28T17:32:17.609Z",
+  "startedAt": "2026-11-28T17:32:17.086Z",
+  "sessionId": "session-p5-c44a94d7-7e8f-4020-ae80-2b6058c59dfd",
+  "reason": {
+    "kind": "error",
+    "code": "INVALID_REQUEST",
+    "status": 400,
+    "requestId": "41520cba29644820a34b075488a95c0e"
+  },
+  "retries": 0,
+  "offloads": 0,
+  "attempts": 1,
+  "messages": 0,
+  "calls": [
+    {
+      "ts": "2026-11-28T17:32:17.560Z",
+      "seq": 1,
+      "kind": "call",
+      "sessionId": "session-p5-c44a94d7-7e8f-4020-ae80-2b6058c59dfd",
+      "loop": true,
+      "purpose": null,
+      "turn": 1,
+      "step": 1,
+      "provider": "ds41f-mlx",
+      "model": "deepseek-v4.1-flash",
+      "effort": "off",
+      "maxTokens": 8,
+      "effectiveMaxTokens": 8,
+      "msgCount": 3,
+      "imageCount": 8,
+      "imageBytes": 150279,
+      "digest": "a962ef2b50cae87eed493d3bcfdc879f4634807cfaf1fc5f1cb95fdc936fd209",
+      "outcome": "error",
+      "durationMs": 106,
+      "usage": null,
+      "failure": {
+        "code": "INVALID_REQUEST",
+        "status": 400,
+        "requestId": "41520cba29644820a34b075488a95c0e",
+        "class": "refusal-suspect"
+      },
+      "requestShapeChanged": false,
+      "retry": {
+        "scheduled": false,
+        "started": false,
+        "retryId": null
+      },
+      "probe": {
+        "status": "ready",
+        "modelReady": true,
+        "contextLength": 1048576,
+        "patchBudget": 36864
+      },
+      "finalizeReason": "boundary"
+    }
+  ],
+  "runtimeFailure": {
+    "request_id": "41520cba29644820a34b075488a95c0e",
+    "scheduler_request_id": null,
+    "stage": "preparation",
+    "exception_type": "ValueError",
+    "category": "unexpected_exception",
+    "source": {
+      "module": "ds41f_mlx.runtime.multimodal",
+      "function": "prepare_multimodal",
+      "line": 409
+    },
+    "native_started": false,
+    "canonical_settled": false,
+    "cache_published": false,
+    "runtime_fatal": false,
+    "secondary": false,
+    "timestamp": 1795887137.558312
+  },
+  "runtimeStatusSample": {
+    "failures": [
+      {
+        "request_id": "f96c01164b744c39ba17e04c0f15c452",
+        "scheduler_request_id": null,
+        "stage": "preparation",
+        "exception_type": "FileError",
+        "category": "unexpected_exception",
+        "source": {
+          "module": "ds41f_mlx.serving.image_files",
+          "function": "resolve_messages",
+          "line": 352
+        },
+        "native_started": false,
+        "canonical_settled": false,
+        "cache_published": false,
+        "runtime_fatal": false,
+        "secondary": false,
+        "timestamp": 1795887137.470003
+      },
+      {
+        "request_id": "41520cba29644820a34b075488a95c0e",
+        "scheduler_request_id": null,
+        "stage": "preparation",
+        "exception_type": "ValueError",
+        "category": "unexpected_exception",
+        "source": {
+          "module": "ds41f_mlx.runtime.multimodal",
+          "function": "prepare_multimodal",
+          "line": 409
+        },
+        "native_started": false,
+        "canonical_settled": false,
+        "cache_published": false,
+        "runtime_fatal": false,
+        "secondary": false,
+        "timestamp": 1795887137.558312
+      }
+    ],
+    "state": "READY"
+  },
+  "checks": [
+    {
+      "name": "P5:failure",
+      "pass": true,
+      "detail": {
+        "kind": "error",
+        "code": "INVALID_REQUEST",
+        "status": 400,
+        "requestId": "41520cba29644820a34b075488a95c0e"
+      }
+    },
+    {
+      "name": "P5:status-400",
+      "pass": true,
+      "detail": {
+        "status": 400
+      }
+    },
+    {
+      "name": "P5:request-id",
+      "pass": true,
+      "detail": {
+        "requestId": "41520cba29644820a34b075488a95c0e"
+      }
+    },
+    {
+      "name": "P5:one-call",
+      "pass": true,
+      "detail": {
+        "calls": 1
+      }
+    },
+    {
+      "name": "P5:no-retry",
+      "pass": true,
+      "detail": {
+        "retries": 0
+      }
+    },
+    {
+      "name": "P5:no-offload",
+      "pass": true,
+      "detail": {
+        "offloads": 0
+      }
+    },
+    {
+      "name": "P5:log-id-matches-failure",
+      "pass": true,
+      "detail": {
+        "logRequestId": "41520cba29644820a34b075488a95c0e",
+        "reasonRequestId": "41520cba29644820a34b075488a95c0e"
+      }
+    },
+    {
+      "name": "P5:runtime-failure",
+      "pass": true,
+      "detail": {
+        "runtimeFailure": {
+          "request_id": "41520cba29644820a34b075488a95c0e",
+          "scheduler_request_id": null,
+          "stage": "preparation",
+          "exception_type": "ValueError",
+          "category": "unexpected_exception",
+          "source": {
+            "module": "ds41f_mlx.runtime.multimodal",
+            "function": "prepare_multimodal",
+            "line": 409
+          },
+          "native_started": false,
+          "canonical_settled": false,
+          "cache_published": false,
+          "runtime_fatal": false,
+          "secondary": false,
+          "timestamp": 1795887137.558312
+        }
+      }
+    }
+  ],
+  "failures": []
+}

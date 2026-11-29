@@ -1,0 +1,11 @@
+{
+  "name": "dsh-ds41f-mlx-a5e-harness",
+  "version": "0.0.0-a5e",
+  "private": true,
+  "description": "Disposable A5(e) tool-addition and mid-history system-update harness",
+  "type": "module",
+  "exports": { ".": "./index.js" },
+  "files": ["index.js", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "dsh": ">=0.2.2-rc.3 <0.3.0" }
+}

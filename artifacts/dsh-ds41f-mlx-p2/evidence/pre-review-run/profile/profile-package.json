@@ -1,0 +1,18 @@
+{
+  "name": "dsh-profile-p2test",
+  "private": true,
+  "dependencies": {
+    "dsh-ds41f-mlx": "link:/Volumes/SDXC-512/ds41f-mlx/plugins/dsh-ds41f-mlx",
+    "dsh-ds41f-mlx-p2-harness": "link:/Volumes/SDXC-512/ds41f-mlx/artifacts/dsh-ds41f-mlx-p2/harness-plugin"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "dsh-ds41f-mlx",
+        "dsh-ds41f-mlx-p2-harness"
+      ]
+    }
+  }
+}
