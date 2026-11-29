@@ -9,6 +9,14 @@
 - DSH ホストから Runtime のポート（既定 8000）へ到達できること。
 - `dsh-ds41f-mlx-0.1.0-p5.tgz`。
 
+## ダウンロード
+
+この LAN では **http://192.168.68.55:8081/** で配布しています。PowerShell:
+
+```powershell
+Invoke-WebRequest http://192.168.68.55:8081/dsh-ds41f-mlx-0.1.0-p5.tgz -OutFile $env:USERPROFILE\Downloads\dsh-ds41f-mlx-0.1.0-p5.tgz
+```
+
 ## インストール
 
 Windows PowerShell の例:

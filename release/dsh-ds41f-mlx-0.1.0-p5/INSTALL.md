@@ -10,6 +10,14 @@ the network; install the plugin in the profile that will use it.
 - Network access from the DSH host to the Runtime's port (default 8000).
 - The package tarball, e.g. `dsh-ds41f-mlx-0.1.0-p5.tgz`.
 
+## Download
+
+On this LAN, the bundle is served at **http://192.168.68.55:8081/**. PowerShell:
+
+```powershell
+Invoke-WebRequest http://192.168.68.55:8081/dsh-ds41f-mlx-0.1.0-p5.tgz -OutFile $env:USERPROFILE\Downloads\dsh-ds41f-mlx-0.1.0-p5.tgz
+```
+
 ## Install
 
 Windows PowerShell (replace the paths/profile):
