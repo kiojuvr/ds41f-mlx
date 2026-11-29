@@ -1,131 +1,241 @@
 # dsh-ds41f-mlx
 
-A DeepSeek Harness bundle that adds a dedicated **`ds41f-mlx`** provider route
-for a ds41f-mlx Runtime, plus a capability/readiness probe and a bounded,
-content-free attempt log.
+A DeepSeek Harness plugin that adds your own **ds41f-mlx Runtime** as a
+selectable model route, so Harness can talk to the Runtime without pretending
+it is the public DeepSeek API.
 
-The Runtime owns the machine it runs on, so the Harness driving it is normally a
-different host: the endpoint defaults to the `baseURL` of the official DeepSeek
-connection (`llm-deepseek`) and can be overridden per row. An inherited endpoint
-must answer as a ds41f-mlx Runtime before the route mounts.
+English | [日本語インストール手順](docs/INSTALL.ja.md)
 
-**Phase: P5 R1 implemented.** This build implements the provider route, the probe,
-the content-free log, the **record-only vision estimator** (`vision.mode:
-record`), localized Plugin Manager metadata, a detail page/icon, and the
-`/ds41f-mlx` status command. A1 planner parity, A4 inertness and real-Runtime
-A5(a-d) are verified; P4's installed command/resources pass 19 isolated checks,
-while browser-rendered Plugin Manager display is unverified. P5 adds Runtime
-`X-Request-ID` on non-2xx responses; a real image preparation 400 matched the
-plugin-log requestId to the Runtime failure record. Streaming SSE refusals remain
-outside R1. A5(e) mid-session tool addition and a mid-history system update pass;
-R3 is deferred. The estimator never
-requests offload and never blocks. The shipped DeepSeek adapter keeps its own
-IMAGE_OFFLOAD_REQUIRED path for image-count/byte limits; this plugin adds no
-automatic offload path.
+## What it gives you
 
-## What it does
+- A model route named **`ds41f-mlx`**, shown in the model picker as
+  `ds41f-mlx (local)` with a `local` badge, next to the official DeepSeek
+  routes.
+- Automatic discovery of the Runtime's model id, context length and
+  text/image support through `GET /v1/models` and `GET /health`.
+- A readiness check: a request is refused with a clear message while `/health`
+  reports the Runtime as not ready, instead of failing deep inside a stream.
+- A local, content-free attempt log: one JSONL record per model call, holding
+  counts, sizes and identifiers only — never prompt text, images, tool
+  arguments or credentials.
+- A `/ds41f-mlx` status command for readiness, model, context, Vision patch
+  budget and log counters.
+- An optional record-only Vision estimator that reports how many patches an
+  image request would need. It never offloads, retries or blocks anything.
 
-- Registers the provider route `ds41f-mlx` from the Harness-shipped DeepSeek
-  Messages transport. The official `deepseek-official` route is untouched, and
-  selecting the local route is a user action in the model selector.
-- Probes `GET /v1/models` and `GET /health` lazily (activation, then after the
-  TTL) and advertises the Runtime's model id, context length, text/image
-  modalities and a neutral `local` badge.
-- Fails fast with a clear message when `/health` freshly reports `alive` rather
-  than `ready`; an unreachable Runtime still takes the transport's bounded
-  retry path.
-- Appends one JSONL record per Harness model call to
-  `$DSH_HOME/logs/ds41f-mlx/` (UTC daily file, 0600, `maxBytes × maxFiles`
-  ring). Records hold counts, dimensions, identifiers and fixed classes only:
-  no prompt text, image bytes or attachment ids, tool arguments or output,
-  headers, credentials, or paths. A failure before any stream (for example
-  `admit`) is a `kind: "failure"` record.
+## What it does not do
+
+- It is **not** a runtime. It does not load or serve the model; `ds41f-mlx` has
+  to be running somewhere reachable.
+- It does **not** use your DeepSeek API key. No credential is sent on this
+  route.
+- It does **not** perform automatic image offload. The shipped DeepSeek adapter
+  keeps its own image-count/byte limits, and the Runtime stays the only
+  authority on admission.
+- It does **not** upload anything. The attempt log stays on the Harness host.
+- It does **not** replace the official `deepseek-official` route, your default
+  model, compaction or the session log. It adds a separate route; the official
+  one changes only if you edit its own settings (as step 2 below does).
+
+## Requirements
+
+| Requirement | Detail |
+| --- | --- |
+| ds41f-mlx Runtime | Running and reachable from the Harness host. The reference deployment serves port `8000`. The Runtime has **no authentication** — see [Security](#security). |
+| DeepSeek Harness | `>=0.2.2-rc.3 <0.3.0` (declared in `package.json` as `engines.dsh`). |
+| Git | On the Harness host, to clone and update the repository. |
+
+The Runtime owns the machine it runs on, so the Harness that uses this plugin
+usually runs on a **different host**. A loopback address is therefore never
+assumed.
+
+## Quick start
+
+1. Clone the repository and add the bundle to a profile:
+
+   ```powershell
+   git clone https://github.com/kiojuvr/ds41f-mlx.git $env:USERPROFILE\src\ds41f-mlx
+   dsh plugin --profile <profile> add `
+     $env:USERPROFILE\src\ds41f-mlx\plugins\dsh-ds41f-mlx
+   ```
+
+2. Point the official DeepSeek connection at the Runtime: **Settings → Models →
+   edit `DeepSeek (deepseek-official)` → Customized settings → Base URL**, and
+   enter your Runtime (for example `http://192.168.68.55:8000`). The plugin
+   reuses that endpoint, so there is only one URL to maintain.
+
+   This also moves the official `deepseek-official` route to the Runtime. If you
+   want that route to keep using the public API, leave it alone and give this
+   plugin its own endpoint instead — see
+   [Choosing the endpoint](#choosing-the-endpoint).
+
+3. Restart DSH completely, then choose **`ds41f-mlx (local)`** in the model
+   picker.
+
+4. Ask something small (`Reply with OK.`) and run `/ds41f-mlx` to confirm the
+   route is live.
+
+Step-by-step instructions with verification and troubleshooting:
+[INSTALL.md](docs/INSTALL.md) · [INSTALL.ja.md](docs/INSTALL.ja.md)
+
+## Choosing the endpoint
+
+The endpoint is resolved in this order:
+
+| Order | Source | Result |
+| --- | --- | --- |
+| 1 | `runtime.baseURL` set on this plugin's row | Used as given. No Runtime check at activation. |
+| 2 | Base URL of the official DeepSeek provider (Settings → Models) | Reused **only if it is not the public DeepSeek API**, and only after the endpoint answers as a ds41f-mlx Runtime. |
+| 3 | Neither | Activation fails with an actionable message; there is no loopback fallback. |
+
+Two details matter when the route does not appear:
+
+- An inherited endpoint that answers but is **not** a ds41f-mlx Runtime (for
+  example because the official connection still points at the public API) leaves
+  the route **unmounted**, and logs one line at startup explaining why.
+- An inherited endpoint that **does not answer at all** still mounts the route,
+  so a Runtime you start later in the session is picked up normally.
+
+To give this route its own endpoint, edit the profile override:
+
+```text
+%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml
+```
+
+```yaml
+- id: ds41f-mlx
+  config:
+    runtime:
+      baseURL: http://192.168.68.55:8000
+```
+
+## Verify
+
+From the Harness host:
+
+```powershell
+Invoke-RestMethod http://192.168.68.55:8000/health
+Invoke-RestMethod http://192.168.68.55:8000/v1/models
+```
+
+`/health` must report `status: ready` and `model_ready: true`; `/v1/models` must
+list the model id (for example `deepseek-v4.1-flash`).
+
+Then, in DSH, run `/ds41f-mlx`:
+
+```text
+ds41f-mlx local route
+  endpoint: http://192.168.68.55:8000
+  endpoint source: official DeepSeek connection "llm-deepseek"
+  readiness: ready (probe 1m ago)
+  model: deepseek-v4.1-flash
+  context: 1,048,576 tokens
+  fresh Vision patch budget: 36,864
+  attempt log: C:\Users\<you>\.dsh\logs\ds41f-mlx
+  observations (since activation): 2 calls, 0 failures, 0 refusal-suspect, 5 probes
+  last call: ok at 2026-11-29T07:45:11.125Z (turn 1, step 1, model deepseek-v4.1-flash)
+  last estimate: n/a
+  last refusal: none (since activation; this is not a check of the retained log)
+  patch estimator: off (no estimate recorded); never requests offload
+```
+
+`endpoint source` appears only when the endpoint was inherited; it names the
+connection the URL came from.
 
 ## Configuration
 
-The bundle patch inserts one row with a minimal config; every value has a
-default in `src/config.js`.
+Every value has a default; you normally only set `runtime.baseURL` (or nothing
+at all). Overrides go in the profile's `cordis.patch.yml` under
+`- id: ds41f-mlx`.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `runtime.baseURL` | official connection's `baseURL` | Messages root; the transport appends `/v1` and `/messages`. Reused from `llm-deepseek` unless set, and the route mounts only when that endpoint answers as a ds41f-mlx Runtime |
-| `runtime.probeIntervalMs` | `15000` | probe snapshot TTL |
-| `runtime.probeTimeoutMs` | `2000` | one probe request deadline |
-| `provider.displayName` | `ds41f-mlx (local)` | selector label |
-| `provider.modelId` | empty → probe | override if the Runtime advertises an unexpected id |
-| `provider.fallbackModelId` | `deepseek-v4.1-flash` | cold-start catalog id before the first successful probe |
-| `provider.maxTokens` | `131072` | output **default**; an explicit caller `maxTokens` wins (not a cap) |
-| `provider.imagePixelBudget` | unset | forwarded transport image target; changes sent dimensions |
-| `provider.maxImagesPerRequest` | `600` | transport count bound; not a patch bound |
-| `provider.maxInlineRequestImageBytes` | `12582912` | below the Runtime's 16 MiB body limit |
-| `retry.mode` / `maxRetries` / `retryableCodes` | `normal` / `2` / `TRANSPORT, SERVER` | provider retry policy |
-| `vision.mode` | `off` | `off` or `record`; `record` requires `log.enabled: true` (the estimator writes into the attempt log) |
-| `log.enabled` / `dir` / `maxBytes` / `maxFiles` | `true` / `$DSH_HOME/logs/ds41f-mlx` / `8 MiB` / `5` | ring bounds |
-| `status.command` | `true` | registers `/ds41f-mlx` (probe, model, budget, since-activation counters, refusal age/handoff) |
+| Key | Default | What it does | Change it when |
+| --- | --- | --- | --- |
+| `runtime.baseURL` | official connection's `baseURL` | Messages root of the Runtime; the transport appends `/v1` and `/messages`. | This route needs a different endpoint than the official connection. |
+| `provider.displayName` | `ds41f-mlx (local)` | Label of the provider group in the model picker. | You run several Runtimes and want to tell them apart. |
+| `provider.modelId` | empty (use the probed id) | Forces the catalog id. | The Runtime advertises an id you need to override. |
+| `vision.mode` | `off` | `record` writes the sent/planned image dimensions and patch estimate into the attempt log. Requires `log.enabled: true`. | You want to see how close image requests get to the patch budget. |
+| `log.enabled` | `true` | Writes the content-free attempt log. | You want zero per-call bookkeeping. |
+| `log.dir` | `$DSH_HOME/logs/ds41f-mlx` | Where the JSONL log lives. | You want it on another volume. |
+| `log.maxBytes` / `log.maxFiles` | `8388608` / `5` | Ring bounds of the log. | You need a longer or shorter history. |
+| `status.command` | `true` | Registers `/ds41f-mlx`. | You do not want the command. |
+| `runtime.probeIntervalMs` / `probeTimeoutMs` | `15000` / `2000` | Probe cache TTL and one probe deadline. | A very slow Runtime needs a longer timeout. |
+| `provider.maxTokens` | `131072` | **Default** output budget; an explicit caller value still wins. | Your sessions need a different default. |
+| `provider.maxImagesPerRequest` / `maxInlineRequestImageBytes` | `600` / `12582912` | Transport-side image bounds, below the Runtime's 16 MiB body limit. | You hit those transport limits before the Runtime's own. |
+| `provider.imagePixelBudget` | unset | Forwarded transport image target; changes the dimensions actually sent. | You want to send smaller images on purpose. |
+| `retry.mode` / `maxRetries` / `retryableCodes` | `normal` / `2` / `TRANSPORT, SERVER` | Bounded retry policy. `INVALID_REQUEST` is never retried. | Rarely; the defaults are deliberate. |
 
-`provider.maxTokens` is intentionally a **default**, not a cap: the shipped
-transport lets an explicit caller value (for example the session-title
-generator's 4096) win. The Runtime's capacity invariant
-`prompt + effective max_tokens ≤ 1,048,576` is therefore evaluated with the
-effective request value; the Runtime remains the enforcement point.
+`provider.maxTokens` is a default rather than a cap: the shipped transport lets
+an explicit caller value (for example the session-title generator's 4096) win,
+and the Runtime remains the enforcement point for
+`prompt + effective max_tokens ≤ 1,048,576`.
 
-## Install on another machine
+## Troubleshooting
 
-The implementation is shared through the GitHub repository; no Runtime or
-tarball is bundled. See [INSTALL.md](docs/INSTALL.md) /
-[INSTALL.ja.md](docs/INSTALL.ja.md) for Windows/LAN setup. The short version:
+**The route is not in the model picker.**
+Look at the DSH startup output for a line beginning
+`ds41f-mlx: the local route is not mounted`. It names the endpoint that was
+tried and the connection it came from. That endpoint answered, but not as a
+ds41f-mlx Runtime. Point the official connection at the Runtime, or set
+`runtime.baseURL` on this plugin's row.
 
-1. `git clone https://github.com/kiojuvr/ds41f-mlx.git`;
-2. `dsh plugin --profile <profile> add <clone>\plugins\dsh-ds41f-mlx`;
-3. point the official DeepSeek connection at the Runtime — the route reuses its
-   `baseURL` — or set the profile override row `runtime.baseURL`;
-4. restart DSH and select the `ds41f-mlx (local)` route.
+**The route is there, but requests fail with "the local Runtime is not ready".**
+`/health` is reachable but reports something other than `status: ready` with
+`model_ready: true`. Start or warm the Runtime and retry.
 
-An inherited endpoint that does not answer as a ds41f-mlx Runtime (for example
-because the official connection still points at the public API) leaves the route
-unmounted and logs the reason once. The ordinary Runtime has no authentication,
-so keep it on a trusted LAN and do not expose it to the internet.
+**Connection refused or timeout.**
+Check the host, the port and the firewall between the Harness host and the
+Runtime host (TCP 8000 in the reference deployment).
 
-## Limitations (P3/P5)
+**Where are the logs?**
+`$DSH_HOME/logs/ds41f-mlx/` — on Windows, `%USERPROFILE%\.dsh\logs\ds41f-mlx\`.
+One JSONL file per UTC day. Nothing is uploaded.
 
-- `vision.mode: record` computes per-image sent/planned dimensions, patches and
-  normalized `attachmentBytes`, and appends them to the call record with a
-  tri-state `overBudget` against the probe's fresh-patch budget (`null` when the
-  budget or image resolution is incomplete). It is arithmetic only: the request
-  and chunks are unchanged, and the Runtime remains the only admission authority.
-- `requestShapeChanged` is a structural request-shape comparison, not a
-  system-content detector or cache prediction. Oversized records keep totals and
-  drop per-image detail with `imagesTruncated`.
-- `/ds41f-mlx` prints readiness, model/context, fresh Vision patch budget, log
-  counters, the last call/estimate and the last refusal. A streaming refusal with
-  no status/request id is shown as "not available"; R1 covers non-2xx only.
-  `status.command: false` disables the command.
-- The plugin adds no automatic offload and the estimator never produces
-  `IMAGE_OFFLOAD_REQUIRED`; the shipped DeepSeek adapter keeps its own
-  image-count/byte limit path.
-- The mapped 400 failure keeps `INVALID_REQUEST`, not the ds41f provider code;
-  the log records a fixed `refusal-suspect` class plus the Runtime request id
-  when the Runtime emits `X-Request-ID` on error responses (R1, P5).
-- `retry.mode` is `normal` only, and `INVALID_REQUEST` is refused at activation:
-  a deterministic capacity refusal is never resubmitted.
-- The last successful catalog is kept across a transient `/v1/models` failure;
-  dispatch starts a background probe refresh when the snapshot is stale.
-- With `log.enabled: false`, no observation listeners are registered, so a long
-  session pays no matching cost.
-- Plugin Manager metadata/locales/detail/icon are present; the browser-rendered
-  display was not visually verified in the build environment.
-- One Runtime per profile, one fixed route name.
-- The attempt log is local only; there is no upload path.
+**I want to see what the Runtime advertises.**
+`/ds41f-mlx` prints the model id, context length and fresh Vision patch budget
+that were actually probed.
+
+## Security
+
+The ds41f-mlx Runtime has **no authentication**. Keep it on a trusted LAN, do
+not port-forward it to the internet, and allow inbound TCP 8000 only from the
+hosts that need it. This plugin sends no credential on the route, so anyone who
+can reach the Runtime can use it.
+
+## Limitations
+
+- One Runtime per profile, with one fixed route name (`ds41f-mlx`).
+- No automatic image offload. Large images are bounded by the shipped adapter
+  and by the Runtime's own admission limits.
+- A refusal that arrives inside a stream after HTTP 200 has no client-side
+  status or request id; the log can correlate request ids only for non-2xx
+  responses.
+- The Vision estimator is arithmetic on a copy of the request metadata. It
+  never changes the request, never retries and never blocks.
+- The attempt log records sizes, counts and identifiers. It is not a transcript
+  and cannot reproduce a prompt.
+
+## Uninstall
+
+```powershell
+dsh plugin --profile <profile> remove dsh-ds41f-mlx
+```
+
+Remove the `ds41f-mlx` override row if you added one, then restart DSH. If you
+also pointed the official DeepSeek connection at the Runtime, decide whether to
+leave it there or restore the public API.
 
 ## Development
 
+Model-free unit tests (Electron's Node can read the `app.asar` installation):
+
 ```sh
-# model-free unit tests (Electron's Node can read the app.asar installation)
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test plugins/dsh-ds41f-mlx/test/*.test.js
 ```
 
-The P2 fake-server E2E is reproducible from
-`artifacts/dsh-ds41f-mlx-p2/report.md`; P3 estimator/A5 evidence is in
-`artifacts/dsh-ds41f-mlx-p3/report.md`, P4 in `artifacts/dsh-ds41f-mlx-p4/report.md`,
-P5 R1 in `artifacts/dsh-ds41f-mlx-p5/report.md`, and A5(e)/mid-history in
-`artifacts/dsh-ds41f-mlx-a5e/report.md`.
+Verified on Windows DSH 0.2.2-rc.5 against a LAN Runtime: route registration,
+`/ds41f-mlx`, and the Plugin Manager page in English and Japanese (light/dark,
+390 px). The Plugin Manager shows the localized title and description from
+`locale/*.json` and the detail page from `docs/DETAIL*.md` plus `docs/preview.svg`.
+
+Phase evidence for earlier milestones lives under `artifacts/` in the repository
+root (`dsh-ds41f-mlx-p2` through `-p5`, plus `-a5e`).
