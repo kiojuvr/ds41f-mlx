@@ -66,11 +66,12 @@ effective request value; the Runtime remains the enforcement point.
 
 ## Install on another machine
 
-The package can be installed from a local tarball; no Runtime is bundled. See
-[INSTALL.md](docs/INSTALL.md) / [INSTALL.ja.md](docs/INSTALL.ja.md) for Windows/LAN setup. The short version:
+The implementation is shared through the GitHub repository; no Runtime or
+tarball is bundled. See [INSTALL.md](docs/INSTALL.md) /
+[INSTALL.ja.md](docs/INSTALL.ja.md) for Windows/LAN setup. The short version:
 
-1. copy `dsh-ds41f-mlx-0.1.0-p5.tgz` to the target host;
-2. `dsh plugin --profile <profile> add C:\path\dsh-ds41f-mlx-0.1.0-p5.tgz`;
+1. `git clone https://github.com/kiojuvr/ds41f-mlx.git`;
+2. `dsh plugin --profile <profile> add <clone>\plugins\dsh-ds41f-mlx`;
 3. set the profile override row `runtime.baseURL` to the LAN URL of the
    Runtime host (the default is loopback);
 4. restart DSH and select the `ds41f-mlx (local)` route.

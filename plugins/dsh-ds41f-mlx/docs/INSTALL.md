@@ -1,25 +1,33 @@
 # Install `dsh-ds41f-mlx` on another machine
 
-This bundle is a Harness plugin, not a Runtime. The Runtime must be reachable on
-the network; install the plugin in the profile that will use it.
+This bundle is installed from the shared GitHub repository; it is a Harness
+plugin, not a Runtime. The Runtime is expected to be reachable on the LAN.
 
 ## Prerequisites
 
-- DeepSeek Harness with the bundle/plugin CLI (`dsh`), version compatible with
+- DeepSeek Harness with the plugin/bundle CLI (`dsh`), version compatible with
   the package's `engines.dsh` (`>=0.2.2-rc.3 <0.3.0` at this release).
+- Git on the DSH host.
 - Network access from the DSH host to the Runtime's port (default 8000).
-- The package tarball, e.g. `dsh-ds41f-mlx-0.1.0-p5.tgz`.
 
-## Install
+## Install from GitHub
 
-Windows PowerShell (replace the paths/profile):
+Windows PowerShell (adjust the profile and clone path):
 
 ```powershell
-dsh plugin --profile <profile> add C:\Users\<you>\Downloads\dsh-ds41f-mlx-0.1.0-p5.tgz
+git clone https://github.com/kiojuvr/ds41f-mlx.git $env:USERPROFILE\src\ds41f-mlx
+dsh plugin --profile <profile> add `
+  $env:USERPROFILE\src\ds41f-mlx\plugins\dsh-ds41f-mlx
 ```
 
-The CLI installs the package and adds it to the profile's bundle list. Restart
-DSH after the install.
+The CLI adds the local package to the profile's bundle list. Keep the clone at
+that path; to update, pull the repository and restart DSH:
+
+```powershell
+git -C $env:USERPROFILE\src\ds41f-mlx pull
+```
+
+Restart DSH after adding or updating the plugin.
 
 ## Point at the Runtime
 
@@ -64,9 +72,9 @@ Invoke-RestMethod http://192.168.68.55:8000/v1/models
 `/ds41f-mlx`; it prints readiness, model/context, fresh Vision patch budget, log
 counters (since activation), and the last refusal.
 
-If the Runtime host's firewall blocks incoming connections, allow TCP 8000 for
-the trusted LAN. The ordinary Runtime has **no authentication**: use a trusted
-LAN, do not port-forward it to the internet.
+The ordinary Runtime has **no authentication**: use a trusted LAN, do not
+port-forward it to the internet. If the Runtime host firewall blocks incoming
+TCP 8000, allow it only for the trusted LAN.
 
 ## Optional configuration
 

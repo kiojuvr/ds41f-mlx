@@ -1,23 +1,29 @@
 # 別マシンへの `dsh-ds41f-mlx` インストール
 
-これは Runtime ではなく Harness プラグインです。使用するプロファイルへ
-インストールし、Runtime の LAN URL を設定してください。
+GitHub で共有するリポジトリからインストールします。これは Runtime ではなく
+Harness プラグインです。Runtime は LAN 上で到達可能である必要があります。
 
 ## 前提
 
 - 対応する DeepSeek Harness（`engines.dsh` は `>=0.2.2-rc.3 <0.3.0`）。
+- DSH ホストに Git。
 - DSH ホストから Runtime のポート（既定 8000）へ到達できること。
-- `dsh-ds41f-mlx-0.1.0-p5.tgz`。
 
-## インストール
+## GitHub からインストール
 
-Windows PowerShell の例:
+Windows PowerShell の例（profile と clone path は読み替え）:
 
 ```powershell
-dsh plugin --profile <profile> add C:\Users\<you>\Downloads\dsh-ds41f-mlx-0.1.0-p5.tgz
+git clone https://github.com/kiojuvr/ds41f-mlx.git $env:USERPROFILE\src\ds41f-mlx
+dsh plugin --profile <profile> add `
+  $env:USERPROFILE\src\ds41f-mlx\plugins\dsh-ds41f-mlx
 ```
 
-インストール後に DSH を再起動します。
+インストール後、DSH を再起動します。更新は clone を pull して再起動:
+
+```powershell
+git -C $env:USERPROFILE\src\ds41f-mlx pull
+```
 
 ## Runtime の指定
 
@@ -50,7 +56,7 @@ Invoke-RestMethod http://192.168.68.55:8000/v1/models
 起動以降のログ件数、直近の拒否を確認できます。
 
 Runtime は認証を持たないため、信頼できる LAN 内だけで使用し、インターネットへ
-公開しないでください。macOS 側で TCP 8000 の受信が許可されている必要があります。
+公開しないでください。
 
 ## 制限
 

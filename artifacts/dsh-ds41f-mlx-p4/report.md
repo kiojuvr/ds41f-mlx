@@ -88,11 +88,7 @@ and inspected the declared resources. Results: **19 checks, 0 failures**.
 | icon is a 36×36 SVG with no text/script/style/image/foreignObject | PASS (553 bytes) |
 
 `evidence/result.json` records `renderedDisplay: "not verified: no browser
-control in this run"`. The same check was repeated by installing the release
-tarball (`release/dsh-ds41f-mlx-0.1.0-p5/dsh-ds41f-mlx-0.1.0-p5.tgz`) into the
-disposable profile: the profile dependency resolved to the `file:` tarball and
-the 19 checks passed. See
-[install-verification.json](../../release/dsh-ds41f-mlx-0.1.0-p5/install-verification.json).
+control in this run"`.
 
 ### Saved-A5 status regression
 

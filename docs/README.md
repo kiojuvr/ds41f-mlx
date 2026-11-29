@@ -91,11 +91,11 @@ streaming SSE refusals remain outside R1 ([P5 report](../artifacts/dsh-ds41f-mlx
 A5(e) mid-session tool addition and a mid-history system update also pass (7
 checks), and R3 is deferred as having no current consumer ([A5(e) report](../artifacts/dsh-ds41f-mlx-a5e/report.md)).
 
-For another machine, use the installable bundle in
-[`release/dsh-ds41f-mlx-0.1.0-p5`](../release/dsh-ds41f-mlx-0.1.0-p5/README.md):
-a local npm tarball, a Windows/LAN profile override, and install guides. The
-reference Runtime for a remote DSH is `http://192.168.68.55:8000` on a trusted
-LAN; it has no authentication and must not be exposed to the internet.
+For another machine, clone the shared GitHub repository and install
+`plugins/dsh-ds41f-mlx`; the [install guide](../plugins/dsh-ds41f-mlx/docs/INSTALL.md)
+covers the Windows/LAN profile override. The reference Runtime for a remote DSH
+is `http://192.168.68.55:8000` on a trusted LAN; it has no authentication and
+must not be exposed to the internet.
 
 [Policy](documentation-policy.md) and the [small current-owner map](doc-classification.json)
 define this distinction. See [tools](../tools/README.md) for surviving verification
