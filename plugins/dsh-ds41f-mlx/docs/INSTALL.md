@@ -31,9 +31,14 @@ Restart DSH after adding or updating the plugin.
 
 ## Point at the Runtime
 
-The package default is `http://127.0.0.1:8000`, which is correct only when DSH
-and the Runtime are on the same machine. For a remote Runtime, edit the profile
-override:
+The endpoint defaults to the `baseURL` configured for the official DeepSeek
+connection (`llm-deepseek`). When that connection already points at the Runtime,
+this plugin needs no endpoint setting of its own. If the inherited endpoint does
+not answer as a ds41f-mlx Runtime — for example because the official connection
+still points at the public API — the route is not mounted and the reason is
+logged once at startup.
+
+To use a different endpoint, edit the profile override:
 
 ```text
 %USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml

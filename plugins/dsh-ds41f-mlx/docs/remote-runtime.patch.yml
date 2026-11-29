@@ -1,4 +1,6 @@
-# Example profile override: point the bundle row at a Runtime on the LAN.
+# Example profile override: give the bundle row its own Runtime endpoint.
+# The row reuses the official DeepSeek connection's baseURL when this is
+# omitted, so this file is only needed to override that endpoint.
 - id: ds41f-mlx
   config:
     runtime:

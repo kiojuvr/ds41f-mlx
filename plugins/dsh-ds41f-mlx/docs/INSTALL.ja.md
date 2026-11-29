@@ -27,8 +27,12 @@ git -C $env:USERPROFILE\src\ds41f-mlx pull
 
 ## Runtime の指定
 
-既定は `http://127.0.0.1:8000`（同一マシン専用）です。別マシンの Runtime には
-次のプロファイル上書きを使ってください。
+接続先は、公式 DeepSeek 接続（`llm-deepseek`）に設定した `baseURL` を既定として
+使います。DSH の設定画面でその接続先を Runtime に向けていれば、このプラグイン
+側の設定は不要です。継承した接続先が ds41f-mlx Runtime として応答しない場合
+（公開 API のままなど）、ルートは登録されず、起動ログに理由が 1 回だけ出ます。
+
+別の接続先を使いたい場合は、次のプロファイル上書きで明示します。
 
 ```text
 %USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml

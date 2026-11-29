@@ -1,8 +1,13 @@
 # dsh-ds41f-mlx
 
 A DeepSeek Harness bundle that adds a dedicated **`ds41f-mlx`** provider route
-for a local ds41f-mlx Runtime, plus a capability/readiness probe and a bounded,
+for a ds41f-mlx Runtime, plus a capability/readiness probe and a bounded,
 content-free attempt log.
+
+The Runtime owns the machine it runs on, so the Harness driving it is normally a
+different host: the endpoint defaults to the `baseURL` of the official DeepSeek
+connection (`llm-deepseek`) and can be overridden per row. An inherited endpoint
+must answer as a ds41f-mlx Runtime before the route mounts.
 
 **Phase: P5 R1 implemented.** This build implements the provider route, the probe,
 the content-free log, the **record-only vision estimator** (`vision.mode:
@@ -43,7 +48,7 @@ default in `src/config.js`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `runtime.baseURL` | `http://127.0.0.1:8000` | Messages root; the transport appends `/v1` and `/messages` |
+| `runtime.baseURL` | official connection's `baseURL` | Messages root; the transport appends `/v1` and `/messages`. Reused from `llm-deepseek` unless set, and the route mounts only when that endpoint answers as a ds41f-mlx Runtime |
 | `runtime.probeIntervalMs` | `15000` | probe snapshot TTL |
 | `runtime.probeTimeoutMs` | `2000` | one probe request deadline |
 | `provider.displayName` | `ds41f-mlx (local)` | selector label |
@@ -72,13 +77,14 @@ tarball is bundled. See [INSTALL.md](docs/INSTALL.md) /
 
 1. `git clone https://github.com/kiojuvr/ds41f-mlx.git`;
 2. `dsh plugin --profile <profile> add <clone>\plugins\dsh-ds41f-mlx`;
-3. set the profile override row `runtime.baseURL` to the LAN URL of the
-   Runtime host (the default is loopback);
+3. point the official DeepSeek connection at the Runtime — the route reuses its
+   `baseURL` — or set the profile override row `runtime.baseURL`;
 4. restart DSH and select the `ds41f-mlx (local)` route.
 
-The default `runtime.baseURL` is `http://127.0.0.1:8000`; on another machine it
-must point at the Runtime host. The ordinary Runtime has no authentication, so
-keep it on a trusted LAN and do not expose it to the internet.
+An inherited endpoint that does not answer as a ds41f-mlx Runtime (for example
+because the official connection still points at the public API) leaves the route
+unmounted and logs the reason once. The ordinary Runtime has no authentication,
+so keep it on a trusted LAN and do not expose it to the internet.
 
 ## Limitations (P3/P5)
 

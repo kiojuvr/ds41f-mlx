@@ -15,10 +15,16 @@ const RUNTIME_BODY_LIMIT_BYTES = 16 * 1024 * 1024
 /** Default log directory under the harness home. */
 const DEFAULT_LOG_SUBDIR = join('logs', 'ds41f-mlx')
 
-/** DeepSeek Messages defaults that are not part of this plugin's public knobs. */
+/**
+ * DeepSeek Messages defaults that are not part of this plugin's public knobs.
+ *
+ * `runtime.baseURL` deliberately has no default: the bundle drives a Runtime
+ * that owns another machine, so a loopback literal would address nothing. The
+ * endpoint comes from the official DeepSeek connection or from an explicit
+ * `runtime.baseURL`; see `endpoint.js`.
+ */
 export const DEFAULTS = Object.freeze({
   runtime: Object.freeze({
-    baseURL: 'http://127.0.0.1:8000',
     probeIntervalMs: 15_000,
     probeTimeoutMs: 2_000,
   }),
@@ -197,7 +203,9 @@ function validateRetry(value) {
 /**
  * Normalize raw plugin config.
  * @param {unknown} raw - the row's `config` value from the bundle patch.
- * @param {{home?: string, profileName?: string}} context - launcher facts used for defaults.
+ * @param {{home?: string, profileName?: string, fallbackBaseURL?: string}} context -
+ *   launcher facts used for defaults, plus the endpoint reused from the
+ *   official DeepSeek connection when the row names none.
  * @returns {Readonly<object>} detached, validated config.
  */
 export function normalizeConfig(raw, context = {}) {
@@ -206,8 +214,19 @@ export function normalizeConfig(raw, context = {}) {
 
   const runtimeRaw = objectAt(root.runtime, 'runtime')
   checkKeys(runtimeRaw, KEYS.runtime, 'runtime')
+  const explicitBaseURL = runtimeRaw.baseURL
+  const inheritedBaseURL = explicitBaseURL === undefined ? context.fallbackBaseURL : undefined
+  if (explicitBaseURL === undefined && (typeof inheritedBaseURL !== 'string' || inheritedBaseURL.length === 0)) {
+    throw new Error(
+      'ds41f-mlx: no Runtime endpoint is configured; set "runtime.baseURL", because the official DeepSeek connection names no custom baseURL this route can reuse',
+    )
+  }
   const runtime = Object.freeze({
-    baseURL: validateBaseURL(runtimeRaw.baseURL ?? DEFAULTS.runtime.baseURL, 'runtime.baseURL'),
+    baseURL: validateBaseURL(explicitBaseURL ?? inheritedBaseURL, 'runtime.baseURL'),
+    // Which layer supplied the endpoint: an explicit row wins over the
+    // official connection. Activation uses this to decide whether the endpoint
+    // still needs to prove that it is a ds41f-mlx Runtime.
+    source: explicitBaseURL === undefined ? 'official' : 'config',
     probeIntervalMs: positiveNumberAt(
       runtimeRaw.probeIntervalMs, 'runtime.probeIntervalMs', DEFAULTS.runtime.probeIntervalMs,
     ),

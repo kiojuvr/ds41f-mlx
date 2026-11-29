@@ -66,6 +66,8 @@ function budgetText(estimator) {
  * Format the operator status view.
  * @param {object} input
  * @param {string} input.endpoint - configured Runtime base URL.
+ * @param {string|null} [input.endpointSource] - official connection entry the
+ *   endpoint was reused from; null when the row set it explicitly.
  * @param {object|null} input.probe - latest probe snapshot.
  * @param {object|null} input.catalog - last successful advertised catalog.
  * @param {object} input.log - log enabled/dir plus stats() counters.
@@ -73,7 +75,15 @@ function budgetText(estimator) {
  * @param {number} [input.now] - clock seam.
  * @returns {string} plain, content-free status text.
  */
-export function formatStatus({ endpoint, probe = null, catalog = null, log, visionMode = 'off', now = Date.now() }) {
+export function formatStatus({
+  endpoint,
+  endpointSource = null,
+  probe = null,
+  catalog = null,
+  log,
+  visionMode = 'off',
+  now = Date.now(),
+}) {
   const model = catalog?.modelId ?? probe?.modelId ?? '(not probed)'
   const context = catalog?.contextLength ?? probe?.contextLength
   const budget = catalog?.patchBudget ?? probe?.patchBudget
@@ -83,6 +93,9 @@ export function formatStatus({ endpoint, probe = null, catalog = null, log, visi
   const lines = [
     'ds41f-mlx local route',
     `  endpoint: ${endpoint}`,
+    ...typeof endpointSource === 'string' && endpointSource.length > 0
+      ? [`  endpoint source: official DeepSeek connection "${endpointSource}"`]
+      : [],
     `  readiness: ${probeLine(probe)}${probe === null ? '' : ` (probe ${age(probe.at, now)})`}`,
     `  model: ${model}`,
     `  context: ${Number.isSafeInteger(context) ? context.toLocaleString('en-US') : 'unknown'} tokens`,
