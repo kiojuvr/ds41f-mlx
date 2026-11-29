@@ -5,11 +5,13 @@ Run with an interpreter that can import the deployed Runtime, for example:
 
     /Volumes/SDXC-512/ds41f-1017/bin/python -I \
       tools/generate_dsh_ds41f_mlx_grid_fixture.py \
-      --output plugins/dsh-ds41f-mlx/test/fixtures/plan-image-grid.json
+      --output <dsh-ds41f-mlx checkout>/test/fixtures/plan-image-grid.json
 
-The JavaScript port (`plugins/dsh-ds41f-mlx/src/grid.js`) is tested against this
-fixture, so a Runtime planner change becomes a visible fixture diff. The fixture
-uses only the pure planner; it does not load a model.
+The plugin lives in its own repository,
+https://github.com/kiojuvr/dsh-ds41f-mlx, and its JavaScript port
+(`src/grid.js`) is tested against this fixture, so a Runtime planner change
+becomes a visible fixture diff. The fixture uses only the pure planner; it does
+not load a model.
 """
 from __future__ import annotations
 

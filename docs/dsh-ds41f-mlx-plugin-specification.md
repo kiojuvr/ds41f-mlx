@@ -6,10 +6,16 @@ enabling automatic image offload in this specification. Four corrections were
 accepted and are applied throughout this revision. G is now an **estimate
 recorder**; no plugin-initiated automatic offload path exists in the proposed first delivery. The shipped DeepSeek adapter's existing image-count/byte `IMAGE_OFFLOAD_REQUIRED` path is unchanged.
 
+> **The plugin now lives in its own repository:
+> [github.com/kiojuvr/dsh-ds41f-mlx](https://github.com/kiojuvr/dsh-ds41f-mlx).**
+> This document stays as the design record. Paths written `plugins/dsh-ds41f-mlx/`
+> describe where the bundle was developed inside this Runtime repository; source
+> links below now point at the standalone repository.
+
 P1 (import and observability) is recorded in the
 [P1 spike report](../artifacts/dsh-ds41f-mlx-p1/report.md). P2 (bundle skeleton,
-`[P]` provider route, probe and `[L]` content-free log) is implemented in this
-repository at [plugins/dsh-ds41f-mlx](../plugins/dsh-ds41f-mlx/index.js) and
+`[P]` provider route, probe and `[L]` content-free log) is implemented in the
+separate [dsh-ds41f-mlx repository](https://github.com/kiojuvr/dsh-ds41f-mlx) and
 verified in an isolated `p2test` profile against a fake Messages Runtime; its 58
 checks pass for A2/A3/A6/A7/A9. P3 implements the record-only vision estimator
 (`vision.mode: record`) with A1/A4 model-free PASS and a real Flash-1017 A5 image
@@ -71,7 +77,7 @@ template, separate `dsh web` process), not in the desktop app:
 
 | Item | Result |
 | --- | --- |
-| Bundle | `plugins/dsh-ds41f-mlx/` — Host plugin, one insert patch row, no locale/icon yet |
+| Bundle | `dsh-ds41f-mlx` (separate repository) — Host plugin, one insert patch row, no locale/icon yet |
 | Route `ds41f-mlx` | Registered from the shipped `DeepSeekAdapter` via `ctx.profileContext.installAnchor`; official routes untouched |
 | Probe | `/v1/models` + `/health`, lazy (activation and demand after TTL), 1 s failed-probe retry floor |
 | Log | `$DSH_HOME/logs/ds41f-mlx/attempts-YYYYMMDD[-N].jsonl`, 0600/0700, `call`/`failure`/`probe` records |
@@ -346,7 +352,7 @@ producers — this plugin does not produce it.
 ### 5.2 Package and bundle layout
 
 ```text
-plugins/dsh-ds41f-mlx/       # actual P2 source in this repository
+dsh-ds41f-mlx/               # P2 source; its own repository since the split
   package.json               # name, type module, exports, dsh.bundle.patch, engines.dsh
   cordis.patch.yml           # one insert row (below)
   index.js                   # apply(ctx, config): probe, route, log, recorder
@@ -963,10 +969,11 @@ longer names ds41f. The fixture failure is recorded in full in the P2 report.
 6. Is `toolUpdate: addition-only` verified enough by A5(e), or should mid-session
    tool additions get a dedicated real-model test before a model-backed run?
 7. Package identity and distribution: `dsh-ds41f-mlx` unscoped for local
-   installation, or a scoped registry package. P2 is implemented in
-   `plugins/dsh-ds41f-mlx/` in this repository as a working answer; whether that
-   becomes the permanent home is still open. Should implementation live in
-   this repository or its own?
+   installation, or a scoped registry package. **Settled after this draft:** the
+   bundle moved to its own repository,
+   [github.com/kiojuvr/dsh-ds41f-mlx](https://github.com/kiojuvr/dsh-ds41f-mlx),
+   and is installed with `dsh plugin --profile <profile> add
+   github:kiojuvr/dsh-ds41f-mlx`.
 8. Must one plugin support both package-fixed variants (`flash` and `flash-1017`)
    and multiple installations by endpoint, or is one Runtime per profile the
    contract?
@@ -1003,12 +1010,12 @@ Runtime and incident:
   [Harness rc.1 compatibility](../artifacts/harness-rc1-compatibility/report.md)
 - Client-side spike: [P1 import/observability report](../artifacts/dsh-ds41f-mlx-p1/report.md)
   and the disposable fixture `artifacts/dsh-ds41f-mlx-p1/spike-plugin/`
-- P2 implementation: [bundle source](../plugins/dsh-ds41f-mlx/index.js),
+- P2 implementation: [bundle source](https://github.com/kiojuvr/dsh-ds41f-mlx/blob/main/index.js),
   [P2 report](../artifacts/dsh-ds41f-mlx-p2/report.md), [fake-server harness](../artifacts/dsh-ds41f-mlx-p2/harness-plugin/index.js)
 - P2 crash incident (fixture defect, not the bundle):
   [crash evidence](../artifacts/dsh-ds41f-mlx-p2/evidence/incident-crash-20261129/)
-- P3 implementation: [planner](../plugins/dsh-ds41f-mlx/src/grid.js),
-  [estimator](../plugins/dsh-ds41f-mlx/src/estimate.js),
+- P3 implementation: [planner](https://github.com/kiojuvr/dsh-ds41f-mlx/blob/main/src/grid.js),
+  [estimator](https://github.com/kiojuvr/dsh-ds41f-mlx/blob/main/src/estimate.js),
   [P3 report](../artifacts/dsh-ds41f-mlx-p3/report.md),
   [A1 fixture generator](../tools/generate_dsh_ds41f_mlx_grid_fixture.py)
 

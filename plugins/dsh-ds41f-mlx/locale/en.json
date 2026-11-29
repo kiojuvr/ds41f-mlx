@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "ds41f-mlx local route",
-    "description": "Adds a dedicated ds41f-mlx provider route for your own ds41f-mlx Runtime rather than the public DeepSeek API. The endpoint is the baseURL of the official DeepSeek connection unless runtime.baseURL overrides it, and the route mounts only when that endpoint answers as a ds41f-mlx Runtime. Requests, prompts and images are sent to that endpoint, which normally runs on another host, so they leave this machine. The plugin itself does not upload logs, and it sends no credential. The route probes /v1/models and /health and appends a bounded, content-free JSONL record for each Harness model call. Use /ds41f-mlx to print readiness, model/context, the fresh Vision patch budget, log counters and the latest attempt or refusal. The optional vision estimator is record-only: it computes sent and Runtime-planned dimensions and patches but never requests offload, retries or blocks a request. The shipped DeepSeek adapter keeps its existing IMAGE_OFFLOAD_REQUIRED error path for its own image-count/byte limits; this plugin adds no automatic offload path. Limitations: the mapped refusal keeps INVALID_REQUEST; a streaming capacity refusal has no client status or request id, and R1 correlates non-2xx responses only.",
-    "detail": "docs/DETAIL.md"
-  }
-}

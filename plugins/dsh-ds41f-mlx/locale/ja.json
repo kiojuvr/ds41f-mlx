@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "ds41f-mlx ローカルルート",
-    "description": "公式 DeepSeek API ではなく、手元の ds41f-mlx Runtime 専用の provider route を追加します。接続先は公式 DeepSeek 接続の baseURL を既定とし、runtime.baseURL で上書きできます。その接続先が ds41f-mlx Runtime として応答した場合にのみルートを登録します。要求・プロンプト・画像はその接続先へ送信され、通常は別ホストで動作しているため本機の外へ出ます。プラグイン自身によるログのアップロードはなく、資格情報も送信しません。route は /v1/models と /health を probe し、Harness のモデル呼び出しごとに上限付き・内容非依存の JSONL 記録を残します。/ds41f-mlx で readiness、モデルとコンテキスト、fresh Vision パッチ予算、ログ件数、直近の attempt または拒否を表示します。任意の Vision estimator は記録専用で、送信寸法と Runtime planner 寸法・パッチ数を計算しますが、offload・再送・リクエストのブロックは要求しません。同梱の DeepSeek adapter には、独自の画像数・バイト上限に対する既存の IMAGE_OFFLOAD_REQUIRED 経路が残ります。このプラグインが自動 offload を追加することはありません。制限: 拒否は INVALID_REQUEST に丸められます。ストリーミングの容量拒否にはクライアント側の status と request id がなく、R1 が相関できるのは non-2xx のみです。",
-    "detail": "docs/DETAIL.ja.md"
-  }
-}

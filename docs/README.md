@@ -68,7 +68,8 @@ provider-route spike (P0/P1) and rejected automatic image offload; the revised
 document makes the vision estimator record-only. P1 established the Host module
 anchor and attempt/retry observability. P2 now implements the bundle skeleton,
 dedicated `ds41f-mlx` route, lazy capability/readiness probe and content-free
-attempt log in `plugins/dsh-ds41f-mlx/`. A follow-up review fixed recorder
+attempt log in the `dsh-ds41f-mlx` bundle, which since the split lives in its own
+repository. A follow-up review fixed recorder
 retention, unbounded retry configuration, last-catalog preservation after a
 transient probe failure, and log rotation ordering/capacity; the isolated
 re-run passes A2/A3/A6/A7/A9 (58 checks, 0 failures, 52 unit tests), recorded in
@@ -91,8 +92,9 @@ streaming SSE refusals remain outside R1 ([P5 report](../artifacts/dsh-ds41f-mlx
 A5(e) mid-session tool addition and a mid-history system update also pass (7
 checks), and R3 is deferred as having no current consumer ([A5(e) report](../artifacts/dsh-ds41f-mlx-a5e/report.md)).
 
-For another machine, clone the shared GitHub repository and install
-`plugins/dsh-ds41f-mlx`; the [install guide](../plugins/dsh-ds41f-mlx/docs/INSTALL.md)
+For another machine, install the plugin from its own repository with
+`dsh plugin --profile <profile> add github:kiojuvr/dsh-ds41f-mlx`; the
+[install guide](https://github.com/kiojuvr/dsh-ds41f-mlx/blob/main/docs/INSTALL.md)
 covers the Windows/LAN profile override. The reference Runtime for a remote DSH
 is `http://192.168.68.55:8000` on a trusted LAN; it has no authentication and
 must not be exposed to the internet.
