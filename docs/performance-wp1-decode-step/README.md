@@ -133,14 +133,17 @@ cache state, generation length and initialisation amortisation are identical.
 
 | Variant (same conditions) | ms/token | Pass (ms) | Inside capture (ms) | Outside capture (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| control, no intervention (3 pairs) | 36.19 | 79.4 | 30.2 | 49.1 |
-| `async_eval` every 8 layers (3 pairs) | **34.32** | 74.9 | 62.9 | 12.0 |
-| paired delta | **−5.17 %** | −5.6 % | +33 | −37 |
+| control, no intervention (3 pairs) | 36.16 | 79.4 | 30.1 | 49.2 |
+| `async_eval` every 8 layers (3 pairs) | **34.26** | 74.8 | 62.7 | 12.0 |
+| paired delta | **−5.25 %** | −5.8 % | +33 | −37 |
 | 1 ms host work injected per layer | 63.73 | 146.1 | 95.7 | 50.5 |
 
-Per-pair deltas were −5.12 %, −5.30 % and −5.10 %, so the effect is reproducible rather
-than a one-off. (An earlier version of this section quoted −3.96 %, which compared a
-64-token intervention against a 128-token baseline; that comparison is withdrawn.)
+Per-pair deltas were −5.09 %, −5.23 % and −5.43 %, so the effect is reproducible rather
+than a one-off. Each on-arm recorded **145 `async_eval` attempts and 0 failures**, and a
+pair with any failure is marked invalid and excluded from the mean rather than being
+counted as a measurement (`--strict-async` re-raises instead). Off and on produced the same
+canonical sequence. (An earlier version quoted −3.96 %, which compared a 64-token
+intervention against a 128-token baseline; that comparison is withdrawn.)
 
 **What is established.** Injecting host work per layer appears in wall time almost 1:1 and
 leaves the outside-capture remainder unchanged, so **host build is on the critical path**.
@@ -151,18 +154,21 @@ per token at best — not the ~30 % a clean overlap model would predict, and not
 the acceptance/normalisation graph, the synchronising host read and GPU execution, and this
 evidence does not say how much is GPU time or whether some overlap already existed before
 the intervention. A large injected delay growing wall time does not prove the absence of
-partial overlap. Equally, three submission intervals (1, 8 and 16 layers: −5.2 %, −5.2 %
-and −2.2 % against the same-condition control, the last two from separate processes) do not
-prove that *no other* scheduling could recover more.
+partial overlap. Equally, the interval reference does not prove that *no other* scheduling
+could recover more: only the 8-layer interval was measured paired (−5.25 %); 1 and 16 layers
+come from separate processes against the same control and give **−4.22 %** (34.63 ms) and
+**−3.35 %** (34.95 ms), i.e. indicative values, not paired results.
 
 **Consequence for prioritisation.** The measured sizes are: host build ≈30 ms/pass, the
-remainder ≈49 ms/pass, submission scheduling recoverable ≈5 %, depth tuning 3.5–7 %, and
-row-layer/pass elimination 41 % on the affected prefill prompts (estimated from planner
-work, not yet a before/after production measurement). Elimination therefore remains the
-only measured lever above ~6 %, which is why the roadmap orders it first — while pipelining
-stays a live, low-priority candidate rather than a closed one.
+remainder ≈49 ms/pass (composition unknown), submission scheduling recoverable ≈5 %, and
+depth tuning 3.5–7 % (fixed-4 upper bound). The larger item, prefill row-layer elimination,
+is an **estimate** — 41 % of the work on 4K–8.3K prompts from the planner's row-layer
+arithmetic at the measured per-row-layer cost — not a before/after production measurement.
+It leads the ranking because it is the largest estimate and its boundary pair is the
+smallest experiment that can turn it into a measurement; pipelining stays a live,
+low-priority candidate rather than a closed one.
 
-## Not measured here## Not measured here
+## Not measured here
 
 - **Adaptive cap 4.** The proposed policy change; only fixed 4 was measured.
 - **Pure GPU wait.** Outside-capture mixes host acceptance work with the

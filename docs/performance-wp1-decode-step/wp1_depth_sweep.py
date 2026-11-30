@@ -47,6 +47,8 @@ def main() -> int:
     ap.add_argument('--paired-async-every', type=int, default=0,
                     help='N>0: run N pairs of (no intervention, async_eval every K layers) in one process')
     ap.add_argument('--paired-async-k', type=int, default=8)
+    ap.add_argument('--strict-async', action='store_true',
+                    help='re-raise an async_eval failure instead of recording it')
     ap.add_argument('--layer-async-every', type=int, default=0,
                     help='async_eval the layer output every N layers (0 = off; diagnostic pipelining)')
     ap.add_argument('--host-stress-ms', type=float, default=0.0,
@@ -173,48 +175,39 @@ def main() -> int:
         bg._call_backbone_captured = capture
         bg._run_verify_cycle_chain = chain
         def make_async_installer(every):
+            # Returns (scope, stats). `stats` must be inspected after the arm:
+            # an async_eval that raises would otherwise be recorded as a normal
+            # measurement of the intervention.
             import mlx.core as _mx
             from omlx.patches.deepseek_v41 import language as _lang
             original_block_call = _lang.Block.__call__
-            counter = {'n': 0}
+            stats = {'layers_seen': 0, 'attempts': 0, 'failures': 0, 'first_error': None}
 
             def async_block(self, *a, **kw):
                 out = original_block_call(self, *a, **kw)
-                counter['n'] += 1
-                if counter['n'] % every == 0:
+                stats['layers_seen'] += 1
+                if stats['layers_seen'] % every == 0:
+                    stats['attempts'] += 1
                     try:
                         if isinstance(out, tuple):
                             _mx.async_eval(*[v for v in out if v is not None])
                         elif out is not None:
                             _mx.async_eval(out)
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - recorded, not hidden
+                        stats['failures'] += 1
+                        if stats['first_error'] is None:
+                            stats['first_error'] = f'{type(exc).__name__}: {exc}'[:300]
+                        if args.strict_async:
+                            raise
                 return out
 
-            return patch.object(_lang.Block, '__call__', async_block)
+            return patch.object(_lang.Block, '__call__', async_block), stats
 
         layer_async = None
+        layer_async_stats = None
         every = args.layer_async_every
         if every > 0:
-            import mlx.core as _mx
-            from omlx.patches.deepseek_v41 import language as _lang
-            original_block_call = _lang.Block.__call__
-            counter = {'n': 0}
-
-            def async_block(self, *a, **kw):
-                out = original_block_call(self, *a, **kw)
-                counter['n'] += 1
-                if counter['n'] % every == 0:
-                    try:
-                        if isinstance(out, tuple):
-                            _mx.async_eval(*[v for v in out if v is not None])
-                        elif out is not None:
-                            _mx.async_eval(out)
-                    except Exception:
-                        pass
-                return out
-
-            layer_async = patch.object(_lang.Block, '__call__', async_block)
+            layer_async, layer_async_stats = make_async_installer(every)
             layer_async.start()
         stress = None
         if args.host_stress_ms > 0:
@@ -321,13 +314,17 @@ def main() -> int:
                 pairs = []
                 for i in range(args.paired_async_every):
                     base = run(f'pair{i}-off', 'adaptive')
-                    scope = make_async_installer(args.paired_async_k)
+                    scope, stats = make_async_installer(args.paired_async_k)
                     scope.start()
                     try:
                         interv = run(f'pair{i}-on', 'adaptive')
                     finally:
                         scope.stop()
                     pairs.append(dict(
+                        async_attempts=stats['attempts'],
+                        async_failures=stats['failures'],
+                        async_first_error=stats['first_error'],
+                        valid=stats['failures'] == 0 and stats['attempts'] > 0,
                         off_ms_per_token=base['decode_ms_per_token'],
                         on_ms_per_token=interv['decode_ms_per_token'],
                         delta_pct=round(100.0 * (interv['decode_ms_per_token']
@@ -338,9 +335,12 @@ def main() -> int:
                         off_settled=base['settled_per_chain'],
                         on_settled=interv['settled_per_chain'],
                         off_generated=base['generated'], on_generated=interv['generated']))
+                valid = [p for p in pairs if p['valid']]
                 receipt['paired_async'] = dict(
                     interval_layers=args.paired_async_k, pairs=pairs,
-                    mean_delta_pct=round(statistics.fmean(p['delta_pct'] for p in pairs), 3))
+                    pairs_valid=len(valid), pairs_invalid=len(pairs) - len(valid),
+                    mean_delta_pct=round(statistics.fmean(p['delta_pct'] for p in valid), 3)
+                    if valid else None)
             for _ in range(args.repeats):
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)
@@ -407,6 +407,9 @@ def main() -> int:
                     tokens_per_row=round(slope(rows_vs_tokens) or 0, 4),
                     arms_in_fit=len(fixed))
             health = client.get('/health').json()
+            if layer_async_stats is not None:
+                receipt['layer_async'] = dict(site='Block.__call__ after each layer group',
+                                              **layer_async_stats)
             receipt['final_health'] = {k: health.get(k) for k in
                                        ('status', 'model_ready', 'active_requests',
                                         'queued_requests', 'fatal_error')}

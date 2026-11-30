@@ -96,8 +96,9 @@ in isolation. WP-1's follow-up measured what that allows on the decode path:
   host read and GPU execution — so this evidence does not measure GPU time or rule out
   partial overlap.
 - **Submission scheduling recovers ≈5 %.** A paired, same-condition comparison (off/on
-  alternating in one process, 64 tokens) gives **−5.17 %** per token for `async_eval` every
-  8 layers, reproducible across 3/3 pairs. An earlier −3.96 % figure compared different
+  alternating in one process, 64 tokens) gives **−5.25 %** per token for `async_eval` every
+  8 layers, reproducible across 3/3 valid pairs (−5.09 / −5.23 / −5.43 %) with 145 attempts
+  and 0 failures per arm. An earlier −3.96 % figure compared different
   generation lengths and is withdrawn. Pipelining is therefore a **live low-priority**
   candidate, not a closed one; three intervals tried is not "no scheduling can help".
 - Elimination remains the only measured lever above ~6 %: fewer passes per settled token,
@@ -881,7 +882,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E9. Compile warm-up at startup** | The very first append of a process is slow: **1.507 s** for a 66-token warm-up request. How much of that is Metal pipeline compilation is **not isolated** — the nearest warm figure (a one-row append at 58 ms) differs in both compile state *and* work. | §4.2 warm-up `suffix_append_s`; one-row warm append 58 ms (§5.5) | Operational | First-request TTFT only; **no steady-state effect** | `ProductionMTPBackend.load` | None | Slow start, size unmeasured | Small | Toggle warm-up only, same input and same cache state, compare first-request TTFT | Low | **Optional (WP-6)**, and only after that control; not a throughput project |
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
-| **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.17 %** per token at every 8 layers, 3/3 pairs (−5.10 to −5.30 %); wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
+| **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.25 %** per token at every 8 layers, 3/3 valid pairs (−5.09 to −5.43 %), 145 attempts and 0 failures per arm; wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
 | **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; the installed `context-copy` overlay exists, but `copy_proposed = 0` in all 16 baseline requests | Official V4.1, M3 | **Could remove whole verify passes** (unbounded, workload-dependent) | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
 
 Candidates that were considered and dismissed without a table row because the
@@ -1110,7 +1111,8 @@ work, so the JIT share cannot be read off the difference.
 
 Under §1.2b the first *elimination* work package is **WP-4 step 0** (the 8,321 vs 8,322
 boundary pair — two requests, no code change), because prefill row-layer elimination is the
-only measured 1.5–1.7× lever in the system. The cheapest *throughput* package is **WP-2
+**largest estimated** lever in the system (1.5–1.7× by the planner's work arithmetic, not yet
+a before/after production measurement — the boundary pair is what would make it one). The cheapest *throughput* package is **WP-2
 step 0** (adaptive cap 3 vs cap 4, one run). WP-1 is done, so the historical ordering below
 is retained only to record why it came first.
 
