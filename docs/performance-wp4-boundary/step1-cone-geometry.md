@@ -121,11 +121,17 @@ tap-observed append path, not of the tile geometry.
 - **The 4K band is blocked by the Tap wrapper**, not by the tile: serving 4K prompts
   needs either `OmlxV41SuffixMath` to admit the wrapper classes (and its math proven for
   them) or a 4K append restructured to separate a tap tail — plus exactness.
-- **Exactness is open.** The two checkpoint fingerprints differ (`1b9e4599…` vs
-  `26dd4384…`), which is *not yet* evidence of a numerical difference: cross-process
-  reproducibility of the fingerprint is unverified (cache arrays may include
-  allocation-dependent or padding regions), so the next test is to run the ordinary arm
-  twice in separate processes and only then diff per-array hashes.
+- **Exactness: measured, and it fails.** The ordinary arm was repeated in two fresh
+  processes with the same fixed nonce: `1b9e4599…` both times, 18.750 s and 18.756 s,
+  same tokens — the fingerprint is **stable across processes**. The cone arm's
+  `26dd4384…` is therefore a real state difference, not noise: the forced 8,190-row cone
+  is 1.34× faster and decodes the same two tokens, but its cache state does not match the
+  ordinary path. **The cone is not exact.**
 
-**WP-4 status: open, gated on (a) fingerprint stability and (b) per-array exactness at
-8,320, then (c) the wrapper question for the 4K band.**
+**WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
+but the resulting state differs from the ordinary path, which the project's constraint
+("no optimization may weaken checkpoint numerics / Target-Draft state consistency") rules
+out for adoption. The next test localises the difference: per-array hashes over the 40
+layers × 7 slots + 3 rings, to see whether it is confined to the cone-detached rows, and
+whether it is a numeric difference or an offset/bookkeeping one. If it is confinable and
+explainable, WP-4 becomes a numerics project; if not, it closes for real.

@@ -25,7 +25,10 @@
  "prefill_delta_pct": -25.38,
  "speedup": 1.34,
  "fingerprint_match": false,
- "exactness": "open - fingerprints differ, but cross-process reproducibility of the fingerprint is unverified; run the ordinary arm twice before treating the difference as numerical",
+ "exactness": {
+  "verdict": "The ordinary arm reproduces its fingerprint across two fresh processes (1b9e4599..., 18.750 s and 18.756 s), so the cone arm's 26dd4384... is a real state difference, not fingerprint noise. The forced 8,190-row cone is 1.34x faster and produces the same two decoded tokens, but its cache state does not match the ordinary path: not exact.",
+  "next": "Localise the difference per array (40 layers x 7 slots + 3 rings) to see whether it is confined to the cone-detached rows and whether it is numeric or an offset/bookkeeping difference."
+ },
  "earlier_4k_finding": "A forced cone at 4,000 tokens (no tap reservation, so the append is tap-observed) returns 503 \"unsupported suffix layer semantics: ds41f_mlx.serving.internal_mtp\"; that isolates the wrapper, not the tile.",
  "raw_evidence": {
   "cone-8320-forced.json": {
@@ -43,6 +46,50 @@
   "cone_run.py": {
    "sha256": "d158c2c3b9bd7d938c1d410fafe7ce8fe6d3c7500f36aab0b4bf3385e8e792fe",
    "bytes": 8300
+  },
+  "rep-ordinary-1.json": {
+   "sha256": "0370c894daacce2edcaf7ab2573f2c463498abd70257329f17a8f2454e3baffe",
+   "bytes": 41449
+  },
+  "rep-ordinary-2.json": {
+   "sha256": "144ae38b7f04b11af8211ac72a005e34ffb04ee46fb5412e439240bf99485f80",
+   "bytes": 41450
   }
+ },
+ "fingerprint_reproducibility": {
+  "runs": [
+   {
+    "label": "ordinary",
+    "status": 200,
+    "wall_s": 18.75,
+    "cached_tokens": 0,
+    "checkpoint_sha256": "1b9e4599906c530984650f6a1aa356ddd983a9d8a1275c6d9706371821c7bb63",
+    "checkpoint_arrays": 283,
+    "frontier_tokens": 8318,
+    "canonical": [
+     671,
+     6304
+    ]
+   },
+   {
+    "label": "ordinary",
+    "status": 200,
+    "wall_s": 18.756,
+    "cached_tokens": 0,
+    "checkpoint_sha256": "1b9e4599906c530984650f6a1aa356ddd983a9d8a1275c6d9706371821c7bb63",
+    "checkpoint_arrays": 283,
+    "frontier_tokens": 8318,
+    "canonical": [
+     671,
+     6304
+    ]
+   }
+  ],
+  "stable": true,
+  "wall": [
+   18.75,
+   18.756
+  ],
+  "verdict": "stable across processes"
  }
 }
