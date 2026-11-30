@@ -213,9 +213,12 @@ def main() -> int:
                     backbone_per_chain_ms=round(backbone / cycles, 3) if cycles else None,
                     submit_ms_total=round(submit_total, 3),
                     submit_ms_per_chain=round(submit_total / cycles, 3) if cycles else None,
-                    submit_share_of_backbone=round(submit_total / backbone, 4) if backbone else None,
-                    sync_ms_total=round(backbone - submit_total, 3),
-                    sync_ms_per_chain=round((backbone - submit_total) / cycles, 3) if cycles else None,
+                    submit_share_of_pass=round(submit_total / backbone, 4) if backbone else None,
+                    # Everything in backbone_ms outside the capture call.  This
+                    # is NOT pure GPU wait: the acceptance/normalisation graph is
+                    # built and host_arr.tolist() forces completion inside it.
+                    outside_capture_ms_total=round(backbone - submit_total, 3),
+                    outside_capture_ms_per_chain=round((backbone - submit_total) / cycles, 3) if cycles else None,
                     # everything in next_token that the five counters do not cover
                     residual_ms_per_token=round(
                         (1000.0 * trace['decode_s']
@@ -228,7 +231,7 @@ def main() -> int:
                 save()
                 print(json.dumps({k: row[k] for k in (
                     'label', 'arm', 'generated', 'decode_ms_per_token', 'settled_per_chain',
-                    'mean_rows', 'submit_ms_per_chain', 'sync_ms_per_chain',
+                    'mean_rows', 'submit_ms_per_chain', 'outside_capture_ms_per_chain',
                     'residual_ms_per_token')}), flush=True)
                 return row
 
@@ -239,16 +242,23 @@ def main() -> int:
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)
 
-            # Determinism across widths: greedy output must not depend on depth.
+            # Determinism: compare SEQUENCES (tuples), not the token ids inside
+            # them.  `set().union(*tuples)` would union token ids and report a
+            # difference even when every arm returns the same 128-token list.
             by_arm: dict[str, set] = {}
             for row in receipt['rows']:
                 if row['label'] == 'warmup':
                     continue
                 by_arm.setdefault(row['arm'], set()).add(tuple(row['canonical_generated']))
             receipt['canonical_tokens_identical_across_repeats'] = {
-                arm: len(set(seqs)) == 1 for arm, seqs in by_arm.items()}
-            union = set().union(*[s for seqs in by_arm.values() for s in seqs])
-            receipt['canonical_tokens_identical_across_arms'] = len(union) == 1
+                arm: len(seqs) == 1 for arm, seqs in by_arm.items()}
+            receipt['canonical_sequences_identical_to_adaptive'] = {
+                arm: seqs == by_arm['adaptive'] for arm, seqs in by_arm.items()} \
+                if 'adaptive' in by_arm else {}
+            receipt['canonical_distinct_sequences_across_arms'] = len(
+                set().union(*by_arm.values())) if by_arm else 0
+            receipt['canonical_tokens_identical_across_arms'] = (
+                receipt['canonical_distinct_sequences_across_arms'] == 1)
 
             if args.count_dispatches:
                 receipt['dispatch'] = count_dispatches(backend, client, request, run)
@@ -274,16 +284,21 @@ def count_dispatches(backend, client, request, run) -> dict:
     Per-layer attribution comes from swapping `lm.layers[i]` with a proxy, the
     same mechanism the prefill tap uses.
     """
-    import mlx.core as mx
     from unittest.mock import patch
+    import omlx.patches.mlx_lm_mtp.batch_generator as bg
     from omlx.patches.deepseek_v41 import language as lang
     from omlx.custom_kernels.glm_moe_dsa import fast
 
     counters: dict[str, int] = {}
     per_layer: dict[int, dict[str, int]] = {}
-    state = {'layer': None}
+    # Counting is enabled only while the verify forward is being built, so the
+    # totals describe ONE verify pass and not the whole request (which also
+    # contains the terminal/bootstrap forwards).
+    state = {'layer': None, 'counting': False, 'passes': 0}
 
     def bump(name: str) -> None:
+        if not state['counting']:
+            return
         counters[name] = counters.get(name, 0) + 1
         if state['layer'] is not None:
             bucket = per_layer.setdefault(state['layer'], {})
@@ -323,6 +338,16 @@ def count_dispatches(backend, client, request, run) -> dict:
     lm = backend._model.language_model
     block_calls = {'n': 0}
 
+    original_capture_for_count = bg._call_backbone_captured
+
+    def capture_counting(model, inputs, cache, **kw):
+        state['counting'] = True
+        state['passes'] += 1
+        try:
+            return original_capture_for_count(model, inputs, cache, **kw)
+        finally:
+            state['counting'] = False
+
     def block_wrapper(original):
         def call(*a, **kw):
             # LanguageModel.__call__ walks layers in index order, so the call
@@ -337,7 +362,8 @@ def count_dispatches(backend, client, request, run) -> dict:
                 state['layer'] = None
         return call
 
-    scopes = [patch.object(lang.Block, '__call__', block_wrapper(lang.Block.__call__))]
+    scopes = [patch.object(bg, '_call_backbone_captured', capture_counting),
+              patch.object(lang.Block, '__call__', block_wrapper(lang.Block.__call__))]
     scopes += [patch.object(lang, name, counting(getattr(lang, name), name))
                for name in lang_names]
     scopes += [patch.object(fast, name, counting(getattr(fast, name), name))
@@ -352,12 +378,14 @@ def count_dispatches(backend, client, request, run) -> dict:
             scope.stop()
 
     total = sum(counters.values())
-    return dict(per_cycle_total=total,
-                per_cycle_by_site=dict(sorted(counters.items(), key=lambda kv: -kv[1])),
-                per_layer_mean=round(total / max(1, len(per_layer)), 2),
-                per_layer_sites=len(per_layer),
+    passes = max(1, state['passes'])
+    return dict(scope='inside _call_backbone_captured only (graph build of one verify forward)',
+                verify_forwards_counted=state['passes'],
+                per_verify_forward_total=round(total / passes, 1),
+                per_verify_forward_by_site={k: round(v / passes, 2)
+                                            for k, v in sorted(counters.items(), key=lambda kv: -kv[1])},
+                per_layer_mean=round(total / passes / max(1, len(per_layer)), 2),
                 layers_observed=sorted(per_layer),
-                per_layer_by_site={str(k): v for k, v in sorted(per_layer.items())},
                 counted_row=dict(label=row['label'], generated=row['generated'],
                                  decode_ms_per_token=row['decode_ms_per_token']))
 

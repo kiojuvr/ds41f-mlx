@@ -31,12 +31,12 @@ the older record is not rewritten.
    context-independent (+4.5 % while context grows 80×), so attention is not
    why long-context decode is slower.
    **WP-1 measured the split** ([report](performance-wp1-decode-step/README.md)):
-   a pass is **37–41 % graph submission and 59–63 % synchronisation wait**, and
-   one extra verify row costs **12.4 ms** while buying 0.31–0.48 settled tokens.
-   Across depths 1–5 and the adaptive policy the whole decode space at 8K spans
-   **33.4–38.4 ms per token**, so depth-policy tuning is a few-percent lever, not
-   a 25 % one, and the current adaptive policy sits within ~4 % of the best fixed
-   arm. See §5.2.
+   a pass is **36–41 % graph build inside the capture call and 59–64 % the rest
+   of the pass** (acceptance graph plus the synchronising host read — not pure
+   GPU wait), and one extra verify row costs **12.4 ms** while buying 0.31–0.48
+   settled tokens. Depths 1–4 reproduce the adaptive policy's greedy output
+   exactly; among those, **depth 4 is 7.0 % faster per token at 8K and 3.7 %
+   faster at 32K**. Depth 5 changes the output and is slower at 32K. See §5.2.
 2. **Cold prefill dominates time to first token, and its cost is work volume.**
    `prefill_handoff_s` is **98.6–99.9 % of cold TTFT** (2,287 prompt tokens:
    5.73 s; 31,032: 43.10 s; 184,988: 261 s). Throughput is 403.7 / 426.3 tok/s at
@@ -71,7 +71,7 @@ rollback is 0.35–0.43 %, and the attention kernel is 7.7 % of a cone-mode pref
 
 | Rank | Opportunity | Evidence | Expected end-to-end effect | Confidence |
 | --- | --- | --- | --- | --- |
-| 1 | **Depth-policy change (verify width)** — propose another number of drafts per cycle while keeping proposal/acceptance/rollback semantics identical. Production caps depth at 3 (`n_mtp_layers`); depth 4 is reachable and measured fastest, and upstream oMLX derives the ceiling from the 5-token block (`#5527`). | WP-1 sweep (§5.2): 33.4 ms/token at depth 4 vs 35.9 adaptive at 8K, 33.5 vs 34.8 at 32K. | **Decode +3–7 %** (measured spread), and it *changes greedy output* because row counts round differently — a declared behaviour change, not a free win. | Medium (arithmetic), Low (acceptability) |
+| 1 | **Raise the depth ceiling to 4** — production caps depth at 3 (`n_mtp_layers`) although the DSpark block is 5 and depth 4 is reachable; proposal/acceptance/rollback semantics are unchanged. | WP-1 sweep (§5.2): depth 4 = 33.38 vs adaptive 35.87 ms/token at 8K (−6.95 %), 33.47 vs 34.76 at 32K (−3.73 %), with **identical 128-token greedy output at both contexts**. | **Decode +3.7–7.0 %** (measured, output-preserving); depth 5 is excluded because it changes the text | Medium–high |
 | 2 | **Reduce per-pass host work** — a pass spends **26–40 ms in graph submission** (~0.77 ms per layer), with ~13 counted production entry points per layer and more MLX ops inside them. Fusing or removing submission work attacks 37–41 % of the pass. | WP-1 submit/sync split (§5.2), dispatch inventory; §5.1a attention glue. | **Decode up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2 → +20 % on the pass); measured, not extrapolated from another path. | Medium |
 | 3 | **Extend the decoder cone below the 8,192-row gate** — every prompt under 8,322 tokens runs all 40 layers over every row, while the first append just above it gets the cone. The gate is `count ≥ 8,192` in the planner plus the 128-row tap reservation, not a measured cost property. | §5.1 work profile, threshold scan and flat µs per row-layer (`prefill-work-profile.json` v2). | **Analytically ~1.5× at 4K rising to ~1.7× at 8.3K** cold prefill (40 → ~23 row-layers/token at the measured ~59 µs/row-layer). **No estimate for 2K**: the existing cone starts its detach at `count − 2,541`, which is negative for a 2.3K prompt, so lowering the gate alone cannot serve that length. Correctness risk is the open question, not the arithmetic. | Medium (arithmetic above ~2.7K), Low (that a cone is exact below the current gate) |
 
@@ -108,9 +108,11 @@ because draft and rollback are still paid.
 - **MTP's value is bounded by the configuration space, not by a cross-path
   proxy.** The no-MTP executor is retired, so the counterfactual cannot be
   measured; but the measured MTP configuration space (depth 1–5 plus adaptive,
-  WP-1) spans **26.0–30.0 tok/s** at 8K and 32K, i.e. every legal depth is within
-  ~15 % of every other. The earlier ≈1.6–1.9× proxy is withdrawn: depth-policy
-  tuning can move decode by a few percent, not by a factor.
+  WP-1) spans **26.0–30.0 tok/s at 8K and 23.3–29.9 at 32K**, where the low end is
+  depth 5, which also changes the output. Within the output-preserving set
+  (depths 1–4 plus adaptive) the spread is 26.3–30.0 tok/s. The earlier ≈1.6–1.9×
+  proxy is withdrawn: depth-policy tuning can move decode by a few percent, not
+  by a factor.
 - **The four documented overlays are present in the installed Production
   payload but not in the repository `.venv`.** The production `omlx` package
   contains `gemv.py`, `context_copy.py` and the newer `language.py`/`dspark.py`
@@ -476,7 +478,7 @@ instances. See §9.4.
 | 2K / 8K / 32K / 128K / 200K | Measured, 512-token generation (§4.2) |
 | Thinking OFF | Yes, `reasoning_effort: none` throughout |
 | MTP ON | Yes (only supported profile) |
-| MTP OFF | **Not available**: `serve.py` rejects every profile except `mtp-singleton-v1` and `mtp-serving-v1`; the Standard-OFF executor is retired. The substitute is the WP-1 forced-depth sweep on the same verify path (§5.2), which bounds the whole MTP configuration space to 26.0–30.0 tok/s; depth 1 is the slowest measured point but it still verifies a draft, so it is not the counterfactual. |
+| MTP OFF | **Not available**: `serve.py` rejects every profile except `mtp-singleton-v1` and `mtp-serving-v1`; the Standard-OFF executor is retired. The substitute is the WP-1 forced-depth sweep on the same verify path (§5.2), which bounds the MTP configuration space to 26.0–30.0 tok/s at 8K and 23.3–29.9 at 32K; depth 1 is the slowest output-preserving arm but it still verifies a draft, so it is not the counterfactual. |
 | Cold | Yes (`BENCH-<uuid>` prefixes, `cache_outcome: no_candidate`) |
 | Warm | Yes (`cache_outcome: restored`, full hit) |
 | Continuation | Yes (13-token suffix, `restored`) |
@@ -577,13 +579,13 @@ kernel itself. MoE gather-QMM is the only large arithmetic term.
 | --- | --- |
 | Path | `_run_verify_cycle_chain` → one target forward over `k+1` rows (`batch_generator.py:4032-4054`) → `BatchGenerator.next()` + `mx.synchronize` per emitted token (`mtp_lifecycle.py:507-516`). |
 | Measured | `backbone_ms` per verify cycle = 82.5 / 82.5 / 86.1 / 86.0 / 86.2 ms at 2K / 8K / 32K / 128K / 200K, **79.7–87.8 % of `decode_s`** on cold requests; draft 3.2–4.6 %, sampling 0.2 %, rollback 0.35–0.43 %, 2.9–7.1 ms per token unattributed inside `next_token`. |
-| Internal split (WP-1) | Forced-depth sweep on the production path ([report](performance-wp1-decode-step/README.md)): the pass is **37–41 % graph submission and 59–63 % synchronisation wait**, at both 8K and 32K. Submission is 25.5–40.1 ms per pass (0.64–1.00 ms per layer); the sync wait is 37.2–72.1 ms. |
+| Internal split (WP-1) | Forced-depth sweep on the production path ([report](performance-wp1-decode-step/README.md)): **inside `_call_backbone_captured` = 36–41 %** of the pass (25.5–40.1 ms, 0.64–1.00 ms per layer) and **the rest of the pass = 59–64 %** (37.2–72.1 ms). The latter is *not* pure GPU wait: it contains the acceptance/normalisation graph and the `host_arr.tolist()` that forces completion. Both halves are context-flat. |
 | Marginal row | **12.4 ms at 8K, 12.6 ms at 32K** (submission +3.6, sync +8.7 per row), buying **0.48 / 0.31** settled tokens per row. An extra row therefore costs 26–40 ms per extra settled token against a 33–39 ms average. |
-| Depth space | 8K: depth 1 = 38.08, 2 = 34.62, 3 = 35.35, 4 = **33.38**, 5 = 34.91, adaptive (cap 3) = 35.87 ms/token. 32K: 38.44 / 36.17 / 35.52 / **33.47** / 42.88 / 34.76. The whole space spans 33.4–38.4 ms/token, so depth policy is a few-percent lever and the current adaptive arm is within ~4 % of the best fixed one. |
+| Depth space | 8K: depth 1 = 38.08, 2 = 34.62, 3 = 35.35, **4 = 33.38**, 5 = 34.91, adaptive (cap 3) = 35.87 ms/token. 32K: 38.44 / 36.17 / 35.52 / **33.47** / 42.88 / 34.76. Among output-preserving arms depth 4 is **−6.95 %** of adaptive time per token at 8K and **−3.73 %** at 32K. The full observed space is 33.4–42.9 ms/token, but its top end is depth 5 at 32K. |
 | Production cap | The session re-applies `configure_mtp(True, n_mtp_layers = 3)` on every request (`mtp_lifecycle.py:447-449`), so the effective depth ceiling is **3**, not `dspark_block_size = 5`; the drafter still builds a 5-position block and depths 4–5 run when forced. Upstream oMLX derives the ceiling from the block size (`#5527`); this runtime does not. |
-| Numerical consequence | Greedy output is byte-stable within an arm but **differs across depths** — the row-count rounding the pinned controller documents. Any width change is an observable behaviour change at temperature 0. |
+| Numerical consequence | Greedy output is byte-stable within an arm; **depths 1, 2, 3 and 4 reproduce the adaptive policy's 128-token sequence exactly at both contexts**, while depth 5 differs (78/128 and 64/128 positions). So a depth ≤ 4 change is output-preserving on the measured workloads, and only depth 5 carries the row-count rounding the pinned controller documents. |
 | When significant | Always; it is the whole steady-state decode cost. |
-| Confidence | **High**: instrumented counters plus a controlled sweep on the production path, five contexts for the share and two for the depth arms. The submission/sync boundary is a two-point split (`submit` may include internal host reads), so treat the ratio as 40/60 ±5 %. |
+| Confidence | **High** for the sweep and the output-identity result (2–3 repeats, two contexts, sequence-level comparison). **Medium** for the 40/60 split: it is a two-point decomposition, "inside capture" may include internal host reads, and "outside" mixes host acceptance work with the synchronising read. |
 
 ### 5.3 MTP draft execution is not a bottleneck### 5.3 MTP draft execution is not a bottleneck
 
@@ -648,7 +650,8 @@ inference — and stating the conditional for each row:
 | Cold prefill (99.7 % of TTFT) | 1.3× | 43.50 s → 33.5 s (−23 %) | – |
 | The sub-8,322 all-ordinary path (40 → ~23 row-layers/token), 4K–8.3K only | 1.5–1.7× on prefill | 19.49 s → ~11.6 s at 8,308 (−41 %) if the existing cone could run there and held the measured rate; no estimate for 2K (detach offset negative) | – |
 | The verify pass (85.8 % of `decode_s` at 32K, 79.7 % at 200K) | 1.5× | – | 26.85 → 37.6 tok/s (+40 %) at 32K; 22.69 → 30.9 (+36 %) at 200K |
-| Tokens per pass (2.56 → 3.4) **at unchanged pass cost** | +33 % | – | +33 % — an upper bound that is only reachable if extra verify rows are nearly free, which WP-1 tests |
+| Depth ceiling 3 → 4 (measured, output-identical) | 6.95 % / 3.73 % less time per token at 8K / 32K | – | +7.5 % tok/s at 8K, +3.9 % at 32K (measured, not Amdahl) |
+| The whole verify pass | 1.5× | – | +40 % at 32K as above — an upper bound that requires the host and GPU halves both to fall |
 | Draft cost (3.4 % share) | 2× | – | +1.7 % |
 | Rollback/trim (0.38 % share) | 2× | – | +0.2 % |
 | Unattributed inside `next_token` (7.9 % → 16.4 %) | 2× | – | +4.1 % at 2K, +8.9 % at 200K |
@@ -834,8 +837,8 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 
 | Candidate | Bottleneck | Evidence | Applicability | Expected end-to-end impact | Implementation scope | Correctness risk | Compatibility risk | Maintenance | Validation | Confidence | Recommendation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **E1. Depth-policy change** (verify width) | Production caps depth at 3; depth 4 is reachable and fastest in both measured contexts | WP-1 sweep (§5.2): 33.38 vs 35.87 ms/token at 8K, 33.47 vs 34.76 at 32K; extra rows cost 12.4 ms and buy 0.31–0.48 tokens; oMLX `#5527` (ceiling from the block size) and `#5779` (16-row verify) | Official V4.1 DSpark, M3, no hardware gating | **+10–25 % if extra rows are cheap; ≈0 if row cost is proportional.** Conditional on WP-1's forced-depth sweep | `deepseek_v41/mtp.py:AcceptanceDepthController`, `batch_generator.py` depth/dispatch, verify-window capacity guards | Low: proposal count changes, acceptance/rollback/settlement do not. Wider verify = more rows in one forward, same arithmetic per row | None to the API; token stream unchanged for the same seed (greedy) | Small, upstream-aligned: oMLX owns the same knob | Decode tok/s + `tokens/cycle` at 4 contexts; byte-identical canonical tokens vs baseline at temperature 0 | Medium | **Proceed (WP-2)**, after WP-1 |
-| **E2. Reduce per-pass host work** (fewer dispatches / lower-overhead submission) | The 40-layer pass that dominates decode; a one-row pass is already 58–80 ms inside the P6 path | WP-1 split (§5.2): 26–40 ms submission per pass, 37–41 % of it; ~13 counted entry points per layer; §5.1a attention glue > attention kernel | All decode; also prefill tails | **Up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2), measured share | Depends on WP-1: fewer kernels per layer (fuse activation-quantise into the projection via MLX `#4796` qqmm; merge HC dispatches), or a lower-overhead per-layer call path | Medium-high: any fusion must preserve the pinned reduction order, E8M0 rounding and `pre_woa` boundary | None expected if numerics are byte-identical | Medium: prefer upstream implementations over new local kernels | Byte-identical logits/cache slots on a live request + decode tok/s | Low–medium | **Investigate first (WP-1)** |
+| **E1. Raise the depth ceiling from 3 to 4** | Production caps depth at 3; depth 4 is reachable, output-identical and fastest in both measured contexts | WP-1 sweep (§5.2): 33.38 vs 35.87 ms/token at 8K (−6.95 %), 33.47 vs 34.76 at 32K (−3.73 %), identical 128-token greedy sequences; extra rows cost 12.4 ms and buy 0.31–0.48 tokens; oMLX `#5527` (ceiling from the block size) | Official V4.1 DSpark, M3, no hardware gating | **Decode +3.7–7.0 %** (measured, output-preserving on the two measured prompts); depth 5 excludes itself (changes output, slower at 32K) | `mtp_lifecycle.py:448` depth argument, or `deepseek_v41/mtp.py:AcceptanceDepthController` cap; ring capacity guards | Low: proposal count changes, acceptance/rollback/settlement do not; identity re-checked per context in G2/G3 | None observed at 128 tokens on two contexts; must be re-established on the matrix and on a Harness session | Small, upstream-aligned: oMLX owns the same knob | G3 matrix at 4 contexts: byte-identical canonical tokens + slots/rings at temperature 0; decode tok/s over ≥3 repeats | Medium–high | **Proceed (WP-2)** |
+| **E2. Reduce per-pass host work** (fewer dispatches / lower-overhead submission) | The 40-layer pass that dominates decode; a one-row pass is already 58–80 ms inside the P6 path | WP-1 split (§5.2): 25.5–40.1 ms inside the capture call per pass, 36–41 % of it; 504 counted entry points per forward (12.6/layer); §5.1a attention glue > attention kernel | All decode; also prefill tails | **Up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2), measured share | Depends on WP-1: fewer kernels per layer (fuse activation-quantise into the projection via MLX `#4796` qqmm; merge HC dispatches), or a lower-overhead per-layer call path | Medium-high: any fusion must preserve the pinned reduction order, E8M0 rounding and `pre_woa` boundary | None expected if numerics are byte-identical | Medium: prefer upstream implementations over new local kernels | Byte-identical logits/cache slots on a live request + decode tok/s | Low–medium | **Investigate first (WP-1)** |
 | **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Analytically 1.5–1.7× on cold prefill at 4K–8.3K; no estimate at 2K**, where the existing cone's `count − 2,541` detach start is negative, so a short-prefix cone would have to be designed and qualified separately | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Investigate (WP-4)**, not first |
 | **E4. Attention surrounding work in prefill** | On a **cone-mode probe plan**, `Attention` = 20.7 % of the wrapped prefill and the native kernel is 7.7 %, i.e. ~13 % is packing/RoPE/quantise glue; the share is not portable to an ordinary plan (§5.1a) | §6 probe (`Attention` exclusive 4.733 s of 22.91 s; native kernel 1.758 s) | Prefill and long suffixes | **Prefill +5–10 %** (analytical, upper bound; the wrapped measurement inflates dispatch-heavy paths) | `omlx_suffix_math`/`packed_attention` glue, packing kernels | Medium: packing and rounding are the numerically sensitive boundary (`performance.md` records a rejected pack experiment) | None | Medium | Prefill tok/s + exact window/compressed bytes | Low–medium | **Investigate (WP-5)** |
 | **E5. MLX FP8 row-shape coverage** (`qmv_mma` 6–16 rows, `qqmm`, fp4 dequant) | Part of E2's per-layer cost | §6.1; MLX 0.32.5 changelog | M3 (pre-NAX path) | Subsumed by E1/E2; **upstream-reported 1.72×** on M5 for 16-row mxfp8 (not transferable as-is) | MLX upgrade (0.32.2 → ≥0.32.5) + dispatch changes | Medium: MLX upgrade changes decoders/rounding; the pinned fp8 decoder maps reserved codes to ±480 while upstream NaN-maps them | None | **Reduces** maintenance if it replaces local GEMV kernels | Byte-exact 256-code decoder tests + decode tok/s | Low | **Defer** until E1/E2 show projections are worth it |
@@ -858,12 +861,15 @@ performance change with a numerical or architectural change.
 
 ### WP-1 — Decode step economics and dispatch attribution (measurement only) — **DONE 2026-11-30**
 
-- **Outcome:** complete. The pass splits 37–41 % submission / 59–63 % sync
-  (context-flat), an extra verify row costs 12.4 ms and buys 0.31–0.48 settled
-  tokens, the depth space spans 33.4–38.4 ms/token with depth 4 fastest and the
-  adaptive policy within ~4 %, the production depth cap is 3 (`n_mtp_layers`) not
-  5, greedy output differs across widths, and ~13 production entry points per
-  layer are counted. Evidence: [WP-1 report](performance-wp1-decode-step/README.md).
+- **Outcome:** complete. Inside `_call_backbone_captured` is 36–41 % of the pass
+  and the remainder 59–64 % (the acceptance graph plus the synchronising host
+  read; not pure GPU wait), context-flat; an extra verify row costs 12.4 ms and
+  buys 0.31–0.48 settled tokens; **depths 1–4 reproduce the adaptive policy's
+  128-token output exactly, and depth 4 is 6.95 % (8K) / 3.73 % (32K) faster**;
+  the production depth cap is 3 (`n_mtp_layers`), not 5; depth 5 changes the
+  output and is 23 % slower at 32K; 504 production entry points per verify
+  forward (12.6 per layer) are counted inside the capture call. Evidence:
+  [WP-1 report](performance-wp1-decode-step/README.md).
 - **Objective:** turn E2's unproven mechanism and E1's marginal-row assumption
   into measured quantities.
 - **Target bottleneck:** §5.2 and §5.5.
@@ -899,42 +905,44 @@ performance change with a numerical or architectural change.
 - **Rollback:** delete the diagnostic script; no production file is touched.
 - **Non-goals:** changing depth, kernels or numerics.
 
-### WP-2 — Verify-width policy (conditional on WP-1) — **unblocked, re-scoped**
+### WP-2 — Raise the depth ceiling from 3 to 4 — **unblocked by WP-1**
 
-- **Objective:** decide whether the production depth ceiling should stay at
-  `n_mtp_layers = 3`, move to the DSpark block size (upstream `#5527`), or be
-  replaced by another adaptive rule.
-- **Target bottleneck:** §5.2 — the pass settles 2.56–2.72 tokens at the
-  production cap, and depth 4 measured 33.4 ms/token against 35.9/34.8 adaptive.
-- **Evidence:** the WP-1 sweep; the measured 12.4 ms row cost; the cross-arm
-  greedy divergence.
-- **Approach:** change only *how many drafts are proposed*, never proposal
-  validity, row-exact acceptance, partial rollback, canonical settlement or the
-  paired-state contract. The `n_mtp_layers` call site
-  (`mtp_lifecycle.py:448`) is the single place the ceiling is chosen.
-- **Affected components:** the session's `configure_mtp` call (or the controller's
-  `max_depth`), DSpark ring capacity guards.
-- **Upstream references:** oMLX `#5527` (ceiling from block size), `#5779` (16-row
-  verify), `#5359`.
+- **Objective:** let the chain draft 4 tokens instead of the `n_mtp_layers = 3`
+  the session imposes, or justify keeping 3.
+- **Target bottleneck:** §5.2 — at cap 3 the pass settles 2.56–2.72 tokens;
+  depth 4 settles 3.46–3.56 and measured **6.95 % (8K) / 3.73 % (32K)** less time
+  per token, with the same greedy output.
+- **Evidence:** the WP-1 sweep (two contexts, 2–3 repeats, sequence-level
+  identity); the 12.4 ms row cost; upstream `#5527`.
+- **Approach:** change only *how many drafts are proposed*. The decision site is
+  the session's `configure_mtp(True, n_mtp_layers)` call
+  (`mtp_lifecycle.py:448`) or the controller's `max_depth`; proposal validity,
+  row-exact acceptance, partial rollback, canonical settlement and the
+  paired-state contract are untouched.
+- **Affected components:** `mtp_lifecycle.py` depth argument (or the controller
+  cap), DSpark ring capacity guards.
+- **Upstream references:** oMLX `#5527` (ceiling from the block size), `#5779`,
+  `#5359`.
 - **Dependencies:** WP-1 (done).
-- **Expected benefit:** **+3–7 % decode** on the measured spread; larger only if a
-  rule with better acceptance-per-row is found.
-- **Correctness/compatibility risk:** **greedy output changes with width** (WP-1
-  measured it; the pinned controller documents the row-count rounding). This is
-  the decisive acceptance question, not a numerical bug: the change is only
-  adoptable if the operator accepts width-dependent text at temperature 0 and the
-  regression suite compares per-width self-consistency instead of byte-identity
-  with the current width.
-- **Acceptance criteria:** per-arm self-consistency across repeats; declared
-  width-dependent greedy text with sample diffs; `decode_s` per settled token
-  better than the **adaptive arm** on the same workload, outside noise over ≥3
-  repeats, at 8K and 32K; rollback/continuation tests unchanged; no memory
-  regression.
-- **Benchmark procedure:** the WP-1 driver (arms `adaptive,3,4,5`), 3 repeats.
-- **Rollback:** restore `configure_mtp(True, n_mtp_layers)` / the controller.
-- **Non-goals:** changing acceptance semantics, sampling, or the numerical path.
+- **Expected benefit:** **+3.7–7.0 % decode**, measured and output-preserving on
+  the two measured prompts.
+- **Correctness/compatibility risk:** low for depth 4 — the output was identical
+  at 128 tokens on both contexts — but it must be re-established on the G3 matrix
+  and on a Harness agentic session, because the pinned controller documents that
+  different row counts *can* round differently and depth 5 demonstrably does.
+  Depth 5 is out of scope.
+- **Acceptance criteria:** at 2K/8K/32K/128K, byte-identical canonical token lists
+  and target/DSpark slot/ring state against the current width at temperature 0
+  (WP-1 shows this is achievable for depth ≤ 4); `decode_s` per settled token
+  better than the adaptive arm outside noise over ≥3 repeats; rollback and
+  continuation tests unchanged; no memory regression. If any context shows a text
+  difference, treat it as the depth-5 case and stop.
+- **Benchmark procedure:** the WP-1 driver, arms `adaptive,4`, 3 repeats per
+  context.
+- **Rollback:** restore `configure_mtp(True, n_mtp_layers)` / the controller cap.
+- **Non-goals:** depth 5; changing acceptance semantics, sampling, or numerics.
 
-### WP-3 — Per-layer dispatch reduction (conditional on WP-1)### WP-3 — Per-layer dispatch reduction (conditional on WP-1)
+### WP-3 — Per-layer dispatch reduction (conditional on WP-1)### WP-3 — Per-layer dispatch reduction (conditional on WP-1)### WP-3 — Per-layer dispatch reduction (conditional on WP-1)
 
 - **Objective:** reduce per-layer dispatch count without changing arithmetic.
 - **Target bottleneck:** §5.5 fixed cost.
@@ -1098,15 +1106,18 @@ before it is accepted.
   therefore upper bounds, and their *ordering* is more reliable than their
   magnitudes.
 - **No per-token latency distribution** exists in the Runtime; only the sum.
-- **The submission/sync split is a two-point decomposition.** `submit` is the time
-  inside `_call_backbone_captured`, which may include internal host reads
-  (cache offsets are `.item()`-read in the layer stack); `sync` is
-  `backbone_ms − submit`. Treat the ≈40/60 ratio as ±5 points, not an exact
-  measurement of Python time and GPU time.
-- **The dispatch count is a whitelist.** ~13 per layer per pass counts the 13
-  call sites imported into `omlx.patches.deepseek_v41.language` plus five
-  `glm_moe_dsa.fast` symbols; MLX ops inside those sites are not counted, so the
-  true Python dispatch count is higher.
+- **The pass split is a two-point decomposition, and the remainder is not GPU
+  wait.** "Inside capture" is the time in `_call_backbone_captured` (which may
+  include internal host reads — cache offsets are `.item()`-read in the layer
+  stack); "outside capture" is `backbone_ms − inside`, which contains the
+  acceptance/normalisation graph and the `host_arr.tolist()` that forces
+  completion. Treat the ≈40/60 ratio as ±5 points. A pure GPU-wait figure needs a
+  timer around `tolist()` and is not in this evidence.
+- **The dispatch count is a whitelist, per verify forward.** 504 calls (12.6 per
+  layer) count the 13 call sites imported into
+  `omlx.patches.deepseek_v41.language` plus five `glm_moe_dsa.fast` symbols,
+  enabled only inside `_call_backbone_captured`. MLX ops inside those sites are
+  not counted, so the true Python dispatch count is higher.
 - **Depth 1 is not the no-MTP counterfactual.** It still verifies a draft and
   awards a bonus token; the OFF executor that would measure the real counterfactual
   is retired (§1.4).
