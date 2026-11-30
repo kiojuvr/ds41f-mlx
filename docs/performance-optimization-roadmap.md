@@ -81,6 +81,29 @@ Native FP8 shape coverage (MLX `#4712`-style 6–16-row kernels, `#4796` qqmm) i
 not a separate top-three item: it is one possible implementation of opportunity
 2, and the assessment in §6.1 shows there is no FP8 capability gap to close.
 
+### 1.2b Ranking criterion: end-to-end elimination or critical-path compression
+
+The project ranks work by whether it shortens the **end-to-end** path — by removing
+processing or by genuinely compressing a wait — not by whether a component gets faster
+in isolation. WP-1's follow-up measured what that allows on the decode path:
+
+- The pass is **serial**: host build (≈30 ms) and GPU execution (≈49 ms) are summed, and
+  injecting host work appears in wall time almost 1:1.
+- **Scheduling does not compress it.** Forcing per-layer `async_eval` moves 37 ms out of the
+  wait but adds 33 ms to the capture side; the best net is **−3.96 %** per token (every 8
+  layers). Closed as a candidate.
+- Therefore the only large levers are **elimination** — fewer passes per settled token,
+  fewer row-layers per prompt, or a smaller GPU operation. A faster kernel, a different
+  submission order or a granularity change is capped at a few percent by construction.
+
+Ranking that follows: **(1) prefill row-layer elimination** (the measured 41 % cut on
+4K–8.3K prompts), **(2) verify-pass elimination** when output repeats input (the installed
+context-copy path, widened upstream by `#5779`; incidence not yet measured on this
+workload), **(3) per-pass work reduction** (bounded: halving the 30 ms host half is ≈ +19 %,
+halving the 49 ms GPU half is ≈ +24 %), and **(4) depth/threshold tuning** (3.5–7 %).
+Anything that merely makes one kernel faster without moving one of those four is not a
+roadmap item.
+
 ### 1.3 Recommended first implementation task
 
 **WP-1: a decode step-time attribution and dispatch-reduction spike on the
@@ -851,6 +874,9 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E9. Compile warm-up at startup** | The very first append of a process is slow: **1.507 s** for a 66-token warm-up request. How much of that is Metal pipeline compilation is **not isolated** — the nearest warm figure (a one-row append at 58 ms) differs in both compile state *and* work. | §4.2 warm-up `suffix_append_s`; one-row warm append 58 ms (§5.5) | Operational | First-request TTFT only; **no steady-state effect** | `ProductionMTPBackend.load` | None | Slow start, size unmeasured | Small | Toggle warm-up only, same input and same cache state, compare first-request TTFT | Low | **Optional (WP-6)**, and only after that control; not a throughput project |
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
+| **E11. Pipeline the decode pass** (`async_eval` per layer / per N layers) | Serial host→GPU pass | Follow-up experiment: every 8 layers gives −3.96 %, every layer −3.06 %, every 16 −2.17 %; the wait shrinks 49→12 ms but the capture side grows 30→63 ms | M3, pinned MLX | **≤ −4 %** (measured) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds complexity to a numerical path for a few percent | — | High (measured) | **Reject — measured** |
+| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; the installed `context-copy` overlay exists, but `copy_proposed = 0` in all 16 baseline requests | Official V4.1, M3 | **Could remove whole verify passes** (unbounded, workload-dependent) | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | Low: copy still re-verified through the ordinary acceptance loop | Output-preserving by construction | Medium: upstream owns the knob | Step 0: measure copy incidence on a repeat-heavy agentic workload | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
+
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
 optimisation (0.4 %), sampling (0.25 %), speculative scheduler changes (no
@@ -860,7 +886,10 @@ concurrency to schedule), and every M5/NAX-only upstream change.
 
 Ordering rule: a work package runs only when the measurement it depends on is
 complete, and each package is independently measurable. No package bundles a
-performance change with a numerical or architectural change.
+performance change with a numerical or architectural change. Work is ordered by
+§1.2b — end-to-end elimination or real critical-path compression first, then
+per-pass work reduction, then depth/threshold tuning; scheduling-level changes
+are closed by measurement (`async_eval` pipelining: ≤ −3.96 %).
 
 ### WP-1 — Decode step economics and dispatch attribution (measurement only) — **DONE 2026-11-30**
 
@@ -954,7 +983,7 @@ performance change with a numerical or architectural change.
 - **Rollback:** restore `configure_mtp(True, n_mtp_layers)` / the controller cap.
 - **Non-goals:** depth 5; changing acceptance semantics, sampling, or numerics.
 
-### WP-3 — Per-layer dispatch reduction (conditional on WP-1)### WP-3 — Per-layer dispatch reduction (conditional on WP-1)### WP-3 — Per-layer dispatch reduction (conditional on WP-1)
+### WP-3 — Per-layer dispatch reduction (conditional on WP-1)
 
 - **Objective:** reduce per-layer dispatch count without changing arithmetic.
 - **Target bottleneck:** §5.5 fixed cost.
@@ -1001,7 +1030,8 @@ performance change with a numerical or architectural change.
   2026-11-04 audit's item E.
 - **Dependencies:** none.
 - **Expected benefit:** analytical **1.5–1.7× cold prefill at 4K–8.3K**
-  (40 → ~23 row-layers/token at the measured rate). **Not estimated at 2K**: the
+  (40 → ~23 row-layers/token at the measured rate) — the largest *elimination* measured so
+  far and therefore the leading candidate under §1.2b. **Not estimated at 2K**: the
   existing cone begins its detach at `count − 2,541`, which is negative for a
   2.3K prompt, so that length needs a different (shorter-prefix) cone designed and
   qualified separately. Not a decode change.
@@ -1036,7 +1066,37 @@ work, so the JIT share cannot be read off the difference.
 - **Non-goals:** treating the 1.507 s as a JIT measurement, or promoting warm-up
   as a throughput change (it has no steady-state effect by construction).
 
+### WP-7 — Context-copy incidence and fill width (step 0 only until measured)
+
+- **Objective:** decide whether verbatim context-copy can remove verify passes on the
+  actual agentic workload, before touching its fill width.
+- **Target bottleneck:** §1.2b — pass *elimination*, the only unbounded decode lever.
+- **Evidence:** the installed `context-copy` overlay exposes `copy_proposed/verified/accepted`
+  counters, and every one of the 16 baseline requests reported **0** copies; upstream
+  `#5779` widened the same model family's fill to 15 tokens.
+- **Step 0:** run representative repeat-heavy turns (code edit / re-emit / tool-result echo)
+  through the ordinary path and read the copy counters. No code change.
+- **Why it matters:** if copy incidence is non-zero on the primary workload, widening the
+  fill is pass elimination — the class of change this project ranks first. If incidence is
+  zero, the candidate closes with no further work.
+- **Affected components:** none for step 0; later `mlx_lm_mtp/context_copy.py` and the
+  verify host.
+- **Upstream references:** oMLX `#5779`, `#5651`.
+- **Dependencies:** none.
+- **Expected benefit:** unknown until step 0; potentially whole passes removed.
+- **Risks:** a copy is still verified through the ordinary acceptance loop, so the risk is
+  that it simply never fires, not that it corrupts state.
+- **Acceptance criteria (step 0):** a measured copy-proposal count on ≥3 representative
+  turns, with the workload prompts retained as evidence.
+- **Non-goals:** changing copy semantics or acceptance.
+
 ### 8.1 The first implementation task
+
+Under §1.2b the first *elimination* work package is **WP-4 step 0** (the 8,321 vs 8,322
+boundary pair — two requests, no code change), because prefill row-layer elimination is the
+only measured 1.5–1.7× lever in the system. The cheapest *throughput* package is **WP-2
+step 0** (adaptive cap 3 vs cap 4, one run). WP-1 is done, so the historical ordering below
+is retained only to record why it came first.
 
 **WP-1, and nothing else, comes first.** Two of the four candidate families
 (E1 and E2) have their entire expected benefit resting on one unmeasured

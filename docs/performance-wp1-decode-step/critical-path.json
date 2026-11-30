@@ -1,0 +1,80 @@
+{
+ "schema": "ds41f.wp1.critical-path.v1",
+ "question": "Is the decode pass serial host-build -> GPU, and can the serialization be compressed by pipelining or by host work reduction?",
+ "workload": {
+  "prompt_tokens": 8182,
+  "generation": 64,
+  "repeats": "2 (stress) / 2 (async)"
+ },
+ "variants": {
+  "baseline_lazy": {
+   "runs": 3,
+   "ms_per_token_median": 35.725,
+   "delta_vs_baseline_pct": 0.0,
+   "pass_ms_mean": 79.34,
+   "submit_ms_mean": 30.2,
+   "outside_capture_ms_mean": 49.14,
+   "rows_mean": 3.36,
+   "settled_mean": 2.56
+  },
+  "async_every_16": {
+   "runs": 2,
+   "ms_per_token_median": 34.948,
+   "delta_vs_baseline_pct": -2.17,
+   "pass_ms_mean": 76.26,
+   "submit_ms_mean": 58.74,
+   "outside_capture_ms_mean": 17.52,
+   "rows_mean": 3.36,
+   "settled_mean": 2.56
+  },
+  "async_every_8": {
+   "runs": 2,
+   "ms_per_token_median": 34.312,
+   "delta_vs_baseline_pct": -3.96,
+   "pass_ms_mean": 74.86,
+   "submit_ms_mean": 62.9,
+   "outside_capture_ms_mean": 11.96,
+   "rows_mean": 3.36,
+   "settled_mean": 2.56
+  },
+  "async_every_1": {
+   "runs": 2,
+   "ms_per_token_median": 34.631,
+   "delta_vs_baseline_pct": -3.06,
+   "pass_ms_mean": 75.34,
+   "submit_ms_mean": 63.56,
+   "outside_capture_ms_mean": 11.78,
+   "rows_mean": 3.36,
+   "settled_mean": 2.56
+  },
+  "host_stress_1ms": {
+   "runs": 2,
+   "ms_per_token_median": 63.733,
+   "delta_vs_baseline_pct": 78.4,
+   "pass_ms_mean": 146.13,
+   "submit_ms_mean": 95.68,
+   "outside_capture_ms_mean": 50.45,
+   "rows_mean": 3.36,
+   "settled_mean": 2.56
+  }
+ },
+ "raw_evidence": {
+  "wp1-async-16.json": {
+   "sha256": "47490a3352630696fb8e07c1f73554a985d11033d14acf199cc40afb732e8b77",
+   "bytes": 8249
+  },
+  "wp1-async-8.json": {
+   "sha256": "bfdb760ddc704752544d38a297a5a061e2f7f9e21e55e1718037eb30482347e8",
+   "bytes": 8247
+  },
+  "wp1-async-1.json": {
+   "sha256": "6611bedf73a336dac68e94a6a007a88a858d8616b8bd40a8638c73a2bb65ec6e",
+   "bytes": 8250
+  },
+  "wp1-stress.json": {
+   "sha256": "d7323c93ae3666573a60972071af7dc7069a520be194ffffcfa45fb9f26ea8bd",
+   "bytes": 8259
+  }
+ },
+ "conclusion": "The pass is serial: injecting 1 ms of host work per layer adds 65.4 ms to submit and leaves outside-capture unchanged (50.5 vs 49.1), so host build and GPU execution are summed, not overlapped. Forcing per-layer async_eval moves work from the wait into submit (49.1 -> 11.8 ms) but submit grows 30.2 -> 63.6 ms, so the net per-token gain is only 3-4% at best (every 8 layers: -3.96%). Scheduling therefore does not compress the decode critical path on this build; only eliminating work (fewer passes per settled token, or fewer row-layers) or making the GPU work smaller does."
+}

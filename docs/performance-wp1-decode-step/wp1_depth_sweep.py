@@ -44,6 +44,8 @@ def main() -> int:
     ap.add_argument('--arms', default='adaptive,1,2,3,4,5')
     ap.add_argument('--count-dispatches', action='store_true')
     ap.add_argument('--debug-depth', action='store_true')
+    ap.add_argument('--layer-async-every', type=int, default=0,
+                    help='async_eval the layer output every N layers (0 = off; diagnostic pipelining)')
     ap.add_argument('--host-stress-ms', type=float, default=0.0,
                     help='sleep this long in every Block call (host work injected into the pass)')
     args = ap.parse_args()
@@ -167,6 +169,29 @@ def main() -> int:
 
         bg._call_backbone_captured = capture
         bg._run_verify_cycle_chain = chain
+        layer_async = None
+        every = args.layer_async_every
+        if every > 0:
+            import mlx.core as _mx
+            from omlx.patches.deepseek_v41 import language as _lang
+            original_block_call = _lang.Block.__call__
+            counter = {'n': 0}
+
+            def async_block(self, *a, **kw):
+                out = original_block_call(self, *a, **kw)
+                counter['n'] += 1
+                if counter['n'] % every == 0:
+                    try:
+                        if isinstance(out, tuple):
+                            _mx.async_eval(*[v for v in out if v is not None])
+                        elif out is not None:
+                            _mx.async_eval(out)
+                    except Exception:
+                        pass
+                return out
+
+            layer_async = patch.object(_lang.Block, '__call__', async_block)
+            layer_async.start()
         stress = None
         if args.host_stress_ms > 0:
             # Inject host-side work into the SAME loop the model runs, to test
@@ -336,6 +361,8 @@ def main() -> int:
                                        ('status', 'model_ready', 'active_requests',
                                         'queued_requests', 'fatal_error')}
         finally:
+            if layer_async is not None:
+                layer_async.stop()
             if stress is not None:
                 stress.stop()
             bg._call_backbone_captured = original_capture

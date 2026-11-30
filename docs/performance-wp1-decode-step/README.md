@@ -123,6 +123,43 @@ adaptive policy's sequence**. Depth 5 differs (78/128 positions at 8K from token
 | §3.3 depth cap | assumed 5 | the session sets 3 (`n_mtp_layers`); depth 4 is reachable and output-identical |
 | MTP value | 1.6–1.9× cross-path proxy | the MTP configuration space measures 26.0–30.0 tok/s at 8K and 23.3–29.9 at 32K; the proxy is withdrawn |
 
+## Critical-path experiments (follow-up, same day)
+
+Two questions decide whether anything short of *eliminating work* can compress decode
+end-to-end: is the pass serial host→GPU, and does pipelining hide the host half? Both were
+measured on the same 8K workload (adaptive arm, 64 greedy tokens, 2 repeats).
+`critical-path.json` carries the numbers and raw hashes.
+
+| Variant | ms/token | Δ | Pass (ms) | Inside capture (ms) | Outside capture (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| baseline (lazy build, one sync) | 35.73 | — | 79.34 | 30.20 | 49.14 |
+| `async_eval` every 16 layers | 34.95 | −2.17 % | 76.26 | 58.74 | 17.52 |
+| `async_eval` every 8 layers | **34.31** | **−3.96 %** | 74.86 | 62.90 | 11.96 |
+| `async_eval` every layer | 34.63 | −3.06 % | 75.34 | 63.56 | 11.78 |
+| 1 ms host work injected per layer | 63.73 | **+78.4 %** | 146.13 | 95.68 | 50.45 |
+
+**The pass is serial.** Injecting 1.6 ms of real host work per layer (sleep overhead
+included) adds 65.4 ms to the capture side and leaves outside-capture at 50.5 ms against a
+49.1 ms baseline. If the host half were already hidden behind the GPU, that injection would
+have been absorbed; instead it appears in wall time almost 1:1. The pinned layer loop
+explains it: decode widths (`end − begin < 256`) stay lazy — only engram-adjacent layers
+call `mx.async_eval`, and the rest of the 40-layer graph is built and then evaluated at the
+acceptance sync (`language.py:1008-1015`). So host build and GPU execution are summed.
+
+**Pipelining does not compress it on this build.** Forcing `async_eval` after each layer
+moves 37 ms of work out of the wait (49.1 → 11.8 ms) but grows the capture side from 30.2
+to 63.6 ms, because each `async_eval` costs and/or contends roughly what it saves. The net
+is 3–4 % per token at best, at every granularity tried.
+
+**Consequence for prioritisation.** On the steady-state decode path the critical path is
+`host build (≈30 ms/pass) + GPU execution (≈49 ms/pass)`, both on it, neither hideable by
+scheduling. Compression can therefore only come from **eliminating work**: fewer passes per
+settled token, fewer row-layers per prompt, or a smaller GPU operation — not from a faster
+component, a different submission order, or a granularity change. The measured value of the
+non-elimination levers is correspondingly small (depth 4: 3.5–7 %), while the elimination
+lever already measured elsewhere in this project (prefill row-layer work) is a 41 % cut on
+the affected prompts.
+
 ## Not measured here
 
 - **Adaptive cap 4.** The proposed policy change; only fixed 4 was measured.
