@@ -44,6 +44,9 @@ def main() -> int:
     ap.add_argument('--arms', default='adaptive,1,2,3,4,5')
     ap.add_argument('--count-dispatches', action='store_true')
     ap.add_argument('--debug-depth', action='store_true')
+    ap.add_argument('--paired-async-every', type=int, default=0,
+                    help='N>0: run N pairs of (no intervention, async_eval every K layers) in one process')
+    ap.add_argument('--paired-async-k', type=int, default=8)
     ap.add_argument('--layer-async-every', type=int, default=0,
                     help='async_eval the layer output every N layers (0 = off; diagnostic pipelining)')
     ap.add_argument('--host-stress-ms', type=float, default=0.0,
@@ -169,6 +172,27 @@ def main() -> int:
 
         bg._call_backbone_captured = capture
         bg._run_verify_cycle_chain = chain
+        def make_async_installer(every):
+            import mlx.core as _mx
+            from omlx.patches.deepseek_v41 import language as _lang
+            original_block_call = _lang.Block.__call__
+            counter = {'n': 0}
+
+            def async_block(self, *a, **kw):
+                out = original_block_call(self, *a, **kw)
+                counter['n'] += 1
+                if counter['n'] % every == 0:
+                    try:
+                        if isinstance(out, tuple):
+                            _mx.async_eval(*[v for v in out if v is not None])
+                        elif out is not None:
+                            _mx.async_eval(out)
+                    except Exception:
+                        pass
+                return out
+
+            return patch.object(_lang.Block, '__call__', async_block)
+
         layer_async = None
         every = args.layer_async_every
         if every > 0:
@@ -291,6 +315,32 @@ def main() -> int:
             # One cold request publishes the paired checkpoint; every measured
             # arm then restores the same frontier and decodes the same workload.
             run('warmup', 'adaptive')
+            if args.paired_async_every > 0:
+                # Paired design: same process, same prompt, same generation
+                # length, intervention toggled between consecutive requests.
+                pairs = []
+                for i in range(args.paired_async_every):
+                    base = run(f'pair{i}-off', 'adaptive')
+                    scope = make_async_installer(args.paired_async_k)
+                    scope.start()
+                    try:
+                        interv = run(f'pair{i}-on', 'adaptive')
+                    finally:
+                        scope.stop()
+                    pairs.append(dict(
+                        off_ms_per_token=base['decode_ms_per_token'],
+                        on_ms_per_token=interv['decode_ms_per_token'],
+                        delta_pct=round(100.0 * (interv['decode_ms_per_token']
+                                                 - base['decode_ms_per_token'])
+                                        / base['decode_ms_per_token'], 3),
+                        off_pass_ms=base['backbone_per_chain_ms'],
+                        on_pass_ms=interv['backbone_per_chain_ms'],
+                        off_settled=base['settled_per_chain'],
+                        on_settled=interv['settled_per_chain'],
+                        off_generated=base['generated'], on_generated=interv['generated']))
+                receipt['paired_async'] = dict(
+                    interval_layers=args.paired_async_k, pairs=pairs,
+                    mean_delta_pct=round(statistics.fmean(p['delta_pct'] for p in pairs), 3))
             for _ in range(args.repeats):
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)

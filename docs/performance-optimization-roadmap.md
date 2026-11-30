@@ -33,8 +33,10 @@ the older record is not rewritten.
    **WP-1 measured the split** ([report](performance-wp1-decode-step/README.md)):
    a pass is **36–41 % graph build inside the capture call and 59–64 % the rest
    of the pass** (acceptance graph plus the synchronising host read — not pure
-   GPU wait), and one extra verify row costs **12.25 ms** while buying 0.36–0.48
-   settled tokens. Depths 1–4 reproduce the adaptive policy's greedy output
+   outside-capture remainder, not decomposed), and one extra verify row costs **12.25 ms**
+   while buying 0.36–0.48 settled tokens. A paired experiment shows submission scheduling
+   recovers ≈5 % and depth tuning 3.5–7 %, against an *estimated* 41 % from prefill
+   row-layer elimination (§1.2b). Depths 1–4 reproduce the adaptive policy's greedy output
    exactly; among those, **fixed depth 4 is 7.0 % faster per token at 8K and 3.5 %
    faster at 32K**. That is an upper bound for raising the *adaptive* cap, which
    is the actual candidate and is not yet measured. Depth 5 changes the output
@@ -87,48 +89,52 @@ The project ranks work by whether it shortens the **end-to-end** path — by rem
 processing or by genuinely compressing a wait — not by whether a component gets faster
 in isolation. WP-1's follow-up measured what that allows on the decode path:
 
-- The pass is **serial**: host build (≈30 ms) and GPU execution (≈49 ms) are summed, and
-  injecting host work appears in wall time almost 1:1.
-- **Scheduling does not compress it.** Forcing per-layer `async_eval` moves 37 ms out of the
-  wait but adds 33 ms to the capture side; the best net is **−3.96 %** per token (every 8
-  layers). Closed as a candidate.
-- Therefore the only large levers are **elimination** — fewer passes per settled token,
-  fewer row-layers per prompt, or a smaller GPU operation. A faster kernel, a different
-  submission order or a granularity change is capped at a few percent by construction.
+- **Host build is on the critical path**: injecting host work per layer appears in wall
+  time almost 1:1 and leaves the outside-capture remainder unchanged. The remainder itself
+  (≈49 ms/pass) is **not decomposed** — it holds the acceptance graph, the synchronising
+  host read and GPU execution — so this evidence does not measure GPU time or rule out
+  partial overlap.
+- **Submission scheduling recovers ≈5 %.** A paired, same-condition comparison (off/on
+  alternating in one process, 64 tokens) gives **−5.17 %** per token for `async_eval` every
+  8 layers, reproducible across 3/3 pairs. An earlier −3.96 % figure compared different
+  generation lengths and is withdrawn. Pipelining is therefore a **live low-priority**
+  candidate, not a closed one; three intervals tried is not "no scheduling can help".
+- Elimination remains the only measured lever above ~6 %: fewer passes per settled token,
+  fewer row-layers per prompt, or a smaller GPU operation.
 
-Ranking that follows: **(1) prefill row-layer elimination** (the measured 41 % cut on
-4K–8.3K prompts), **(2) verify-pass elimination** when output repeats input (the installed
-context-copy path, widened upstream by `#5779`; incidence not yet measured on this
-workload), **(3) per-pass work reduction** (bounded: halving the 30 ms host half is ≈ +19 %,
-halving the 49 ms GPU half is ≈ +24 %), and **(4) depth/threshold tuning** (3.5–7 %).
-Anything that merely makes one kernel faster without moving one of those four is not a
-roadmap item.
+Ranking that follows: **(1) prefill row-layer elimination** — *estimated* 1.5–1.7× on
+4K–8.3K from the planner's work arithmetic (4K ≈1.46×, 8.3K ≈1.70× at the measured
+per-row-layer rate), **not yet a before/after production measurement**, which is exactly why
+its boundary pair comes first; **(2) verify-pass elimination** when output repeats input
+(context-copy, widened upstream by `#5779`; incidence unmeasured — `copy_proposed = 0` in
+all 16 baseline requests); **(3) per-pass work reduction** (bounded: halving the ≈30 ms host
+half is ≈ +19 %); **(4) scheduling (≈5 %) and depth tuning (3.5–7 %)**.
 
 ### 1.3 Recommended first implementation task
 
-**WP-1: a decode step-time attribution and dispatch-reduction spike on the
-unchanged numerics.** Concretely: drive the real BatchGenerator verify chain at
-forced depths 1…5 on one workload and record `decode_s`, settled tokens and
-`backbone_ms` per depth, then instrument one cycle (target forward / draft /
-sampling / rollback / host) and count dispatches per layer. No offline
-`lm(...)` probe and no prefill-path measurement substitutes for this.
-No file in `ds41f_mlx/` is changed before the measurement in §5.2 is reproduced.
+WP-1 (measurement) is done, so the current first task is **WP-4 step 0**, and it is a
+measurement for the same reason WP-1 was: it is the smallest experiment that can license the
+largest estimated elimination. Two cold requests at 8,321 and 8,322 prompt tokens in the
+same process state straddle the planner's first-segment switch, so they decide whether the
+0.6× row-layer difference a two-token change buys actually appears as prefill time. If it
+does, WP-4 becomes an implementation with a measured target; if it does not, the estimate is
+wrong and prefill work is dropped from the top of the ranking at the cost of two requests.
 
-This precedes FP8, attention and MTP work because §5.2 locates the decode
-critical path inside one verify pass (79.7–87.8 % of `decode_s`) that excludes
-the draft (3.2–4.6 %), sampling and rollback (<1 %) — and because the split of
-that pass between per-row work and per-pass fixed cost is unknown. Choosing
-between opportunity 1 (more rows per pass) and opportunity 2 (fewer dispatches
-per pass) without that split would be a guess. The smallest additional
-experiment is WP-1's forced-depth sweep through the real BatchGenerator, judged
-on **`decode_s` and settled tokens on the same workload** — not on
-`backbone_ms`. If depth 5 raises `decode_s` per settled token, opportunity 1 is
-restricted to long context and opportunity 2 leads; if it lowers it, opportunity
-1 leads and extra rows are cheap on that workload. A flat or faster
-`backbone_ms` with unchanged settled-token count is not evidence for anything,
-because draft and rollback are still paid.
+Two cheap experiments run alongside it, each one model load and no code change:
 
-### 1.4 Important risks and unresolved uncertainties
+- **WP-2 step 0** — adaptive cap 3 versus adaptive cap 4 on the same input. Fixed depth 4
+  measured 6.97 %/3.48 % faster with identical output; the *policy* is what would ship and
+  is unmeasured.
+- **WP-7 step 0** — the context-copy counters on repeat-heavy turns. `copy_proposed = 0` in
+  all 16 baseline requests, so the only pass-elimination candidate already in the tree has
+  no measured audience yet.
+
+Historically WP-1 came first for the reason recorded above: the decode critical path was
+unattributed, and two competing opportunities each rested on one unmeasured quantity. It is
+now measured (host build on the path, remainder undecomposed, scheduling worth ≈5 %, depth
+3.5–7 %), which is why the lead has moved to elimination.
+
+### 1.4 Important risks and unresolved uncertainties### 1.4 Important risks and unresolved uncertainties
 
 - **MTP's value is bounded by the configuration space, not by a cross-path
   proxy.** The no-MTP executor is retired, so the counterfactual cannot be
@@ -874,8 +880,8 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E9. Compile warm-up at startup** | The very first append of a process is slow: **1.507 s** for a 66-token warm-up request. How much of that is Metal pipeline compilation is **not isolated** — the nearest warm figure (a one-row append at 58 ms) differs in both compile state *and* work. | §4.2 warm-up `suffix_append_s`; one-row warm append 58 ms (§5.5) | Operational | First-request TTFT only; **no steady-state effect** | `ProductionMTPBackend.load` | None | Slow start, size unmeasured | Small | Toggle warm-up only, same input and same cache state, compare first-request TTFT | Low | **Optional (WP-6)**, and only after that control; not a throughput project |
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
-| **E11. Pipeline the decode pass** (`async_eval` per layer / per N layers) | Serial host→GPU pass | Follow-up experiment: every 8 layers gives −3.96 %, every layer −3.06 %, every 16 −2.17 %; the wait shrinks 49→12 ms but the capture side grows 30→63 ms | M3, pinned MLX | **≤ −4 %** (measured) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds complexity to a numerical path for a few percent | — | High (measured) | **Reject — measured** |
-| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; the installed `context-copy` overlay exists, but `copy_proposed = 0` in all 16 baseline requests | Official V4.1, M3 | **Could remove whole verify passes** (unbounded, workload-dependent) | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | Low: copy still re-verified through the ordinary acceptance loop | Output-preserving by construction | Medium: upstream owns the knob | Step 0: measure copy incidence on a repeat-heavy agentic workload | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
+| **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.17 %** per token at every 8 layers, 3/3 pairs (−5.10 to −5.30 %); wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
+| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; the installed `context-copy` overlay exists, but `copy_proposed = 0` in all 16 baseline requests | Official V4.1, M3 | **Could remove whole verify passes** (unbounded, workload-dependent) | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
 
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
@@ -887,9 +893,8 @@ concurrency to schedule), and every M5/NAX-only upstream change.
 Ordering rule: a work package runs only when the measurement it depends on is
 complete, and each package is independently measurable. No package bundles a
 performance change with a numerical or architectural change. Work is ordered by
-§1.2b — end-to-end elimination or real critical-path compression first, then
-per-pass work reduction, then depth/threshold tuning; scheduling-level changes
-are closed by measurement (`async_eval` pipelining: ≤ −3.96 %).
+§1.2b — end-to-end elimination first, then per-pass work reduction, then
+scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
 
 ### WP-1 — Decode step economics and dispatch attribution (measurement only) — **DONE 2026-11-30**
 
@@ -1030,8 +1035,11 @@ are closed by measurement (`async_eval` pipelining: ≤ −3.96 %).
   2026-11-04 audit's item E.
 - **Dependencies:** none.
 - **Expected benefit:** analytical **1.5–1.7× cold prefill at 4K–8.3K**
-  (40 → ~23 row-layers/token at the measured rate) — the largest *elimination* measured so
-  far and therefore the leading candidate under §1.2b. **Not estimated at 2K**: the
+  (40 → ~23 row-layers/token at the measured per-row-layer rate; 4K ≈1.46×, 8.3K ≈1.70×
+  with different work mixes). This is an *estimate from planner arithmetic plus the
+  assumption that a cone at short counts keeps the measured per-row-layer cost* — there is
+  **no before/after production measurement**, which is why the boundary pair is step 0 and
+  why WP-4 leads the ranking only as an estimate. **Not estimated at 2K**: the
   existing cone begins its detach at `count − 2,541`, which is negative for a
   2.3K prompt, so that length needs a different (shorter-prefix) cone designed and
   qualified separately. Not a decode change.
@@ -1078,16 +1086,23 @@ work, so the JIT share cannot be read off the difference.
   through the ordinary path and read the copy counters. No code change.
 - **Why it matters:** if copy incidence is non-zero on the primary workload, widening the
   fill is pass elimination — the class of change this project ranks first. If incidence is
-  zero, the candidate closes with no further work.
+  zero, the candidate closes with no further work. Passing through the ordinary acceptance
+  loop re-verifies the copied token, but it does **not** make target logits equal across
+  verify widths (depth 5 at the same rows is the counterexample), so widening the fill is
+  a numerical change until measured otherwise.
 - **Affected components:** none for step 0; later `mlx_lm_mtp/context_copy.py` and the
   verify host.
 - **Upstream references:** oMLX `#5779`, `#5651`.
 - **Dependencies:** none.
 - **Expected benefit:** unknown until step 0; potentially whole passes removed.
-- **Risks:** a copy is still verified through the ordinary acceptance loop, so the risk is
-  that it simply never fires, not that it corrupts state.
+- **Risks:** two separate ones. If copies never fire, the work is wasted (low cost). If
+  they do, a wider fill changes the verify width and therefore can change the greedy text
+  and the resulting cache/ring state; the copy path must not be assumed output-preserving.
 - **Acceptance criteria (step 0):** a measured copy-proposal count on ≥3 representative
-  turns, with the workload prompts retained as evidence.
+  turns, with the workload prompts retained as evidence. **For any later width change:** on
+  turns where copies actually occur, the canonical token sequence **and** the target/ring
+  slot state must equal the current-fill result at temperature 0; a difference stops the
+  change exactly as depth 5 did, rather than being absorbed by acceptance.
 - **Non-goals:** changing copy semantics or acceptance.
 
 ### 8.1 The first implementation task

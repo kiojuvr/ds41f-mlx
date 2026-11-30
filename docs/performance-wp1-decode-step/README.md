@@ -125,42 +125,44 @@ adaptive policy's sequence**. Depth 5 differs (78/128 positions at 8K from token
 
 ## Critical-path experiments (follow-up, same day)
 
-Two questions decide whether anything short of *eliminating work* can compress decode
-end-to-end: is the pass serial host→GPU, and does pipelining hide the host half? Both were
-measured on the same 8K workload (adaptive arm, 64 greedy tokens, 2 repeats).
+The question is whether anything short of *eliminating work* can compress decode
+end-to-end. All variants here use prompt 8,182 and **generation 64**, and the decision
+evidence is a **paired design**: off/on requests alternate inside one process, so prompt,
+cache state, generation length and initialisation amortisation are identical.
 `critical-path.json` carries the numbers and raw hashes.
 
-| Variant | ms/token | Δ | Pass (ms) | Inside capture (ms) | Outside capture (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| baseline (lazy build, one sync) | 35.73 | — | 79.34 | 30.20 | 49.14 |
-| `async_eval` every 16 layers | 34.95 | −2.17 % | 76.26 | 58.74 | 17.52 |
-| `async_eval` every 8 layers | **34.31** | **−3.96 %** | 74.86 | 62.90 | 11.96 |
-| `async_eval` every layer | 34.63 | −3.06 % | 75.34 | 63.56 | 11.78 |
-| 1 ms host work injected per layer | 63.73 | **+78.4 %** | 146.13 | 95.68 | 50.45 |
+| Variant (same conditions) | ms/token | Pass (ms) | Inside capture (ms) | Outside capture (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| control, no intervention (3 pairs) | 36.19 | 79.4 | 30.2 | 49.1 |
+| `async_eval` every 8 layers (3 pairs) | **34.32** | 74.9 | 62.9 | 12.0 |
+| paired delta | **−5.17 %** | −5.6 % | +33 | −37 |
+| 1 ms host work injected per layer | 63.73 | 146.1 | 95.7 | 50.5 |
 
-**The pass is serial.** Injecting 1.6 ms of real host work per layer (sleep overhead
-included) adds 65.4 ms to the capture side and leaves outside-capture at 50.5 ms against a
-49.1 ms baseline. If the host half were already hidden behind the GPU, that injection would
-have been absorbed; instead it appears in wall time almost 1:1. The pinned layer loop
-explains it: decode widths (`end − begin < 256`) stay lazy — only engram-adjacent layers
-call `mx.async_eval`, and the rest of the 40-layer graph is built and then evaluated at the
-acceptance sync (`language.py:1008-1015`). So host build and GPU execution are summed.
+Per-pair deltas were −5.12 %, −5.30 % and −5.10 %, so the effect is reproducible rather
+than a one-off. (An earlier version of this section quoted −3.96 %, which compared a
+64-token intervention against a 128-token baseline; that comparison is withdrawn.)
 
-**Pipelining does not compress it on this build.** Forcing `async_eval` after each layer
-moves 37 ms of work out of the wait (49.1 → 11.8 ms) but grows the capture side from 30.2
-to 63.6 ms, because each `async_eval` costs and/or contends roughly what it saves. The net
-is 3–4 % per token at best, at every granularity tried.
+**What is established.** Injecting host work per layer appears in wall time almost 1:1 and
+leaves the outside-capture remainder unchanged, so **host build is on the critical path**.
+Forcing `async_eval` moves 37 ms out of the remainder into the capture side and buys 5.2 %
+per token at best — not the ~30 % a clean overlap model would predict, and not zero either.
 
-**Consequence for prioritisation.** On the steady-state decode path the critical path is
-`host build (≈30 ms/pass) + GPU execution (≈49 ms/pass)`, both on it, neither hideable by
-scheduling. Compression can therefore only come from **eliminating work**: fewer passes per
-settled token, fewer row-layers per prompt, or a smaller GPU operation — not from a faster
-component, a different submission order, or a granularity change. The measured value of the
-non-elimination levers is correspondingly small (depth 4: 3.5–7 %), while the elimination
-lever already measured elsewhere in this project (prefill row-layer work) is a 41 % cut on
-the affected prompts.
+**What is not established.** The outside-capture remainder is *not* decomposed: it contains
+the acceptance/normalisation graph, the synchronising host read and GPU execution, and this
+evidence does not say how much is GPU time or whether some overlap already existed before
+the intervention. A large injected delay growing wall time does not prove the absence of
+partial overlap. Equally, three submission intervals (1, 8 and 16 layers: −5.2 %, −5.2 %
+and −2.2 % against the same-condition control, the last two from separate processes) do not
+prove that *no other* scheduling could recover more.
 
-## Not measured here
+**Consequence for prioritisation.** The measured sizes are: host build ≈30 ms/pass, the
+remainder ≈49 ms/pass, submission scheduling recoverable ≈5 %, depth tuning 3.5–7 %, and
+row-layer/pass elimination 41 % on the affected prefill prompts (estimated from planner
+work, not yet a before/after production measurement). Elimination therefore remains the
+only measured lever above ~6 %, which is why the roadmap orders it first — while pipelining
+stays a live, low-priority candidate rather than a closed one.
+
+## Not measured here## Not measured here
 
 - **Adaptive cap 4.** The proposed policy change; only fixed 4 was measured.
 - **Pure GPU wait.** Outside-capture mixes host acceptance work with the
