@@ -32,8 +32,9 @@ the older record is not rewritten.
    why long-context decode is slower.
    **WP-1 measured the split** ([report](performance-wp1-decode-step/README.md)):
    a pass is **36–41 % graph build inside the capture call and 59–64 % the rest
-   of the pass** (acceptance graph plus the synchronising host read — not pure
-   outside-capture remainder, not decomposed), and one extra verify row costs **12.25 ms**
+   of the pass**; the remainder contains the acceptance/normalisation graph, the
+   synchronising host read and GPU execution, and is **not decomposed**. One extra verify
+   row costs **12.25 ms**
    while buying 0.36–0.48 settled tokens. A paired experiment shows submission scheduling
    recovers ≈5 % and depth tuning 3.5–7 %, against an *estimated* 41 % from prefill
    row-layer elimination (§1.2b). Depths 1–4 reproduce the adaptive policy's greedy output
