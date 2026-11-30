@@ -28,8 +28,9 @@ derivation is planner-only arithmetic. Does prefill time follow it?
   `cached_tokens = 0`.
 - **Prefill isolated.** `generation = 1`, so wall time is prefill plus one decode
   step; `prefill_proxy = wall − decode_s` (decode is 0.065 s, i.e. 0.4 %).
-- **Interleaved order**, 2 repeats per length, one process, after a 303-token
-  warm-up that also pays the 97.5 s compile cost.
+- **Order**: two consecutive repeats per length, in the sequence 8,320 → 8,321 →
+  8,322 → 8,324, one process, after a 303-token warm-up that also pays the
+  97.5 s compile cost. The repeats are *not* interleaved.
 
 ## Results
 
@@ -44,8 +45,10 @@ Cold prefill, medians of 2 repeats:
 
 **One extra prepared token: 17.74 s → 13.01 s (−26.7 %, 1.36×), +36 % tok/s.**
 8,324 is indistinguishable from 8,322 (12.99 s), and 8,320/8,321 are
-indistinguishable from each other, so this is a step and not a trend. The
-individual repeats agree to within 0.2 s (see `boundary.json`).
+indistinguishable from each other, so this is a step and not a trend. Repeat
+spreads differ by length: 8,320 = 1.05 s, 8,321 = 0.11 s, 8,322 = 0.23 s,
+8,324 = 0.01 s. The 8,320 spread is the largest, and both its runs are still well
+above both 8,321 runs, so the step does not depend on it.
 
 ## What it establishes, and what it corrects
 

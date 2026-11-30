@@ -71,7 +71,7 @@ is in range and no command span exceeds the count.
 
 ---
 
-## Step 2 — the runtime rejects the sub-gate cone (2026-11-30)
+## Step 2 — the runtime rejects a tap-observed sub-gate cone (2026-11-30)
 
 The bounded experiment proposed above was run: one 4,000-token cold request on the
 ordinary path, then the same length with `P6AppendPlanner.plan` monkeypatched in
@@ -91,15 +91,41 @@ check because it does not use the suffix math. Above the 8,192-row tile the same
 `FINAL_ENCODER_DECODER` mode executes (that is the measured 8,322 cliff), so the
 constraint is the **sub-tile execution path**, not the plan.
 
-### Conclusion for WP-4
+### What the rejection actually isolates
 
-The gate is policy *in the planner* but the sub-tile execution path does not accept
-production layer semantics, so lowering the gate is **not a planner change**. It would
-require either extending `OmlxV41SuffixMath` to admit the internal-MTP wrapper classes
-(and proving the partial-tile math there) or running a 4,000-row cone through the
-tile-native block runner — both are runtime/kernel integration work, beyond a gate edit
-and outside this roadmap's non-goals (no kernels of our own invention).
+A 4,000-token prompt never reserves a tap tail (`ids − 2 < 8,192`), so its single append
+is **tap-observed**: `internal_mtp.py:266-270` wraps the target layers in `Tap` whenever
+`end > tap_start`, and the wrapped classes belong to
+`ds41f_mlx.serving.internal_mtp`, which `OmlxV41SuffixMath._ops` refuses. At 8,322 the
+bulk append ends exactly at `tap_start`, so it is **not** wrapped. The 503 therefore
+isolates "cone on a tap-observed append", not "sub-tile cones cannot execute".
 
-**WP-4 is therefore closed unless that upstream work is funded.** The measured 1.36×
-at 8,322 remains a fact about the existing gate; it does not transfer to 4K in this
-runtime, and the 1.2–1.3× extrapolation assumes an execution path that does not exist.
+**Control (step 2b, 2026-12-01).** Take an 8,320-token prompt: production already
+reserves the 128-row tap tail, so the bulk append is 8,190 rows — below the gate, and
+tap-separated. Force *only that bulk append* to the cone, leave the tail appends ordinary,
+and run it cold in a fresh process with a fixed nonce:
+
+| Arm (same input, cold, generation 2) | Prefill | Checkpoint |
+| --- | ---: | --- |
+| ordinary bulk (8,190 rows), 8,320 prompt | 18.752 s | 283 arrays, `1b9e4599…`, frontier 8,318 |
+| **cone bulk (8,190 rows), 8,320 prompt** | **13.992 s (−25.4 %)** | 283 arrays, `26dd4384…`, frontier 8,318 |
+
+So a **sub-tile cone does execute** when the append is not tap-observed, and it is worth
+the same ~1.34× as the production cliff. The rejection at 4K is a property of the
+tap-observed append path, not of the tile geometry.
+
+### Conclusion for WP-4 (replaces the earlier closure)
+
+- **The gate is policy, and sub-tile cones run** — the earlier "WP-4 closed" claim was
+  wrong: it generalised from a tap-observed rejection. WP-4 reopens.
+- **The 4K band is blocked by the Tap wrapper**, not by the tile: serving 4K prompts
+  needs either `OmlxV41SuffixMath` to admit the wrapper classes (and its math proven for
+  them) or a 4K append restructured to separate a tap tail — plus exactness.
+- **Exactness is open.** The two checkpoint fingerprints differ (`1b9e4599…` vs
+  `26dd4384…`), which is *not yet* evidence of a numerical difference: cross-process
+  reproducibility of the fingerprint is unverified (cache arrays may include
+  allocation-dependent or padding regions), so the next test is to run the ordinary arm
+  twice in separate processes and only then diff per-array hashes.
+
+**WP-4 status: open, gated on (a) fingerprint stability and (b) per-array exactness at
+8,320, then (c) the wrapper question for the 4K band.**

@@ -104,30 +104,34 @@ in isolation. WP-1's follow-up measured what that allows on the decode path:
 - Elimination remains the only measured lever above ~6 %: fewer passes per settled token,
   fewer row-layers per prompt, or a smaller GPU operation.
 
-What measurement actually leaves is narrower than it looked at WP-1. Prefill row-layer
-elimination was the leading candidate and is now **closed**: the boundary step is real
-(1.36× at 8,322) but the sub-gate cone is rejected by the sub-tile execution path
-(`unsupported suffix layer semantics`, WP-4 step 2), so it is not reachable by a planner
-change. Ranking that follows: **(1) verify-pass elimination — measured to fire**
-([WP-7 step 0](performance-wp7-copy/README.md)): a verbatim turn served 29 of 53
-tokens from context (76 % of accepted tokens) at 45.55 tok/s against 36.38 for new
-code, **1.25×**; a rename-style edit barely copies (1 of 6 proposed) and new code
-never does, so incidence is a workload property — the earlier ``copy_proposed = 0``
-was a corpus artifact. Whether a wider fill adds more is unmeasured and is itself a
-numerical change; when output repeats input
+What measurement leaves is narrower than it looked at WP-1, but not as narrow as one
+reading suggested. Prefill row-layer elimination is **open again**: a forced cone on the
+8,320-token *tap-separated* bulk append executes and is **1.34× faster** (−25.4 %, 13.99 s
+vs 18.75 s), so the sub-tile path works when the append is not tap-observed; only the
+tap-observed 4K append is rejected. Its state, however, does not yet match the ordinary
+path (fingerprints differ, reproducibility unchecked), so exactness is the gate.
+Ranking that follows: **(1) context-copy, measured at −9.2 % per token on the same request**
+(
+[report](performance-wp7-copy/README.md)): on the same verbatim request, 53 tokens and 13
+cycles, toggling copying gives **21.69 vs 23.87 ms/token (−9.16 %)** with byte-identical
+output; a rename edit barely copies (1 of 6) and new code never does. The gain is *inside*
+the pass, not fewer passes — cycles and settled tokens per cycle are unchanged. The earlier
+1.25× compared two different requests and is withdrawn, and whether a wider fill adds more
+is unmeasured; when output repeats input
 (context-copy, widened upstream by `#5779`; incidence unmeasured — `copy_proposed = 0` in
 all 16 baseline requests); **(3) per-pass work reduction** (bounded: halving the ≈30 ms host
 half is ≈ +19 %); **(4) scheduling (≈5 %) and depth tuning (3.5–7 %)**.
 
 ### 1.3 Recommended first implementation task
 
-WP-7 step 0 is done and positive, so the first task is **WP-7 step 1**: widen the
-context-copy fill to the upstream 15-token width and measure the same verbatim turn. It is
-the only measured candidate that removes whole verify passes (29 of 53 tokens copied,
-1.25× on that turn), and it is the last large lever the measurements leave open. The gate
-is numerical: on copy-bearing turns the canonical tokens and the target/ring slot state
-must equal the current 5-token fill at temperature 0, because acceptance alone does not
-imply that (depth 5 is the counterexample).
+Two measured candidates are live and both are gated on exactness, so the first task is
+the smallest test that can clear or kill one: **run the ordinary 8,320 arm twice in
+separate processes and compare checkpoint fingerprints, then diff per-array** if stable.
+That decides whether the cone's cache state is exact; if it is, WP-4's 8,194–8,321 band is
+a 1.34× win today (small population, real mechanism) and the 4K band becomes a scoped
+suffix-math question. In parallel, **WP-7 step 1** can widen the copy proposal width, with
+the same style of gate: canonical tokens and slot state equal on copy-bearing turns, and
+the report must say whether it changes the copy width only or the native controller too.
 
 Two cheap packages run alongside it, each one model load and no code change:
 
@@ -875,7 +879,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **E1. Raise the adaptive depth cap from 3 to 4** | Production caps depth at 3; the DSpark block is 5 | WP-1 measured **fixed** depth 4 (§5.2): 33.24 vs 35.73 ms/token at 8K (−6.97 %), 33.38 vs 34.58 at 32K (−3.48 %), identical 128-token sequences; oMLX `#5527` (ceiling from the block size). The adaptive cap-4 policy is **unmeasured** | Official V4.1 DSpark, M3, no hardware gating | **Up to +3.5–7.0 % decode** (fixed-4 upper bound); the policy's own delta is WP-2 step 1 | `mtp_lifecycle.py:448` depth argument, or `AcceptanceDepthController` cap; ring capacity guards | Low: proposal count changes, acceptance/rollback/settlement do not; identity re-checked for the adopted policy | None observed for fixed arms; must be re-established per context and on a Harness session | Small, upstream-aligned: oMLX owns the same knob | WP-2 step 1: adaptive(cap 3) vs adaptive(cap 4) same input, 3 repeats; step 2: G3 matrix at 4 contexts | Medium | **Proceed (WP-2)** |
 | **E2. Reduce per-pass host work** (fewer dispatches / lower-overhead submission) | The 40-layer pass that dominates decode; a one-row pass is already 58–80 ms inside the P6 path | WP-1 split (§5.2): 25.1–39.9 ms inside the capture call per pass, 35–40 % of it; 523 counted entry points per verify cycle (13.07/layer); §5.1a attention glue > attention kernel | All decode; also prefill tails | **Up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2), measured share | Depends on WP-1: fewer kernels per layer (fuse activation-quantise into the projection via MLX `#4796` qqmm; merge HC dispatches), or a lower-overhead per-layer call path | Medium-high: any fusion must preserve the pinned reduction order, E8M0 rounding and `pre_woa` boundary | None expected if numerics are byte-identical | Medium: prefer upstream implementations over new local kernels | Byte-identical logits/cache slots on a live request + decode tok/s | Low–medium | **Investigate first (WP-1)** |
-| **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Measured 1.36× at the boundary** (17.74 → 13.01 s for one token at 8,322, WP-4 step 0, 2 repeats each); ~1.3–1.4× at 4K is an extrapolation of the same mechanism; no estimate at 2K, where the existing cone's `count − 2,541` detach start is negative | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Closed 2026-11-30** — the sub-gate cone is rejected by the sub-tile execution path (`unsupported suffix layer semantics`); reachable only through runtime/kernel work outside the non-goals |
+| **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Measured 1.36× at the boundary** (17.74 → 13.01 s for one token at 8,322, WP-4 step 0, 2 repeats each); ~1.3–1.4× at 4K is an extrapolation of the same mechanism; no estimate at 2K, where the existing cone's `count − 2,541` detach start is negative | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Open** — a forced cone on the tap-separated 8,190-row bulk executes at 1.34× (13.99 vs 18.75 s), so sub-tile cones work; the 4K band is blocked by the `Tap` wrapper, and exactness is unproven (fingerprints differ) |
 | **E4. Attention surrounding work in prefill** | On a **cone-mode probe plan**, `Attention` = 20.7 % of the wrapped prefill and the native kernel is 7.7 %, i.e. ~13 % is packing/RoPE/quantise glue; the share is not portable to an ordinary plan (§5.1a) | §6 probe (`Attention` exclusive 4.733 s of 22.91 s; native kernel 1.758 s) | Prefill and long suffixes | **Prefill +5–10 %** (analytical, upper bound; the wrapped measurement inflates dispatch-heavy paths) | `omlx_suffix_math`/`packed_attention` glue, packing kernels | Medium: packing and rounding are the numerically sensitive boundary (`performance.md` records a rejected pack experiment) | None | Medium | Prefill tok/s + exact window/compressed bytes | Low–medium | **Investigate (WP-5)** |
 | **E5. MLX FP8 row-shape coverage** (`qmv_mma` 6–16 rows, `qqmm`, fp4 dequant) | Part of E2's per-layer cost | §6.1; MLX 0.32.5 changelog | M3 (pre-NAX path) | Subsumed by E1/E2; **upstream-reported 1.72×** on M5 for 16-row mxfp8 (not transferable as-is) | MLX upgrade (0.32.2 → ≥0.32.5) + dispatch changes | Medium: MLX upgrade changes decoders/rounding; the pinned fp8 decoder maps reserved codes to ±480 while upstream NaN-maps them | None | **Reduces** maintenance if it replaces local GEMV kernels | Byte-exact 256-code decoder tests + decode tok/s | Low | **Defer** until E1/E2 show projections are worth it |
 | **E6. Engram storage I/O** (madvise before copy, verify-batch advise) | Previously believed to be the best bounded opportunity | **Measured 0.032 s = 0.1 % of an 8,308-token prefill**; `P7` overlaps the next microtile's prefetch; page cache warm | M3, SSD Engram | **≈0** on this workload (measured) | `storage.py` page-warming path | Low | None | Low | Engram-region timing under a cold page cache | **High that it is not a top bottleneck** | **Reject as a performance item**; keep as a variance/robustness note |
@@ -885,7 +889,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
 | **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.25 %** per token at every 8 layers, 3/3 valid pairs (−5.09 to −5.43 %), 145 attempts and 0 failures per arm; wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
-| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; **WP-7 step 0 measured the counters**: verbatim turn 29 copies of 53 tokens at 45.55 tok/s vs 36.38 for new code (1.25×), rename edit 1 of 6, new code 0 | Official V4.1, M3 | **1.25× measured on a copy-heavy turn**; the wider fill's added value is unmeasured | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
+| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; **WP-7 step 0 measured the counters**: verbatim turn 29 copies of 53 tokens at 45.55 tok/s vs 36.38 for new code (1.25×), rename edit 1 of 6, new code 0 | Official V4.1, M3 | **−9.16 % per token measured on the same verbatim request** (copy on vs off, identical output, same cycles); the wider fill's added value is unmeasured | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
 
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
@@ -1037,14 +1041,17 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   tile-native path with `P6_ENCODER_TILE = 8,192`, so a 4,000-row cone is a
   partial tile and the fixtures start at 16,385. Expect ~1.2–1.3× at 4K (the
   1.54× work ratio scaled by the measured time-per-work ratio), not 1.36×.
-  (2) **done 2026-11-30 — WP-4 closes.** The forced 4,000-row cone is rejected at
-  runtime: HTTP 503 `unsupported suffix layer semantics:
-  ds41f_mlx.serving.internal_mtp` from `omlx_suffix_math.py:42`, which accepts only
-  two layer modules and production's are internal-MTP wrappers. Above the 8,192-row
-  tile the same mode executes, so the obstacle is the **sub-tile execution path**,
-  not the plan: lowering the gate means changing runtime layer semantics or the tile
-  path, which is kernel integration work outside this roadmap's non-goals. The
-  measured 1.36× stays a fact about the existing gate; it does not transfer to 4K.
+  (2) **2026-12-01, control run:** the forced 4,000-row cone is rejected (HTTP 503
+  `unsupported suffix layer semantics`), but that append is **tap-observed**; the
+  8,320-token bulk append (8,190 rows, tap-separated because production reserves the
+  128-row tail) **executes as a cone** at **13.99 s vs 18.75 s ordinary (−25.4 %,
+  1.34×)**, with identical tokens. So sub-tile cones run; the 4K block is the `Tap`
+  wrapper at `internal_mtp.py:266-270`, and its fix is either suffix-math support for
+  those classes or a restructured append.
+  (3) **Open: exactness.** The two runs' checkpoint fingerprints differ
+  (`1b9e4599…` vs `26dd4384…`), and cross-process reproducibility of the fingerprint
+  is unverified, so the next test is the ordinary arm twice (is the fingerprint
+  stable?) and only then a per-array diff at 8,320.
 - **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,
   `block_runner`, the tap-tail reservation in `production_mtp`.
 - **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the

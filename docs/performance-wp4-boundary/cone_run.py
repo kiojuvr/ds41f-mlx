@@ -27,20 +27,22 @@ def load_corpus() -> str:
 
 
 def fingerprint(arrays, mx) -> dict:
+    """Exact-value hash: fp32 widening is lossless for bf16/fp8 payloads."""
+    h = hashlib.sha256()
     items = []
     for arr in arrays:
         if arr is None:
             continue
         a = mx.array(arr)
-        mx.eval(a)
         f = a.astype(mx.float32)
-        total = float(f.sum())
-        absum = float(mx.abs(f).sum())
-        sumsq = float((f * f).sum())
-        items.append([list(a.shape), str(a.dtype), round(total, 4), round(absum, 4),
-                      round(sumsq, 2)])
-    blob = json.dumps(items, sort_keys=True).encode()
-    return dict(arrays=len(items), sha256=hashlib.sha256(blob).hexdigest(), stats=items)
+        mx.eval(f)
+        import numpy as np
+        raw = np.asarray(f, dtype=np.float32).tobytes()
+        h.update(str(list(a.shape)).encode())
+        h.update(str(a.dtype).encode())
+        h.update(raw)
+        items.append([list(a.shape), str(a.dtype), len(raw)])
+    return dict(arrays=len(items), sha256=h.hexdigest(), layout=items)
 
 
 def main() -> int:
@@ -49,6 +51,12 @@ def main() -> int:
     ap.add_argument('--output', required=True)
     ap.add_argument('--tokens', type=int, default=4000)
     ap.add_argument('--generation', type=int, default=2)
+    ap.add_argument('--nonce', default=None,
+                    help='fixed prompt prefix; identical input across processes')
+    ap.add_argument('--skip-ordinary', action='store_true',
+                    help='omit the ordinary arm (use in a second process for a cold identical-input arm)')
+    ap.add_argument('--force-cone', action='store_true',
+                    help='force FINAL_ENCODER_DECODER on the C==0 bulk append only')
     args = ap.parse_args()
 
     import mlx.core as mx
@@ -109,9 +117,14 @@ def main() -> int:
         key = max(payloads, key=lambda k: len(payloads[k].tokens))
         return key, payloads[key]
 
+    def payload_keys():
+        auth = authority()
+        return set(getattr(auth, '_payloads', {}) or {}) if auth is not None else set()
+
     def run(label: str) -> dict:
-        nonce = f'cone-{label}-{int(time.perf_counter_ns())}-'
+        nonce = args.nonce if args.nonce else f'cone-{label}-{int(time.perf_counter_ns())}-'
         request = exact(args.tokens, nonce)
+        before = payload_keys()
         t0 = time.perf_counter()
         response = client.post('/v1/chat/completions', json=request)
         wall = time.perf_counter() - t0
@@ -119,7 +132,13 @@ def main() -> int:
             return dict(label=label, status=response.status_code, error=response.text[:400])
         body = response.json()
         trace = dict(backend.serving_traces[-1])
-        key, cp = newest_payload()
+        # Only the checkpoint this request published, never an older one that
+        # happens to be longer.
+        auth = authority()
+        payloads = getattr(auth, '_payloads', {}) if auth is not None else {}
+        new_keys = [k for k in payloads if k not in before]
+        key = new_keys[0] if new_keys else None
+        cp = payloads.get(key) if key is not None else None
         fp = None
         if cp is not None:
             arrays = [v for layer in cp.target for v in layer.cache if v is not None]
@@ -136,13 +155,15 @@ def main() -> int:
     _, warm = prepare('warm-', 600)
     client.post('/v1/chat/completions', json=warm)
 
-    receipt['runs'].append(run('ordinary'))
+    if not args.skip_ordinary:
+        receipt['runs'].append(run('ordinary'))
     import ds41f_mlx.prefill_fp8_mlx.p6_append as p6
     original_plan = p6.P6AppendPlanner.plan
 
     def forced_plan(self, *, C: int, T: int, deferral_enabled: bool = True):
         n = int(T) - int(C)
-        if 0 < n <= p6.P6_FINAL_TAIL_THRESHOLD and n >= p6.P6_LAYER20_INPUT_CONE_ROWS:
+        if (int(C) == 0 and 0 < n <= p6.P6_FINAL_TAIL_THRESHOLD
+                and n >= p6.P6_LAYER20_INPUT_CONE_ROWS):
             mode = p6.SegmentMode.FINAL_ENCODER_DECODER
             commands = p6._segment_commands(seq=0, count=n, mode=mode)
             segment = p6.P6SegmentPlan(0, int(C), n, mode, commands, source_only=False,
@@ -151,14 +172,15 @@ def main() -> int:
                                  capacity=self.capacity, segments=(segment,))
         return original_plan(self, C=C, T=T, deferral_enabled=deferral_enabled)
 
-    p6.P6AppendPlanner.plan = forced_plan
-    try:
-        receipt['runs'].append(run('forced-cone'))
-    except Exception as exc:  # noqa: BLE001 - the failure is the result
-        receipt['runs'].append(dict(label='forced-cone', status='exception',
-                                    error=f'{type(exc).__name__}: {exc}'[:800]))
-    finally:
-        p6.P6AppendPlanner.plan = original_plan
+    if args.force_cone:
+        p6.P6AppendPlanner.plan = forced_plan
+        try:
+            receipt['runs'].append(run('forced-cone'))
+        except Exception as exc:  # noqa: BLE001 - the failure is the result
+            receipt['runs'].append(dict(label='forced-cone', status='exception',
+                                        error=f'{type(exc).__name__}: {exc}'[:800]))
+        finally:
+            p6.P6AppendPlanner.plan = original_plan
 
     Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt, indent=1)[:4000])

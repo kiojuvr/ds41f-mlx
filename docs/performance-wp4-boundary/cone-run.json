@@ -1,43 +1,48 @@
 {
- "schema": "ds41f.wp4.cone-run.v1",
+ "schema": "ds41f.wp4.cone-run.v2",
  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
- "tokens": 4000,
- "generation": 2,
+ "design": "8,320-token prompt with a fixed nonce in two separate processes, so both arms are cold and the input is identical; only the C==0 bulk append (8,190 rows, tap-separated because production reserves the 128-row tap tail) is forced to FINAL_ENCODER_DECODER.",
  "runs": [
   {
    "label": "ordinary",
    "status": 200,
-   "wall_s": 9.705,
-   "prompt_tokens": 4000,
+   "wall_s": 18.752,
    "cached_tokens": 0,
-   "canonical": [
-    5,
-    88338
-   ],
    "checkpoint_arrays": 283,
-   "checkpoint_sha256": "73d6d23b3262118aa8f34ad8b56dd007ea03fb65b68c1c8976798839511d5890",
-   "frontier_tokens": 4002
+   "checkpoint_sha256": "1b9e4599906c530984650f6a1aa356ddd983a9d8a1275c6d9706371821c7bb63",
+   "frontier_tokens": 8318
   },
   {
    "label": "forced-cone",
-   "status": 503,
-   "error": "{\"error\":{\"message\":\"unsupported suffix layer semantics: ds41f_mlx.serving.internal_mtp\",\"type\":\"internal_error\",\"param\":null,\"code\":\"internal_error\"}}"
+   "status": 200,
+   "wall_s": 13.992,
+   "cached_tokens": 0,
+   "checkpoint_arrays": 283,
+   "checkpoint_sha256": "26dd4384c50b317c591d916516d779efed59c4f20b5f35693a93ff5bfc9534c3",
+   "frontier_tokens": 8318
   }
  ],
- "finding": "A single-append FINAL_ENCODER_DECODER plan at 4,000 rows is constructible but the runtime rejects it: HTTP 503 internal_error \"unsupported suffix layer semantics: ds41f_mlx.serving.internal_mtp\", raised by prefill_fp8_mlx/omlx_suffix_math.py:42 because the layer classes below the 8,192-row tile do not belong to either module the suffix math accepts. Above the tile the same mode executes (the measured 8,322 cliff), so the constraint is the sub-tile execution path, not the plan.",
- "ordinary": {
-  "wall_s": 9.705,
-  "checkpoint_sha256": "73d6d23b3262118aa8f34ad8b56dd007ea03fb65b68c1c8976798839511d5890",
-  "arrays": 283
- },
+ "prefill_delta_pct": -25.38,
+ "speedup": 1.34,
+ "fingerprint_match": false,
+ "exactness": "open - fingerprints differ, but cross-process reproducibility of the fingerprint is unverified; run the ordinary arm twice before treating the difference as numerical",
+ "earlier_4k_finding": "A forced cone at 4,000 tokens (no tap reservation, so the append is tap-observed) returns 503 \"unsupported suffix layer semantics: ds41f_mlx.serving.internal_mtp\"; that isolates the wrapper, not the tile.",
  "raw_evidence": {
+  "cone-8320-forced.json": {
+   "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",
+   "bytes": 41453
+  },
+  "cone-8320-ordinary.json": {
+   "sha256": "3c69e88ee3cc2968f320e52f884b08de5dae041fda692d3438b254e0f83e2973",
+   "bytes": 41676
+  },
   "cone-run.json": {
    "sha256": "79c3d9456ac6a4a9c92eabd5b9098a843fe0387205b6ccc783a38899b3868f14",
    "bytes": 53319
   },
   "cone_run.py": {
-   "sha256": "c66f9b32b0033326215d4029a0a63c55a32eeb3f010609f0b402a8f9582e51e7",
-   "bytes": 7138
+   "sha256": "d158c2c3b9bd7d938c1d410fafe7ce8fe6d3c7500f36aab0b4bf3385e8e792fe",
+   "bytes": 8300
   }
  }
 }

@@ -1,0 +1,81 @@
+{
+ "schema": "ds41f.wp7.copy-ab.v1",
+ "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+ "max_tokens": 192,
+ "rows": [
+  {
+   "label": "p0-off",
+   "copy_enabled": false,
+   "status": 200,
+   "generated": 53,
+   "ms_per_token": 23.996,
+   "cycles": 13,
+   "settled_per_cycle": 2.923,
+   "copy_proposed": 0,
+   "copy_accepted": 0
+  },
+  {
+   "label": "p0-on",
+   "copy_enabled": true,
+   "status": 200,
+   "generated": 53,
+   "ms_per_token": 21.727,
+   "cycles": 13,
+   "settled_per_cycle": 2.923,
+   "copy_proposed": 30,
+   "copy_accepted": 29
+  },
+  {
+   "label": "p1-off",
+   "copy_enabled": false,
+   "status": 200,
+   "generated": 53,
+   "ms_per_token": 23.752,
+   "cycles": 13,
+   "settled_per_cycle": 2.923,
+   "copy_proposed": 0,
+   "copy_accepted": 0
+  },
+  {
+   "label": "p1-on",
+   "copy_enabled": true,
+   "status": 200,
+   "generated": 53,
+   "ms_per_token": 21.645,
+   "cycles": 13,
+   "settled_per_cycle": 2.923,
+   "copy_proposed": 30,
+   "copy_accepted": 29
+  }
+ ],
+ "summary": {
+  "off_ms_per_token": 23.874,
+  "on_ms_per_token": 21.686,
+  "delta_pct": -9.16,
+  "off_settled_per_cycle": 2.923,
+  "on_settled_per_cycle": 2.923,
+  "off_canonical_stable": true,
+  "on_canonical_stable": true,
+  "off_on_identical": true
+ },
+ "design": "same prompt, same tokens, context_copy.ENABLED toggled between consecutive requests in one process",
+ "note": "copy on/off changes no canonical token in this sample; cycles and settled/cycle are equal, so the gain is inside the pass",
+ "raw_evidence": {
+  "copy-ab.json": {
+   "sha256": "b90665b4783b67f4dd0b9af25162e0c0b2580c11d79b26547a6206e1bae4c7ab",
+   "bytes": 4733
+  },
+  "copy.json": {
+   "sha256": "46cec0607f58bd730f927c1f30b4ae64dbe131d30be117e4b9f9b26a4005da25",
+   "bytes": 2667
+  },
+  "copy_ab.py": {
+   "sha256": "dc222281d4553962b5d19815da84ddc7c637e9c59cb606f71f78a399b389f2c6",
+   "bytes": 4697
+  },
+  "wp7_copy.py": {
+   "sha256": "5ebaf37a23ed2a81a67de36c436344fe712164bd420277103d146a721a3148d6",
+   "bytes": 4655
+  }
+ }
+}
