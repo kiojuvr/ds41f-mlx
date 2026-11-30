@@ -1,0 +1,186 @@
+{
+  "schema": "ds41f.perf.prefill-attribution.v1",
+  "device": {
+    "device_name": "Apple M3 Ultra",
+    "max_recommended_working_set_size": 498216206336,
+    "memory_size": 549755813888,
+    "architecture": "applegpu_g15d",
+    "max_buffer_length": 373662154752,
+    "resource_limit": 499000
+  },
+  "length_rows": [
+    {
+      "length": 8308,
+      "repeat": 0,
+      "before": {
+        "active": 309151331760,
+        "cached": 5590977818,
+        "peak": 311557023676
+      },
+      "regions": {
+        "kernel:deepseek_v41_packed_attention": {
+          "calls": 60,
+          "inclusive_s": 1.757585707702674,
+          "exclusive_s": 1.757585707702674
+        },
+        "Attention": {
+          "calls": 100,
+          "inclusive_s": 4.9003206613706425,
+          "exclusive_s": 4.7334178652381524
+        },
+        "Gate": {
+          "calls": 120,
+          "inclusive_s": 0.2946625486947596,
+          "exclusive_s": 0.2946625486947596
+        },
+        "kernel:deepseek_mxfp4_gather_qmm_pair_concat_blocks": {
+          "calls": 79,
+          "inclusive_s": 5.920350834727287,
+          "exclusive_s": 5.920350834727287
+        },
+        "kernel:deepseek_mxfp4_gather_qmm_blocks": {
+          "calls": 79,
+          "inclusive_s": 3.221052376437001,
+          "exclusive_s": 3.221052376437001
+        },
+        "Expert:routed": {
+          "calls": 79,
+          "inclusive_s": 9.413682336686179,
+          "exclusive_s": 9.413682336686179
+        },
+        "Expert:shared": {
+          "calls": 79,
+          "inclusive_s": 0.8938221635762602,
+          "exclusive_s": 0.8938221635762602
+        },
+        "MoE": {
+          "calls": 120,
+          "inclusive_s": 13.757188744144514,
+          "exclusive_s": 3.1550216951873153
+        },
+        "Block": {
+          "calls": 100,
+          "inclusive_s": 16.938780582742766,
+          "exclusive_s": 0.7564620511839166
+        },
+        "kernel:engram_read": {
+          "calls": 12,
+          "inclusive_s": 0.03180854220408946,
+          "exclusive_s": 0.03180854220408946
+        },
+        "Indexer": {
+          "calls": 19,
+          "inclusive_s": 0.16690279613249004,
+          "exclusive_s": 0.16690279613249004
+        }
+      },
+      "native_has": {
+        "deepseek_v41_packed_attention": true,
+        "deepseek_mxfp4_gather_qmm_pair_concat_blocks": true,
+        "deepseek_mxfp4_gather_qmm_blocks": true
+      },
+      "segments": [
+        {
+          "end": 8306,
+          "mode": "FINAL_ENCODER_DECODER",
+          "start": 0,
+          "count": 8192,
+          "commands": 266
+        },
+        {
+          "end": 8306,
+          "mode": "ORDINARY_COMPLETE_RANGE",
+          "start": 8192,
+          "count": 114,
+          "commands": 243
+        },
+        {
+          "end": 8307,
+          "mode": "ORDINARY_COMPLETE_RANGE",
+          "start": 8306,
+          "count": 1,
+          "commands": 243
+        }
+      ],
+      "append_s": [
+        {
+          "end": 8306,
+          "seconds": 19.731206999975257
+        },
+        {
+          "end": 8307,
+          "seconds": 3.175870249979198
+        }
+      ],
+      "build_s": 22.907084708916955,
+      "materialize_s": 0.003689332981593907,
+      "prefill_s": 22.910776749951765,
+      "tokens_per_s": 362.6241087621567,
+      "forward_rows": [
+        {
+          "rows": 1,
+          "median_s": 2.933391291066073,
+          "times_s": [
+            2.86398654198274,
+            2.933391291066073,
+            2.986341124982573
+          ]
+        },
+        {
+          "rows": 2,
+          "median_s": 3.0046172499423847,
+          "times_s": [
+            2.971024167025462,
+            3.0046172499423847,
+            3.0320033750031143
+          ]
+        },
+        {
+          "rows": 6,
+          "median_s": 3.0622141249477863,
+          "times_s": [
+            3.0544383339583874,
+            3.0622141249477863,
+            3.117558291996829
+          ]
+        }
+      ],
+      "after": {
+        "active": 309175976944,
+        "cached": 0,
+        "peak": 321127975884
+      }
+    }
+  ],
+  "commit": "dbe2c880d22e275c98b9a135e5d4631a7f845a72",
+  "admission_identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "load_s": 94.56601079099346,
+  "config": {
+    "n_layers": 40,
+    "head_dim": 512,
+    "n_heads": 64,
+    "hc_mult": 4,
+    "engram_layers": [
+      1,
+      14
+    ],
+    "index_layers": [
+      2,
+      8,
+      14,
+      20,
+      24,
+      28,
+      32,
+      36
+    ],
+    "device": {
+      "device_name": "Apple M3 Ultra",
+      "max_recommended_working_set_size": 498216206336,
+      "memory_size": 549755813888,
+      "architecture": "applegpu_g15d",
+      "max_buffer_length": 373662154752,
+      "resource_limit": 499000
+    }
+  }
+}

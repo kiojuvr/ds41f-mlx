@@ -17,6 +17,7 @@ retired. Historical acceptance does not qualify either variant at later HEAD.
 | Attribution and reproducibility | [Provenance](provenance.md), [third-party sources](../third_party/mtp/README.md), [reference R1](reference-release-r1.md) |
 | Verification and release | [Source test baseline](verification.md), [qualification](qualification.md), [release review](release-qualification.md), [reference/promotion strategy](reference-release-and-promotion-strategy.md) |
 | Measurements | [oMLX External Benchmark](../artifacts/omlx-external-benchmark/report.md), [performance interpretation](performance.md) |
+| Performance roadmap and measured baseline | [performance optimization roadmap](performance-optimization-roadmap.md) |
 | Development boundaries | [Implementation decisions](implementation-plan.md), [Runtime strategy](runtime-strategy.md), [scaffold roles](scaffold-classification.md) |
 
 The [Multimodal Runtime plan](multimodal-runtime-plan.md)
@@ -28,6 +29,12 @@ scopes finite Harness continuity evidence; Windows qualification is post-closure
 operation. No further development phase or campaign is selected.
 
 ## Retained evidence
+
+The [performance optimization roadmap](performance-optimization-roadmap.md)
+records the 2026-11-30 measured baseline of the ordinary MTP Runtime, its
+bottleneck map, the upstream opportunities assessed against the actual dispatch
+path, and the prioritized work packages with a selected first task. It is
+investigation evidence and a plan; no optimization was implemented.
 
 The [upstream performance audit](upstream-performance-audit.md) compares the actual
 patched runtime with DwarfStar, oMLX through 0.7.4.dev1 and DeepInfer at the

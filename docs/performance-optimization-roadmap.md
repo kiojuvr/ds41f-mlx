@@ -1,0 +1,1174 @@
+# ds41f-mlx performance optimization roadmap
+
+**Investigation only, 2026-11-30.** This document records an evidence-driven
+performance investigation of the ordinary MTP Runtime
+(`mtp-serving-v1`): the current architecture, a reproducible measured baseline,
+a bottleneck map, an assessment of upstream opportunities, and a prioritized
+roadmap. **No production performance optimization was implemented.** Four temporary
+diagnostic scripts and one measurement HTTP instance were created for this
+investigation; they are not installed, not imported by the Runtime, and are
+listed in [§11](#11-evidence-and-artefacts).
+
+Authorities that did not change: [architecture](architecture.md),
+[correctness](correctness.md), [ordinary MTP serving](mtp-production-serving.md),
+[performance interpretation](performance.md) and
+[capabilities](capabilities.md). Where this document disagrees with an earlier
+historical record, the measured observation here wins for the current build and
+the older record is not rewritten.
+
+## 1. Executive summary
+
+### 1.1 The three most significant measured bottlenecks
+
+1. **Decode throughput is set by the DSpark verify pass.** At 2K–200K context
+   the Runtime emits 22.7–27.1 tokens/s. One verify pass settles **2.5–2.7
+   tokens** and costs **82.5 ms (2K) to 86.2 ms (200K)**; that pass is
+   **79.7–87.8 % of `decode_s`** on the cold requests (76.1–87.8 % including
+   continuations). Drafting is 3.2–4.6 %, sampling 0.2 %, rollback/trim
+   0.35–0.43 %, and the unattributed remainder *inside* `next_token` grows from
+   2.9 to 7.1 ms per token. `decode_s` covers `next_token` only — it excludes
+   queueing, transport and delivery (§5.7). The pass cost is nearly
+   context-independent (+4.5 % while context grows 80×), so attention is not
+   why long-context decode is slower.
+   **How the pass cost splits between per-row work and per-pass fixed cost is
+   not measured here.** A one-row P6 append costs 58–80 ms (§5.5), but that is a
+   different code path from the BatchGenerator verify forward, so the difference
+   cannot be read as "dispatch cost". Splitting it is WP-1's first question; a
+   first-order proxy that *assumes* a one-token decode costs about what a one-row
+   append costs suggests MTP is worth ≈1.6–1.9×, and that assumption is exactly
+   what WP-1 must test.
+2. **Cold prefill dominates time to first token, and its cost is work volume.**
+   `prefill_handoff_s` is **98.6–99.9 % of cold TTFT** (2,287 prompt tokens:
+   5.73 s; 31,032: 43.10 s; 184,988: 261 s). Throughput is 403.7 / 426.3 tok/s at
+   2K / 8K against 708–720 tok/s at 32K–200K, and that **1.69× step is entirely
+   work volume**: the five measured lengths differ in planned work per prompt
+   token (40.0 at 2,287 and 8,308 against 21.1 / 21.4 / 20.7 at 31,032 /
+   121,763 / 184,988) while the measured cost per row-layer is flat at
+   **58.7–68.3 µs** across an 80× context range. The reason is a segment-mode
+   threshold: only appends with ≥ 16,384 rows and ≥ 8,192 remaining get the
+   deferred encoder that skips the layer 20–39 cone, and a 128-row DSpark tap
+   reservation keeps sub-8,322-token prompts on the all-ordinary path (§5.1).
+   The per-token ratio is **not** constant inside the intervals — it oscillates
+   with the trailing appends (16,514 tokens measures 21.77, 41,089 measures
+   24.70) — so only measured points are quoted. Region attribution (probe plan,
+   §5.1a) puts the largest arithmetic term in the MoE gather and finds Engram row
+   reads at 0.1 %.
+3. **A paired hit is fast but structurally narrower than documented.** A full
+   hit removes 99.7 % of prefill (TTFT 0.20–0.46 s, `cached_tokens = prompt − 2`,
+   zero replay, zero cache repack), but the paged grid is inert:
+   `block_size = context_tokens = 1,048,576`, so every hit comes from the single
+   tail block registered per publish, with at most 8 tails per parent. Of the
+   residual 0.20–0.46 s, a one-row tail pass and the P5 handoff account for
+   ~110–165 ms and **Recipe's whole-conversation re-encode accounts for 36 % of
+   it at 200K** (163 ms) — a Recipe cost, not a Runtime cache defect.
+
+**Measured non-bottlenecks** (important because earlier plans named them):
+**Engram row storage is 0.1 %** of an 8,308-token prefill (0.032 s over 12
+reads; P7 overlap plus a warm page cache), MTP draft execution is 3.2–4.6 %,
+rollback is 0.35–0.43 %, and the attention kernel is 7.7 % of a cone-mode prefill measured on the probe plan (§5.1a), not of the production 8K plan.
+
+### 1.2 The three most promising opportunities
+
+| Rank | Opportunity | Evidence | Expected end-to-end effect | Confidence |
+| --- | --- | --- | --- | --- |
+| 1 | **Raise tokens per verify pass** — propose more drafts per cycle while keeping proposal/acceptance/rollback semantics identical. Each pass already settles 2.5–2.7 tokens, and upstream oMLX widened the same model family to a 16-row verify on 2026-11-29. | §5.2 measured pass share; §4.3 depth counters; oMLX `#5779`, `#5527`. | **Decode +10–25 %** at ≥32K *if* extra verify rows are cheap; a proportional row cost would make it ≈0. That premise is unmeasured and is WP-1's second question. | Low–medium |
+| 2 | **Reduce per-pass dispatch cost** — fewer dispatches per layer (fuse the activation-quantise round trip into the projection, merge HC launches) or a lower-overhead submission path. A one-row 40-layer pass costs 58–80 ms through the P6 append path, and attention glue is larger than the attention kernel itself. | §5.5 (cross-path caveat), §5.1a; §6.1. | **Decode up to 1.4×** if half of the per-pass overhead is removable (analytical on the measured 80–88 % pass share; mechanism unproven). | Low–medium |
+| 3 | **Extend the decoder cone below the 8,192-row gate** — every prompt under 8,322 tokens runs all 40 layers over every row, while the first append just above it gets the cone. The gate is `count ≥ 8,192` in the planner plus the 128-row tap reservation, not a measured cost property. | §5.1 work profile, threshold scan and flat µs per row-layer (`prefill-work-profile.json` v2). | **Analytically ~1.5× at 4K rising to ~1.7× at 8.3K** cold prefill (40 → ~23 row-layers/token at the measured ~59 µs/row-layer). **No estimate for 2K**: the existing cone starts its detach at `count − 2,541`, which is negative for a 2.3K prompt, so lowering the gate alone cannot serve that length. Correctness risk is the open question, not the arithmetic. | Medium (arithmetic above ~2.7K), Low (that a cone is exact below the current gate) |
+
+Native FP8 shape coverage (MLX `#4712`-style 6–16-row kernels, `#4796` qqmm) is
+not a separate top-three item: it is one possible implementation of opportunity
+2, and the assessment in §6.1 shows there is no FP8 capability gap to close.
+
+### 1.3 Recommended first implementation task
+
+**WP-1: a decode step-time attribution and dispatch-reduction spike on the
+unchanged numerics.** Concretely: drive the real BatchGenerator verify chain at
+forced depths 1…5 on one workload and record `decode_s`, settled tokens and
+`backbone_ms` per depth, then instrument one cycle (target forward / draft /
+sampling / rollback / host) and count dispatches per layer. No offline
+`lm(...)` probe and no prefill-path measurement substitutes for this.
+No file in `ds41f_mlx/` is changed before the measurement in §5.2 is reproduced.
+
+This precedes FP8, attention and MTP work because §5.2 locates the decode
+critical path inside one verify pass (79.7–87.8 % of `decode_s`) that excludes
+the draft (3.2–4.6 %), sampling and rollback (<1 %) — and because the split of
+that pass between per-row work and per-pass fixed cost is unknown. Choosing
+between opportunity 1 (more rows per pass) and opportunity 2 (fewer dispatches
+per pass) without that split would be a guess. The smallest additional
+experiment is WP-1's forced-depth sweep through the real BatchGenerator, judged
+on **`decode_s` and settled tokens on the same workload** — not on
+`backbone_ms`. If depth 5 raises `decode_s` per settled token, opportunity 1 is
+restricted to long context and opportunity 2 leads; if it lowers it, opportunity
+1 leads and extra rows are cheap on that workload. A flat or faster
+`backbone_ms` with unchanged settled-token count is not evidence for anything,
+because draft and rollback are still paid.
+
+### 1.4 Important risks and unresolved uncertainties
+
+- **The no-MTP counterfactual is unmeasured and cannot be inferred from a
+  different code path.** The Standard-OFF executor is retired, and a one-row
+  `lm(...)` probe is not the production batch path. A one-row P6 *append*
+  measures 58–80 ms, but comparing it with a 36.5–43.3 ms decode token compares
+  two paths, not two row counts. The ≈1.6–1.9× figure in §1.1 is a first-order
+  proxy with that assumption stated; it is **not** a measured speedup.
+- **The four documented overlays are present in the installed Production
+  payload but not in the repository `.venv`.** The production `omlx` package
+  contains `gemv.py`, `context_copy.py` and the newer `language.py`/`dspark.py`
+  hunks; the repository `.venv` contains none of them. Any local probe that uses
+  `.venv` measures a different runtime. This investigation measures the
+  production payload only.
+- The repository's `compressed-growth.patch` SHA-256 does not match its own
+  receipt and the on-disk patch is newer than the receipt's after-hashes
+  (recorded as `fnd_0mx33iwkke7spkdzz`); the installed payload matches the
+  *on-disk* patch. Provenance is therefore receipt-inconsistent, not
+  payload-ambiguous.
+- No per-token latency distribution, GPU-side kernel timing, or Metal System
+  Trace exists in the Runtime. Attribution here is wall-clock phase timing plus
+  synchronised region timing, and it is labelled as such.
+- Page-cache state, SSD temperature and the shared Metal compiler cache make
+  long-context first-call numbers noisy; §4 states the cache state for every
+  number, and no first-call number is used for an attribution claim.
+
+### 1.5 Candidates that should explicitly not be pursued
+
+- **Replacing the custom packed-attention kernels with MLX
+  `mx.fast.scaled_dot_product_attention`.** Measured on this host: MLX 0.32.2
+  rejects head_dim 512 outright, and 0.32.5 still rejects the shape because
+  `query_len × GQA = 64 > 32`. The upstream `TK=4` register-spill fix (`#4941`)
+  is unreachable for 64 query heads / 1 KV head. There is nothing to migrate to.
+- **Adopting "native FP8" as a new capability.** The Runtime already runs
+  `mx.quantized_matmul(..., mode="mxfp8")` on E4M3 weights with row-replicated
+  E8M0 scales; MLX has no FP8 MMA, so a "native FP8" rewrite cannot reduce
+  arithmetic. The remaining FP8 leaf opportunity is shape coverage, not a new
+  compute path.
+- **Batching / multi-sequence serving, paged-cache redesign, distributed or
+  heterogeneous prefill, M5-NAX kernels, MTPLX/Splash integration, and a second
+  scheduler.** Either architecturally excluded, hardware-excluded (NAX requires
+  M5-class), or no evidence they reach this model.
+- **Re-quantising the checkpoint or changing the numerical profile.** No
+  measured bottleneck requires it and it would break checkpoint fidelity.
+
+## 2. Identities, configuration and scope
+
+| Item | Value observed in this investigation |
+| --- | --- |
+| Repository | `/Volumes/SDXC-512/ds41f-mlx`, branch `performance-optimization` |
+| HEAD | `dbe2c880d22e275c98b9a135e5d4631a7f845a72` (2026-11-29), clean working tree |
+| Installed Runtime payload | `/Volumes/SDXC-512/ds41f-1017`, `ds41f-mlx==0.23.0`; **all 115 installed `ds41f_mlx/*.py` files are byte-identical to HEAD** |
+| Dependency identity | `1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545` (`mtp_identity.inspect`, PASS) |
+| oMLX | 0.7.0, upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, production build with all four overlays (`compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy`) |
+| Recipe | 0.2.0, upstream `93b0fd229cc9ffa6b1a8c63d42b0bf741bbec170` + native-semantic-boundary patch |
+| MLX / mlx-lm | 0.32.2 / `0.31.4.dev132+g94cdcae13` |
+| Python | 3.13.15 |
+| Checkpoint | `/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017`, revision `1bae0e1088993b9b82de08f59de5be5a34e42170`, 48 shards, 510,296,708,312 bytes |
+| Numerics | `flash-1017-pre-woa-fp8-v1` |
+| Profile | `mtp-serving-v1`, MTP ON, DSpark ON, native GLM distribution, `max_live_sessions=16`, `max_active_generations=1` |
+| Host | Mac Studio, Apple M3 Ultra, 32 cores, 549,755,813,888 B, macOS 26.5.2 (25F84), GPU family `applegpu_g15d` |
+| Measurement instance | installed payload re-served on `127.0.0.1:8100` through the production `create_app`, trace endpoint enabled; the Production Runtime on `:8000` was not reconfigured for the matrix (see §4.4 for the incidental stop and restart) |
+
+Serving is single-active: `max_active_generations = 1`, so no concurrent-request
+throughput dimension exists to measure. Concurrency was checked (see
+[§4.6](#46-concurrency-multimodal-and-mtp-off)) rather than benchmarked.
+
+## 3. Phase A — Current architecture and execution paths
+
+This section is limited to what determines performance. Anchors are
+`path:line`; the full structural description remains owned by
+[architecture](architecture.md).
+
+### 3.1 Request path
+
+`LocalBoundary` (`serving/mtp_public.py:117`) admits the route, assigns the
+request id and takes one preparation lease. `prepare_request`
+(`serving/server.py:87`) performs Recipe conversion, rendering and encoding,
+then `resolve_capacity`. `ProductionMTPBackend.ordinary_response`
+(`serving/production_mtp.py:588`) enqueues into `ProductionScheduler`
+(`production_mtp.py:397`), which is the *only* scheduler: it subclasses the
+pinned oMLX `Scheduler` with `max_num_seqs=1` and never calls `super().step()`.
+`_schedule_waiting` (`production_mtp.py:79`) performs the paired-cache lookup,
+then `_start` (`serving/internal_mtp.py:199`) runs prefill, `_next`
+(`internal_mtp.py:354`) drives one canonical token per call, `_settle`
+(`internal_mtp.py:409`) performs quiescence and canonical settlement, and
+`_retire` (`production_mtp.py:234`) publishes the paired checkpoint.
+
+### 3.2 Prefill: P6/P7
+
+- The engine is `prefill_fp8_mlx/p6_append.py:DeferredPrefillAppend`
+  (`:164`); `execute_all` (`:277`) walks `plan.segments` and
+  `block_runner.py:OfficialFP8MLXBlockRunner.execute_batch` (`:117`) executes
+  commands. `block_runner.py:234` is the only call site of a model layer:
+  `layer(h_chunk, pre_chunk, cache, shared, absolute_start, image_mask)`.
+  The donor `LanguageModel.__call__` whole-prefix loop is **not** used.
+- Geometry (`p6_append.py:23-29`): carry capacity 16,384; encoder tile 8,192;
+  round 2,048; final-tail threshold 8,192. Segments are
+  `ENCODER_SOURCE_ONLY` / `FINAL_ENCODER_DECODER` / `ORDINARY_COMPLETE_RANGE`.
+  A 16,384-row segment issues 2 × 8,192 `ENCODE_ROWS` per layer. Layers 20–39
+  in a completing segment run a compact cone: layer `l` sees
+  `q = 1 + (39 − l) × 127` query rows and `q + 127` input rows (layer 20:
+  2,414 / 2,541).
+- `planner.py` supplies types only (`SweepPlanner` has no production caller);
+  `executor.py` contributes `PrefillExecutionSetup` only; `tile_carry.py` is
+  inactive unless `DS41F_P8_TILE_NATIVE_CARRY` is set; `p8_optimizer.py` is off
+  unless `DS41F_P8_OPTIMIZER` is set.
+- **P7 overlap** is enabled unconditionally by the production loader
+  (`internal_mtp.py:84`, `_p7_enable_overlap = True`). It splits Engram work
+  into 2,048-row microtiles, publishes the current tile with `mx.async_eval`
+  and submits the *next* tile's row prefetch while the current tile is on the
+  GPU (`p7_scheduling.py:399-418`, `:241-250`).
+- **P5 handoff** (`prefill_fp8_mlx/handoff.py:214`) validates the sealed P6
+  commit (40 layers × 7 slots, 3 rings, frontier equality, zero replay), then
+  transfers the same `live_cache` to the generation session and forwards the
+  held-out terminal token once. It copies no tensor.
+- The production request also runs a 128-row tap tail for DSpark ring
+  initialisation when the prompt exceeds the 8,192-row final-tail threshold
+  (`internal_mtp.py:245-253`, `production_mtp.py:483-494`).
+
+### 3.3 Decode: DSpark MTP verify cycle
+
+- `OMLXMTPGenerationSession.next_token` (`runtime/mtp_lifecycle.py:507`) calls
+  `BatchGenerator.next()` and then `mx.synchronize(generation_stream)` — one
+  host synchronisation per emitted token.
+- Inside a cycle (`omlx/patches/mlx_lm_mtp/batch_generator.py:3992`
+  `_run_verify_cycle_chain`): drafts are proposed by `_dspark_next_drafts`
+  (`:2884`) through the three DSpark layers with
+  `depth = min(controller.cur, dspark_block_size) = ≤5` (`:2903-2904`);
+  `AcceptanceDepthController.cur = min(max_depth, accepted + 1)`
+  (`deepseek_v41/mtp.py:7-27`) so the width adapts after every cycle.
+  `inputs = concatenate([next_main, drafts])` (`:4032`) → one target forward of
+  `k+1` rows (`:4043`) → in-graph greedy acceptance (`:4099-4114`) → one host
+  sync per cycle → `mtp_partial_rollback` (`deepseek_v41/mtp.py:104-160`) on a
+  partial accept.
+- Instruments (`_MtpStats`, `batch_generator.py:763-795`): `backbone_ms`
+  (target verify forward incl. sync), `mtp_head_ms` (draft), `sample_ms`,
+  `cache_ops_ms` (trim/rollback), plus accept/depth counters. These are
+  accumulated per request into `trace['mtp_stats']` (`internal_mtp.py:429`).
+- `trace['decode_s']` accumulates the wall time of every `next_token` call
+  (`internal_mtp.py:356-361`), i.e. it is an amortised per-token time that
+  includes whole verify cycles and excludes prefill, terminal bootstrap,
+  settlement and HTTP delivery.
+
+### 3.4 Attention dispatch (the Runtime does not use MLX SDPA)
+
+`omlx/patches/deepseek_v41/language.py:341-362` chooses:
+
+- **rows > 8** and native symbol available → the GLM-bundle Metal kernel
+  `deepseek_v41_packed_attention` (verified present at run time: all five
+  `glm_moe_dsa` symbols resolve). This is every 8,192-row encoder tile and the
+  layer 20–38 decoder cones.
+- **rows ≤ 8** (decode and verify) → `kernels.packed_sparse_attention`
+  (`model_execution/kernels.py:345`), which for BF16 queries returns
+  `rounded_packed_attention` (`packed_attention.py:365`). That selects
+  `_mma_attention` when `window_slots + pooled_slots ≥ 512`, `_fused_attention`
+  when ≤ 2,048, and a split score/value/merge path otherwise. At decode,
+  `window_slots = min(C,128) = 128` and
+  `pooled_slots = min(index_topk, C/ratio) = ≤ 512`, so width is capped at
+  640 slots regardless of context.
+- `mx.fast.scaled_dot_product_attention` is never called on the target path.
+  It is used only by the vision tower (`model_execution/vision.py:60`) and by
+  the DSpark draft attention (`deepseek_v41/dspark.py:50`).
+
+Packed formats: window KV FP8 → `head_dim + head_dim/32 = 528` B/row;
+compressed KV FP4 group 16 → 288 B/row; index keys FP4 → 72 B/row.
+
+### 3.5 MoE, Hyper-Connections, Engram
+
+- **MoE** (`language.py:615-661`): 384 routed experts, top-6, one shared expert,
+  experts stored **MXFP4 (E2M1), group 32**. Gate scores are FP32
+  (`sqrtsoftplus`, `noaux_tc`, topk-normalised, × 1.5). Activation
+  quantisation is hoisted before route replication (`:628-630`). Rows ≥ 32 and
+  ≥ 64 routes take the sorted path: `argsort` routes, native
+  `deepseek_mxfp4_gather_qmm_pair_concat_blocks` for gate+up, a fused
+  SwiGLU+quantise kernel, native `deepseek_mxfp4_gather_qmm_blocks` for down,
+  and a fused `v41_unpermute_reduce` combine (`routing.py:30-55`). Rows < 32
+  (decode/verify) take `Expert.__call__`'s short path (`:399-466`) with three
+  `mx.gather_qmm` calls plus the native fused epilogue
+  `deepseek_v41_grouped_expert`.
+- **Hyper-Connections** (`model_execution/hyper_connection.py`): `hc_mult = 4`
+  residual streams; all mix weights, `post` and `comb` are FP32; Sinkhorn is a
+  Metal kernel over 4×4 matrices with **20 iterations** baked as a template
+  constant (`:52-71`), one threadgroup per row. `hc_pre_norm` and `hc_post`
+  are fused kernels; the HC *projection* is fused only when
+  `x.shape[1] ≥ 256` (`language.py:688-705`), i.e. prefill only. Decode uses a
+  compiled einsum path plus the serial Sinkhorn.
+- **Engram** (`model_execution/engram.py`, `storage.py`): two layers
+  (`engram_layer_ids = [1, 14]`), tables on the external SSD. Reads are
+  `mmap` random gathers through a NumPy advanced index (`storage.py:152`), not
+  per-row `pread`; a page warmer uses `os.pread` on up to 48 threads only when
+  `rows > 128` (`PAGE_PREFETCH_MIN_ROWS`) and deduplicates *pages*, never rows.
+  Warm-row reuse is a **single pending slot** per embedding
+  (`storage.py:322-331`) plus one 16 MiB prefetch slot
+  (`EngramPrefetch.submit` refuses above `PREFETCH_BYTES`). P7 overlaps the
+  next 2,048-row microtile's prefetch with the current tile.
+
+### 3.6 Cache and paired checkpoints
+
+`PairedCheckpointAuthority` (`serving/paired_checkpoint.py:190`) builds
+`PagedCacheManager(block_size = context_tokens, max_blocks = 19)`. Because
+`context_tokens = min(max_position_embeddings, 1,048,576)`, **the paged block
+grid can never match** (`num_full_blocks = len(tokens) // block_size = 0`), and
+every hit is served by `_match_tail_block` against the single tail block each
+`publish` registers, with `_TAIL_INDEX_PER_PARENT = 8`
+(`omlx/cache/paged_cache.py:80-81,1209-1265`). A paired payload is 40 target
+caches × 7 slots + 3 DSpark rings; `capture`/`restore` materialise a full copy
+of every non-`None` array plus ring keys and `mx.eval` them
+(`paired_checkpoint.py:102-124`). `cached_tokens` is the restored paired prefix
+length, capped at `len(prompt) − 2`. Eviction is LRU over the free queue with
+ref-count protection by session leases.
+
+### 3.7 What is reachable, and what is not
+
+| Claim in earlier records | Current status |
+| --- | --- |
+| "Four overlays are the delivered deltas" | True **in the installed payload**. The repository `.venv` oMLX has none of them; do not measure against it. |
+| "Native GLM acceleration is the M3 default" | True and load-bearing: all five `glm_moe_dsa` symbols resolve, so prefill attention and both MoE gather paths are native kernels. |
+| "`packed_sparse_attention` returns rounded packed implementation for BF16" | True and still the decode/verify path (§3.4). |
+| "Standard-OFF is retired" | True: `serve.py` accepts only `mtp-singleton-v1` and `mtp-serving-v1`; there is no MTP-OFF serving profile. |
+| "Pre-0.7.0 backlog closed" | Not re-audited here; the four overlays are present, which is the observable that matters. |
+
+
+## 4. Phase B — Measured baseline
+
+### 4.1 Methodology
+
+The measurement reuses the existing infrastructure instead of adding a framework:
+
+- **Prompt construction, streamed timing and metric definitions** are the
+  unmodified upstream oMLX 0.7.3 external benchmark
+  (`artifacts/omlx-external-benchmark/run.py` provenance:
+  `jundot/omlx@17fce1d939f65a3cb92616862710c3007ea32b95`). The driver calls
+  `_generate_external_prompt`, `_warmup_prompt_tokens` and
+  `ExternalAPIClient.stream_chat_completion` and nothing else is reimplemented.
+- **One deliberate difference from the published 2026-11-01 reference**:
+  generation length is **512** tokens (as this investigation requires) instead
+  of 128, and each context is exercised three ways — `cold` (unique
+  `BENCH-<uuid>` prefix, no compatible cache), `warm` (the byte-identical
+  request again, i.e. a full paired-prefix hit) and `continue` (the same prompt
+  plus one assistant/user turn, i.e. a real continuation with a short suffix).
+- **Server-side phases** are read from the Runtime's own settlement trace
+  (`trace`, including `mtp_stats`) captured in-process, not inferred from HTTP.
+  The measurement instance serves the *installed production payload* through the
+  production `create_app` on `127.0.0.1:8100`; Production on `:8000` was not
+  restarted or reconfigured.
+- **Settings**: Chat Completions, `reasoning_effort: none` (Thinking OFF),
+  temperature 0, no tools and no stop sequences, single active request, model
+  already loaded and idle. MTP ON (the only supported profile).
+  `context_profile = code_python`, approximate 4 chars/token, so actual prompt
+  token counts are reported (2,287 / 8,308 / 31,032 / 121,763 / 184,988) and
+  never the requested targets.
+- **Not measured here**: per-token latency distribution (the Runtime keeps only
+  the sum), GPU-side kernel time, Metal System Trace, and per-process wired
+  memory. `mx.get_peak_memory()` is only available in-process, so peak figures
+  below are process RSS sampled at 200 ms, which is a different quantity.
+
+Raw evidence: `artifacts/performance-roadmap-20261130/client-results.json`
+(HTTP view), `server-traces.jsonl` (Runtime traces),
+`runtime-evidence/server-samples.jsonl` (process samples), `identity.json`.
+
+### 4.2 TTFT, prefill throughput and the paired-hit path
+
+| Requested context | Actual prompt | Generation | Cold TTFT | Cold prefill tok/s | `p5_handoff` | Warm TTFT | Cached tokens | Gen tok/s (cold / warm) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2K | 2,287 | 512 | 5.816 s | 403.7 | 0.060 s | 0.201 s | 2,285 | 27.06 / 27.52 |
+| 8K | 8,308 | 512 | 20.072 s | 426.3 | 0.058 s | 0.214 s | 8,306 | 26.67 / 26.96 |
+| 32K | 31,032 | 512 | 43.500 s | 720.1 | 0.068 s | 0.260 s | 31,030 | 26.85 / 27.73 |
+| 128K | 121,763 | 512 | 169.728 s | 720.3 | 0.071 s | 0.387 s | 121,761 | 23.70 / 24.34 |
+| 200K | 184,988 | 512 | 261.768 s | 708.5 | 0.091 s | 0.462 s | 184,986 | 22.69 / 23.24 |
+
+Continuation (13-token genuine suffix over a restored pair):
+TTFT 0.379 / 0.378 / 0.433 / 0.538 / 0.635 s and delivered generation
+23.3 / 22.3 / 22.4 / 24.6 / 22.2 tok/s at the same five contexts.
+
+Observations that drive the rest of this document:
+
+- **`prefill_handoff_s / TTFT` = 98.6 %, 99.5 %, 99.7 %, 99.9 %, 99.7 %.** Cold
+  TTFT *is* the P6 sweep. Request preparation (Recipe convert/render/encode),
+  lookup and queueing are together 0.1–1.4 % of a cold request.
+- **Prefill throughput has a 1.69× step between 8K and 32K.** 2K and 8K run at
+  403.7 / 426.3 tok/s while 32K–200K run at 708–720 tok/s. §5.1 shows it is work
+  volume: the five measured lengths need 40.0 row-layers per prompt token at
+  2,287 and 8,308 against 21.1 / 21.4 / 20.7 at the three long ones, at a flat
+  58.7–68.3 µs per row-layer. The step follows two planner/tap-reservation
+  thresholds (8,322 and 24,706 tokens) rather than prompt length, and the ratio
+  oscillates between them, so only measured points are quoted.
+- **A full paired hit removes 99.7 % of prefill**: TTFT falls to 0.20–0.46 s and
+  `cached_tokens = prompt − 2`. What remains is `paired_restore_s` (1–14 ms),
+  a two-token suffix append (58–80 ms), `p5_handoff_s` (54–85 ms) and request
+  preparation (14–185 ms, growing with context because Recipe re-encodes the
+  whole conversation: `recipe_encode_s` 2.5 ms at 2K → 163 ms at 200K).
+- **The absolute numbers are 6–11 % slower than the 2026-11-01 reference**
+  (32K: 806 → 720 tok/s prefill, 29.7 → 26.85 tok/s decode). The reference used
+  128-token generations and a process that had already compiled those shapes;
+  this run uses 512-token generations on a fresh process. The difference is
+  recorded, **not attributed**, and no regression claim is made.
+
+### 4.3 Decode: where the 36.5–43.3 ms per token goes
+
+`decode_s` is the Runtime's own accumulator around `owner.next_token(
+transport_delivered=False)` (`internal_mtp.py:359-361`). It therefore contains
+**only** the per-token native call and its host bookkeeping: **no queueing, no
+transport, no delivery**. The `mtp_stats` counters are cumulative per request
+and are divided by `cycles` below; the last column is what is left of `decode_s`
+after the four counters, per token.
+
+| Context | tok/s | Tokens per verify cycle | `backbone_ms` per cycle | `mtp_head_ms` per cycle | `sample_ms` per cycle | `cache_ops_ms` per cycle | `backbone` share of `decode_s` | Unattributed inside `next_token` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2K | 27.06 | 2.56 | 82.5 ms | 3.25 ms | 0.20 ms | 0.41 ms | 87.8 % | 2.9 ms/token |
+| 8K | 26.67 | 2.52 | 82.5 ms | 3.17 ms | 0.21 ms | 0.37 ms | 87.8 % | 3.0 ms/token |
+| 32K | 26.85 | 2.73 | 86.1 ms | 3.43 ms | 0.22 ms | 0.38 ms | 85.8 % | 3.7 ms/token |
+| 128K | 23.70 | 2.52 | 86.0 ms | 3.40 ms | 0.22 ms | 0.41 ms | 81.8 % | 5.9 ms/token |
+| 200K | 22.69 | 2.49 | 86.2 ms | 3.47 ms | 0.22 ms | 0.41 ms | 79.7 % | 7.1 ms/token |
+
+(Including the three continuation requests, the observed range is 76.1–87.8 %.)
+
+Three properties matter more than any single number:
+
+1. **The target verify forward is 80–88 % of `decode_s`.** Drafting is
+   3.2–4.6 %, sampling 0.2 %, rollback/trim 0.35–0.43 %. Optimising draft cost,
+   sampling or rollback cannot move decode throughput materially; optimising the
+   verify forward or the unattributed host time could.
+2. **`backbone_ms` per cycle is nearly constant (82.5 → 86.2 ms, +4.5 %) while
+   context grows 80×.** Attention width is capped at 640 slots (§3.4), so long
+   context does not make the pass itself dramatically slower. The term that does
+   grow is the unattributed inside-`next_token` time (2.9 → 7.1 ms/token), whose
+   cause is **not** identified in this trace.
+3. **Each emitted token is one full 40-layer host-synchronised forward divided by
+   the acceptance depth.** 2.5 tokens per pass is the only reason decode is
+   22–27 tok/s rather than ~10–12.
+
+### 4.4 Memory
+
+The Runtime's own loader reports the fixed footprint of the model:
+**1,151 tensor groups, 221.2 GiB of tensors, 223.3 GiB active, 3.1 GiB cached**
+(oMLX `loading` log). The two Engram tables (~203 GB, shards 47–48) stay on the
+external SSD and are read on demand, so they are not part of that figure.
+
+Process RSS sampled every 200 ms, peak within each request:
+
+| Case | Peak process RSS |
+| --- | ---: |
+| process just after load | 20.0 GB |
+| 2K cold → warm | 10.6 GB |
+| 8K cold | 16.0 GB |
+| 32K cold | 25.8 GB |
+| 128K cold | 50.6 GB |
+| 200K cold | 63.7 GB |
+
+RSS is *lower* than the 223 GiB MLX-active figure because weight arrays are
+backed by the checkpoint's file mapping: only touched pages are resident, and
+they are evictable. RSS is therefore neither an allocation ceiling nor a
+`mx.get_peak_memory()` substitute. No swap was recorded during the baseline
+(`vm.swapusage` total 1,024 MB, used 0 at start and at the end of the matrix).
+
+**Operational note.** A second model instance was used for the probes and a
+third for the prefill attribution. During that period both the measurement
+instance and the Production Runtime stopped (~19:15 JST); no crash report, no
+jetsam record and no swap growth were found, and the production Runtime was
+restarted and verified ready. The measured matrix had already completed. This
+investigation does **not** attribute the stop, but it does mean that running
+several full model instances concurrently on this host is not an operation this
+document recommends, and any future measurement campaign should serialise
+instances. See §9.4.
+
+### 4.5 Comparison with the historical reference, per dimension
+
+| Dimension | Result |
+| --- | --- |
+| 2K / 8K / 32K / 128K / 200K | Measured, 512-token generation (§4.2) |
+| Thinking OFF | Yes, `reasoning_effort: none` throughout |
+| MTP ON | Yes (only supported profile) |
+| MTP OFF | **Not available**: `serve.py` rejects every profile except `mtp-singleton-v1` and `mtp-serving-v1`; the Standard-OFF executor is retired. No row-count probe substitutes for it: the one-row figure available is a different code path (§5.2, §5.5), and comparing it with a decode token compares two paths. WP-1's forced-depth sweep on the verify path is the intended substitute. |
+| Cold | Yes (`BENCH-<uuid>` prefixes, `cache_outcome: no_candidate`) |
+| Warm | Yes (`cache_outcome: restored`, full hit) |
+| Continuation | Yes (13-token suffix, `restored`) |
+| Concurrency | Single-active by design; checked in §4.6 |
+| Multimodal | Checked in §4.6 |
+| Tool-carrying request | Checked in §4.6 |
+
+### 4.6 Concurrency, multimodal, tool carry and MTP-OFF
+
+Measured against the restored Production Runtime on `127.0.0.1:8000`
+(`client-extras.json`), after the baseline matrix had completed:
+
+| Case | Result |
+| --- | --- |
+| **Two simultaneous 2K requests**, 64 tokens each | Serialised by the single-active scheduler. Request A: TTFT 8.48 s, generation 2.51 s, end-to-end 10.99 s. Request B: TTFT 11.16 s, generation 2.44 s, end-to-end 13.60 s, `cached_tokens = 2,288`. Total wall 13.60 s for both. B's TTFT contains A's whole prefill; B then found the pair A published. **There is no concurrent throughput dimension**; a queued request's TTFT is charged with its predecessor's prefill. Both TTFTs are also inflated by first-request effects after a restart — compile state and cache warmth both differ from the baseline, and the split between them is not measured (the baseline's equivalent cold TTFT was 5.82 s). |
+| **Tool-carrying request** | The first `bench_extras.py` attempt built a `tools` array and never transmitted it (the upstream client's `stream_chat_completion` accepts only messages/max_tokens/temperature), so its 2.93 s figure is an ordinary request that merely *mentions* a tool. A later controlled raw-SSE contrast (`tool_contrast.py`, same user text, only `tools` differing) cannot serve as an overhead measurement either: rendering one function schema changed the prompt from 1,160 to 1,428 tokens and the model terminated after 40 tokens with a tool call instead of 64, so prompt length and output length both differ. **No tool-overhead claim is made.** The observable effect is that a tool schema costs prompt tokens (measured +268 here). |
+| **Multimodal**, one 1280×720 PNG + ~4,096 text tokens, Messages, non-streaming | HTTP 200, `input_tokens = 5,099` (≈1,024 image tokens), 32 output tokens, wall 13.62 s. The wall time is the 5,099-token prefill at the measured ~400 tok/s plus image encoding; the image adds ≈1K prompt tokens, not a separate cost class. |
+| **MTP OFF** | Not obtainable — see §4.5. |
+
+The multimodal case adds no new bottleneck class — it is the same prefill and
+decode path with ~1K more prompt tokens. For tools, only the prompt-token cost is
+measured; per-request tool overhead is an open question, not a measured zero.
+
+
+## 5. Phase C — Bottleneck map
+
+Each entry states the measured contribution, the evidence, the condition under
+which it becomes significant, and the confidence. Contributions are **shares of
+the phase named**, not of end-to-end latency; §5.7 converts them with Amdahl's
+law for the two workloads that matter.
+
+### 5.1 Prefill: the whole 1.69× step is work volume
+
+| | |
+| --- | --- |
+| Path | `p6_append.P6AppendPlanner.plan` (`p6_append.py:527-561`), `_segment_commands` (`:579-628`), and the production tap-tail reservation `production_mtp._prefill_tap_start` (`:483-492`). |
+| Measured | Prefill throughput 403.7 / 426.3 tok/s at 2K / 8K against 720.1 / 720.3 / 708.5 tok/s at 32K / 128K / 200K. |
+| Work profile | Planned row-layers **per prompt token**: **40.0** at 2,287 and at 8,308; **21.1 / 21.4 / 20.7** at 31,032 / 121,763 / 184,988. Measured cost **per row-layer**: **62.0 / 58.7 / 65.9 / 64.9 / 68.3 µs** — flat across an 80× context range. |
+| Mechanism | The planner only defers (`ENCODER_SOURCE_ONLY`, which skips the layer 20–39 cone for its whole span) when the append has ≥ 16,384 rows *and* ≥ 8,192 remain. Below that, an append of ≥ 8,192 rows uses `FINAL_ENCODER_DECODER` (20 encoder layers plus a per-layer cone) and anything shorter uses `ORDINARY_COMPLETE_RANGE`, i.e. all 40 layers over every row. Production additionally reserves a 128-row DSpark tap tail whenever `len(ids) − 2 ≥ 8,192`, so the bulk append is `len(ids) − 130` rows. |
+| Segment-mode thresholds (planner, no model) | The **first** append switches mode at two points: `n = 8,322` (ordinary → `FINAL_ENCODER_DECODER`) and `n = 24,706` (cone → deferred `ENCODER_SOURCE_ONLY`). Both follow from the tap reservation and the 8,192-row cone gate, and both are step changes, not smooth trends. |
+| What the ratio does **not** do | Row-layers per token is not constant inside those intervals: trailing appends can still be ordinary, so it oscillates. Confirmed by the planner at the review's counterexamples: **16,514 tokens → 21.77** and **41,089 tokens → 24.70**, i.e. outside any band implied by the five measured points. Only the measured points and the `boundary_scan` array in `prefill-work-profile.json` should be quoted; no interval-wide claim is made. |
+| When significant | Every prompt below ~8,322 tokens — the ordinary agent turn — pays 40.0 row-layers per token (verified by the boundary scan at 2,287 / 4,000 / 6,000 / 8,000 / 8,321), against 20.5–24.7 at the ≥24,706 scan points. The 8,322 boundary is a one-token-wide cliff: at 8,321 tokens the plan is ordinary, at 8,322 it is a cone. |
+| Confidence | **High** for the work profile, the per-row-layer rate and the thresholds (planner-derived and consistent with five measured prefill times). |
+
+The earlier draft of this section claimed an "8K efficiency dip" of 100 µs per
+row-layer. That was an artifact: the probe compared `(n − 2) − 128 >= 8192`
+instead of Production's `prompt_capture − frontier >= 8192`, so for 8,308 tokens
+it measured a `FINAL_ENCODER_DECODER` plan (195,131 row-layers) while Production
+runs three ordinary appends (332,280 row-layers) at 58.7 µs each. With the
+production rule there is **no dip**: 2K and 8K both run at ~40 row-layers per
+token with the same per-row-layer cost, and the whole 1.69× throughput step is
+work volume. The probe condition and the profile are corrected
+(`prefill-work-profile.json` v2), and the region shares are relabelled
+probe-specific in §5.1a until re-measured on the production plan.
+
+### 5.1a Prefill composition (probe plan — not the production 8K plan)
+
+> **Scope warning.** These shares were measured on the probe's
+> `FINAL_ENCODER_DECODER` plan for 8,308 tokens. Production does **not** use that
+> plan at this length: it runs three ordinary appends (§5.1). The shares
+> therefore describe the kernel mix of a **cone-mode** prefill, and are kept as
+> probe-specific values until re-measured on the production plan. Two
+> consequences are nonetheless robust in direction: the MoE gather is the largest
+> arithmetic term under either plan, and Engram row reads are negligible (its
+> two layers read the same 8,192 rows under an ordinary plan, so its share can
+> only fall as the denominator grows). The attention share is *not* portable:
+> an ordinary plan runs layers 20–39 over 8,192 rows instead of small cones, so
+> attention would take a materially larger share.
+
+Region timing on the probe plan (one 8,192-row `FINAL_ENCODER_DECODER` segment
+plus 114-row and 1-row completions), **total 22.91 s inside that run**. There is
+no wrapped/unwrapped control for the *same* plan — 19.49 s is Production's
+`all-ordinary` `suffix_append_s`, a different plan and a different request — so
+the wrapper's inflation is **not quantified** here. The absolute shares are
+therefore upper bounds for dispatch-heavy regions on the assumption (unverified)
+that the wrappers inflate all regions similarly; a controlled run that toggles
+only the wrappers on the same input and plan is the way to validate the
+ordering:
+
+| Region | Exclusive share | Note |
+| --- | ---: | --- |
+| MoE routed experts | **41.1 %** | of which the native `mxfp4` gate+up pair-concat gather is 25.8 % and the down gather is 14.1 % |
+| Attention | **20.7 %** | of which the native packed-attention kernel is only **7.7 %**; the other ~13 % is packing/RoPE/quantise glue around it |
+| MoE routing / combine / shared expert | 13.8 % + 3.9 % + 1.3 % | sorted-route `argsort`, gather, fused combine, shared expert |
+| Block-level HC | 3.3 % | fused pre-norm/post/projection (projection only at ≥256 rows) |
+| Indexer | 0.7 % | |
+| **Engram row reads** | **0.1 %** (0.032 s, 12 calls) | P7 microtile overlap plus a warm page cache make storage I/O irrelevant on this workload |
+| Unattributed (segment setup, embedding, hasher, publications, Python) | ~14 % | |
+
+Two conclusions change the earlier plan of record: **Engram storage I/O is not
+a performance bottleneck** for an 8K prompt on this host, and the attention
+*kernel* is not where prefill time goes — the work around it is larger than the
+kernel itself. MoE gather-QMM is the only large arithmetic term.
+
+### 5.2 Decode: the verify pass dominates; its internal split is open
+
+| | |
+| --- | --- |
+| Path | `_run_verify_cycle_chain` → one target forward over `k+1` rows (`batch_generator.py:4032-4054`) → `BatchGenerator.next()` + `mx.synchronize` per emitted token (`mtp_lifecycle.py:507-516`). |
+| Measured | `backbone_ms` per verify cycle = 82.5 / 82.5 / 86.1 / 86.0 / 86.2 ms at 2K / 8K / 32K / 128K / 200K, i.e. **79.7–87.8 % of `decode_s`** on cold requests. Draft 3.2–3.5 ms (3.2–4.6 %), sampling 0.20–0.22 ms, rollback/trim 0.35–0.43 %; the unattributed rest inside `next_token` is 2.9–7.1 ms per token. |
+| Evidence | §4.3 table from `mtp_stats`, which the Runtime accumulates itself. |
+| What is *not* measured | How that 82.5–86.2 ms splits between per-row work (expert reads, projections) and per-pass fixed cost (dispatch chain, host submission, synchronisation). `backbone_ms` contains both. |
+| The tempting cross-path comparison, and why it fails | A one-row append through the **P6 prefill** path costs 58 ms at 2K rising to 80 ms at 200K (§5.5). It is not the same path as the BatchGenerator verify forward: P6 runs `block_runner` layer calls with its own segment tensors and a final publish, while verify runs a captured 40-layer forward on a batch cache and returns logits for `k+1` positions for in-graph acceptance. Subtracting them (82.5 − 58 = 24.5 ms) mixes two code paths and cannot be decomposed into "dispatch" and "per row". |
+| Consequence | Decode throughput is set by *how many tokens one pass settles* and by the pass cost. Both candidate levers — more rows per pass, fewer dispatches per pass — depend on the missing split, which WP-1 measures with a forced-depth sweep on the **same** verify path. |
+| When significant | Always; it is the whole steady-state decode cost. |
+| Confidence | **High** that the pass dominates (instrumented, five contexts, consistent). **Low** for any statement about row scaling or bandwidth: "extra rows are cheap", "not bandwidth-bound" and "1.45 ms per layer of dispatch" are **hypotheses**, not results. |
+
+### 5.3 MTP draft execution is not a bottleneck
+
+| | |
+| --- | --- |
+| Path | `_dspark_next_drafts` (`batch_generator.py:2884-2955`), one parallel pass over `anchor + (width−1)` noise positions through three DSpark layers. |
+| Contribution | 3.17–3.47 ms per cycle = **3.5–4.0 %** of decode. |
+| Evidence | `mtp_stats.mtp_head_ms / cycles`, §4.3. |
+| Condition | Becomes relevant only if draft width were raised by an order of magnitude, or if MTP were run at speculative-width 16–32. At the current adaptive depth (≤5) it is not worth optimising. |
+| Confidence | High (instrumented). |
+
+### 5.4 Long-context decode: what is and is not shown
+
+| | |
+| --- | --- |
+| Path | `Indexer.__call__` (`deepseek_v41/language.py:179-243`) on `index_source_layer_ids = [2, 8, 14, 20, 24, 28, 32, 36]`. Layers 2/8/14/20 call `packed_index_topk` over the whole compressed key history (`C/ratio` packed FP4 keys); layers 24/28/32/36 call `packed_index_scores` over the 2,048 × 8 = 16,384 candidates published by layer 20. This is the only O(C) work per decode pass in the layer stack. |
+| Attention geometry | `window_slots = min(C,128) = 128` and `pooled_slots = min(index_topk, C/ratio) ≤ 512`, so `rounded_packed_attention` always runs at ≤ 640 slots and selects the MMA kernel (`packed_attention.py:365-371`). The attention kernel's *width* is therefore context-independent by construction; its cost is not separately timed. |
+| Measured | Between 2K and 200K, `backbone_ms` per pass rose 82.5 → 86.2 ms (+4.5 %) and the time inside `next_token` not covered by the four counters rose 2.9 → 7.1 ms per token. Decode throughput fell 27.1 → 22.7 tok/s. |
+| What that does **not** establish | Which mechanism produced either increase. The indexer is the only O(C) candidate in the layer stack, but it is not timed here; the residual is outside the layer stack entirely. An earlier draft attributed the majority of the long-context decode slowdown to "host/queue" and used the proximity of the 80 ms one-row P6 append to the 86.2 ms verify pass as indexer evidence; both are withdrawn — the first is outside the `decode_s` boundary (§5.7) and the second compares two paths (§5.2). The 86.2 ms is also an average over the adaptive verify depth, not a fixed six rows. |
+| When it matters | Only at ≥ 32K context, at the 5–8 % level, and only if the indexer turns out to be the cause. Not a first-order target. |
+| Confidence | Medium that attention width is context-independent (read from the dispatch guards); **none** on the size or cause of the long-context increase. |
+
+### 5.5 One-row pass cost (P6 prefill path — not the verify path)
+
+| | |
+| --- | --- |
+| Path | `DeferredPrefillAppend` with a one-row final segment: plan → `_make_segment_tensors` → 40 × `block_runner` layer calls → publication, then the P6 seal. |
+| Measured | **58.0 ms** at 2K rising to **80 ms** at 200K (`pp*.warm` `suffix_append_s`, whose last segment is one row). `p5_handoff_s`, which contains the terminal-token forward plus session/guard setup, independently gives 54–85 ms. |
+| What it supports | That a 40-layer pass over a single row costs tens of milliseconds, i.e. the Runtime pays a large per-pass cost that is not proportional to tokens emitted. That is why one verify pass can settle 2.5 tokens for a fraction more than a single token would cost. |
+| What it does **not** support | (a) a decode per-layer figure — this is the prefill path; (b) a fixed-vs-marginal split of the verify pass; (c) "≈1.45 ms per layer of dispatch". An earlier draft of this document derived all three; they are withdrawn (§9.4). |
+| When significant | It is the floor of every prefill suffix/tail segment and the reason a paired hit still costs 0.06–0.08 s of suffix work. |
+| Confidence | High for the measurement; **none** for extrapolating it to the verify pass. |
+
+### 5.6 Paired-cache reuse, settlement and delivery
+
+| | |
+| --- | --- |
+| Path | `_match_tail_block` lookup, `clone_pair` restore, two-token suffix append, P5 handoff, publication. |
+| Contribution | A full hit costs 0.201 / 0.214 / 0.260 / 0.387 / 0.462 s TTFT at 2K … 200K, of which `paired_restore_s` = 1–14 ms, `suffix_append_s` = 58–80 ms, `p5_handoff_s` = 54–85 ms and `request_prepare_s` = 14–185 ms (Recipe re-encodes the whole conversation: `recipe_encode_s` 2.5 ms → 163 ms). `prompt_replay = 0` and `full_cache_repack = 0` on every request: **no hidden recomputation was observed.** |
+| Structural note | `block_size = context_tokens = 1,048,576` (`paired_checkpoint.py:190-206`), so `num_full_blocks = 0` for every admitted prompt and all hits come from the single tail block registered per publish; `_TAIL_INDEX_PER_PARENT = 8`. The paged grid is therefore inert: this is a single-tail-block cache with 19 capacity slots, not a paged prefix cache. |
+| When significant | Only if the operator changes prompt prefixes so often that the tail block misses; on a hit the residual cost is dominated by the one-row tail pass and by Recipe re-encoding. |
+| Confidence | High (measured phases and zero replay/repack counters). |
+
+### 5.7 Unattributed time inside `next_token`
+
+| | |
+| --- | --- |
+| Contribution | `decode_s − (backbone + draft + sample + cache_ops)` = **7.9 % → 16.4 %** of `decode_s` from 2K to 200K, i.e. **2.9 → 7.1 ms per token**. |
+| Boundary | `decode_s` wraps `owner.next_token(transport_delivered=False)` only (`internal_mtp.py:359-361`). **Queueing, transport and delivery are outside it by construction**, so nothing here may be attributed to them. |
+| Nature | Whatever happens between `next_token` entry and exit that the four `mtp_stats` counters do not cover: the per-token canonical-history commit, `_bind_connection`, `semantic_guard` bookkeeping, `perf_counter` calls and the `BatchGenerator.next()` host path. The growth with context is consistent with per-token history work over a longer canonical list, but that is a hypothesis. |
+| How to attribute it further | A separate timer inside `next_token` (before/after the history commit and the connection bind), not this residual. |
+| Confidence | Medium — it is a residual and absorbs any instrumentation error. |
+
+### 5.8 Amdahl view: what each phase could buy
+
+For an agentic session the two dominant costs are **cold prefill** (TTFT) and
+**decode**. Applying Amdahl to the *measured* shares only — no cross-path
+inference — and stating the conditional for each row:
+
+| If we improved… | by | cold 32K turn | steady decode |
+| --- | --- | --- | --- |
+| Cold prefill (99.7 % of TTFT) | 1.3× | 43.50 s → 33.5 s (−23 %) | – |
+| The sub-8,322 all-ordinary path (40 → ~23 row-layers/token), 4K–8.3K only | 1.5–1.7× on prefill | 19.49 s → ~11.6 s at 8,308 (−41 %) if the existing cone could run there and held the measured rate; no estimate for 2K (detach offset negative) | – |
+| The verify pass (85.8 % of `decode_s` at 32K, 79.7 % at 200K) | 1.5× | – | 26.85 → 37.6 tok/s (+40 %) at 32K; 22.69 → 30.9 (+36 %) at 200K |
+| Tokens per pass (2.56 → 3.4) **at unchanged pass cost** | +33 % | – | +33 % — an upper bound that is only reachable if extra verify rows are nearly free, which WP-1 tests |
+| Draft cost (3.4 % share) | 2× | – | +1.7 % |
+| Rollback/trim (0.38 % share) | 2× | – | +0.2 % |
+| Unattributed inside `next_token` (7.9 % → 16.4 %) | 2× | – | +4.1 % at 2K, +8.9 % at 200K |
+
+Two properties of this table are the actual conclusion: **prefill is the latency
+problem and decode is the throughput problem**, and on the decode side only the
+verify pass and the unattributed per-token host time are large enough to be worth
+engineering. Whether the verify pass should be attacked by *more rows per pass*
+or by *fewer dispatches per pass* is decided by WP-1, not by this table.
+
+## 6. Phase D — Upstream opportunities assessed against this runtime
+
+Primary sources were read directly (clones under `/tmp/up`, GitHub API), and the
+two claims that decide the roadmap were re-verified on this host. Published
+vendor numbers are marked **(V)**; observations made here are marked **(M)**.
+
+### 6.1 D1 — Native block-scaled FP8
+
+**What upstream has.** MLX's only FP8 path is **MXFP8**: E4M3 weight bytes plus
+one `uint8` E8M0 scale per **32 consecutive elements along the last axis of each
+output row**. `quantization_params_from_mode` fixes `mxfp8 → group_size 32,
+bits 8`; there is no 2-D tile-scale API and no FP8 MMA on Apple GPUs — the
+`fp_qmm_t`/`fp_qmv` kernels dequantise a 32-element group into registers and run
+a BF16/FP16 simdgroup MMA with FP32 accumulation, so weights stay 1 byte per
+element in memory and no BF16 intermediate is materialised.
+
+**Layout mismatch and its bridge.** The official checkpoint stores **one E8M0
+per 32×32 tile**. Upstream mlx-lm carries the adapter for exactly this JSON
+signature (`quant_method=fp8`, `scale_fmt=ue8m0`, `weight_block_size=[32,32]`)
+in `_repack`: replicate each tile scale across its 32 output rows
+(`mx.repeat(scale, 32, axis=-2)`), keep the E4M3 bytes viewed as `uint32`, and
+load them as `mxfp8(32,8)`. That commit
+(`mlx-lm@94cdcae13`) **is the commit this runtime pins**, and the runtime's own
+`checkpoint.py:119-129` performs the same replication and validates the block
+shape before packing. The cost is scale bytes: 32× more scale entries than the
+checkpoint (3.125 % of weight bytes instead of 0.098 %), which is negligible
+against the 4-bit expert payload.
+
+**Verdict: there is no FP8 capability gap to close.** The Runtime already
+executes the official checkpoint through MLX's native MXFP8 quantized matmul;
+"adopting native FP8" would not replace any custom implementation, would not
+reduce arithmetic, and would not reduce weight traffic. Relevant *newer* MLX
+changes are shape/overhead work, not a new compute path:
+
+| Upstream | Mechanism | Reachability here | Assessment |
+| --- | --- | --- | --- |
+| MLX `#4712` `qmv_mma`/`qmv_nax` (v0.32.5) | weight-block-reusing GEMV for **6–16 rows**; `qmv_mma` runs on pre-NAX (M1–M4) | M3 yes for `qmv_mma`; 6-row verify is in range | **The one FP8-adjacent MLX change worth evaluating.** (V) mxfp8 batch-16 1.72× on M5 Max; local effect unmeasured. |
+| MLX `#4796` qqmm without global scale (v0.32.5) | accept already-quantised E4M3 activations, removing the separate round-trip kernel | M3 yes | Removes ~1 dispatch per projection per layer. Numerically requires the internal quantise to reproduce the pinned rounding; not established. Investigate. |
+| MLX `#4709` fast fp4→half dequant (v0.32.5) | half-precision loader in `fp_qmm_t` | M3 yes | Only if experts are consumed as MLX-layout fp4; local experts are mxfp4 group-32 — applies. Low risk, measure. |
+| MLX `#4353`/`#4376`/`#4756` E8M0 rounding and NaN decode | correctness of scale rounding and NaN round-trip | 0.32.2 has `#4353`; `#4756` is 0.32.5 | Not a performance item; the local pinned decoder intentionally maps reserved codes to ±480 (§pin note in `performance.md`). Do not "fix" by upgrade alone. |
+
+### 6.2 D2 — Long-context attention and the `TK = 4` register-spill report
+
+**The reported upstream issue.** `#4596` (v0.32.4) unrolled `TK = 4` keys per
+iteration in the SDPA vector kernel; at `D = V = 512` that spills, and `#4941`
+(merged 2026-11-27, **unreleased**) sets `TK = (D + V > 512 ? 2 : 4)` with
+published 1.66×–8.8× improvements on M5 Max at GQA 8.
+
+**Re-verified on this host (M).** The shape is `q = [1, 64 heads, L, 512]`,
+`k = v = [1, 1 kv-head, S, 512]`, `sliding_window = 128`:
+
+- MLX **0.32.2** (the pinned version) with `force_fused=True` raises
+  `"the vector attention kernel supports head dims {64, 96, 128, 192, 256} … got
+  query head dim 512"` → **no fused kernel at all**.
+- MLX **0.32.5** raises `"the vector attention kernel requires the query length
+  times the GQA factor to be at most 32; got query length 1 and GQA factor 64"`
+  → still unfused, and `#4941` cannot apply.
+- The unfused fallback measured 335–530 µs per call, nearly flat from 2K to 16K
+  keys.
+- `#4723` `sdpa_split` excludes D = 512 and 1-KV-head MQA; `#4734`
+  `window_size` has no reachable call site here; NAX items (`#4487`, `#4682`,
+  `#5766`, `#5058`) require M5-class hardware.
+
+**Verdict: reject the direction, keep the custom kernels.** The runtime never
+calls `mx.fast.scaled_dot_product_attention` on the target path (§3.4); its
+packed attention kernels exist precisely because MLX's fused path cannot serve
+this shape. The `TK = 4` fix is real but **not reachable for this model's
+attention layout**, and adopting it would require issuing attention at ≤ 8 query
+heads per KV head — a numerical/product change, not a kernel swap.
+
+### 6.3 D3 — MTP execution and verification
+
+Measured locally (§4.3, §5.2): draft 3.2–4.6 %, rollback 0.35–0.43 %, sampling
+0.2 %, verify 79.7–87.8 %. The leverage is therefore **tokens settled per pass**
+and the per-pass cost; how much of either is per-row is unmeasured.
+
+| Upstream | Mechanism | Reachability | Assessment |
+| --- | --- | --- | --- |
+| oMLX `#5779` `5eeb28dd` (2026-11-29) | declares a **16-row verify** cap so a verbatim context copy can fill 15 tokens; Engram projects 9–16-row verify blocks row-by-row with verify-block rounding; wide-verify prefetch de-duplication | M3 yes, official V4.1 path, same `batch_generator.py` | **Directly relevant.** It is the same "how wide may one verify pass be" question §5.2 identifies, and it demonstrates the upstream owner already widened it for this model family. |
+| oMLX `#5527` `b454599f` | depth ceiling derived from the DSpark block size instead of a fixed value | M3 yes | Small, safe; local controller already clamps to `dspark_block_size`. |
+| oMLX `#5359` `d1a5304a` | emit the first token before running the drafter | M3 yes | Affects TTFT floor by one draft pass (~3 ms) — negligible here. |
+| oMLX `#5661` `2f2e84f9` | stop reading `left_padding` on the host after a ragged rollback (one pipeline drain per attention layer per cycle) | M3 yes | Local rollback already resets arrays and `mx.eval`s them (`mtp_partial_rollback`); the same class of hidden sync should be looked for, not assumed. |
+| oMLX `#5651` `39d8c810` | batch DSpark drafts across requests | needs concurrency | Not applicable (single active generation). |
+| MLX | no self-MTP; `speculative_generate_step` is an external-draft loop | – | Nothing to adopt. |
+| MTPLX / Inco Splash | separate Metal engines for other model families (Inkling-2-Mini, Qwen3.8/3.6, Gemma 4) | no DeepSeek V4.1 | Design reference only. |
+
+**Verdict: investigate, keep semantics.** The acceptance-depth controller sets
+`cur = min(max_depth, accepted + 1)` (`deepseek_v41/mtp.py:7-27`), i.e. it prices
+an extra draft row like a token. Whether that is wrong is **not established**: the
+marginal cost of a verify row is unmeasured, and the one-row figure available
+comes from a different path (§5.2). The experiment worth running changes only
+*how many drafts are proposed*; proposal, row-exact acceptance, partial rollback
+and settlement stay untouched. **Proceed to the experiment (WP-1 first), not to a
+depth change.**
+
+### 6.4 D4 — Engram row storage
+
+| Upstream | Mechanism | Reachability | Assessment |
+| --- | --- | --- | --- |
+| oMLX `#5274` `1149baff` | `madvise(MADV_WILLNEED)` every page of a row read before copying, instead of pulling tensors through the I/O pool | M3 yes, same `storage.py` | Byte-preserving; the local reader currently warms pages with `os.pread` on 48 threads only above 128 rows and does **no** `madvise`. Candidate. |
+| oMLX `#5464` `911f8141` | advise a whole **verify batch** rather than one decode token | M3 yes | Directly matches the DSpark verify width. Candidate. |
+| oMLX `#5779` `5eeb28dd` | wide-verify Engram row prefetch de-duplication and verify-block rounding | M3 yes | Candidate, coupled to §6.3. |
+| DwarfStar `bdae764` | warm the V4.1 Engram page cache when tables fit in physical memory | 512 GB class | Would need a residency decision and a global cache policy; conflicts with the Runtime's admission/reserve ownership. **Defer.** |
+
+The local reader is already close to upstream 0.7.0 plus the `compressed-growth`
+overlay: `mmap` + NumPy advanced index, page warmer above 128 rows, a one-slot
+warm-row reuse, a 16 MiB prefetch cap and P7 microtile overlap. Rows are **not**
+de-duplicated, and duplicate hash tuples are a property of the prompt
+(§D4 in the earlier audit measured nothing locally).
+
+**Verdict: bounded, low-risk, but only worth doing if Engram is a measured
+share.** §5 reports the prefill composition; the two Engram layers appear there.
+At decode, Engram is 2 of 40 layers and ≤ 6 rows, so it cannot be a large decode
+term.
+
+### 6.5 D5 — Prefill and kernel fusion
+
+- The 8,192-row P6 sweep is **already** the fused path: one native Metal kernel
+  for packed attention over all rows > 8, native `mxfp4` gather-QMM block
+  kernels for gate/up (fused pair-concat) and down, a fused SwiGLU+quantise
+  kernel, a fused expert combine, and a fused HC pre-norm/post/projection
+  (projection only at ≥ 256 rows). There is no separate "fusion project" left:
+  the remaining kernels are the arithmetic.
+- oMLX `#5376` `ae12f01e` replaces the donor's **per-layer full sync** in
+  `LanguageModel.__call__` with `async_eval` + a one-layer lag. P6 **does not
+  use that loop** — `block_runner` calls layers directly — so this change is not
+  automatically applicable. Whether P6 has an equivalent stall is a Phase C
+  uncertainty (§9.4), not an assumed gain.
+- DwarfStar medium-range suffix pruning (4096–8191-row sweeps) targets the same
+  sub-24,576-row band §5.1 measures, but the donor policy explicitly excludes
+  DSpark and Vision and needs a corrected raw-window seed; importing it would
+  change state semantics. It addresses the same 40-row-layer-per-token band
+  measured in §5.1, so the *arithmetic* is relevant; whether donor pruning is
+  the right mechanism is a separate question.
+- `#4946` tiled FP32 HC projection is a real M3-reachable leaf (local HC
+  projection fusion requires ≥ 256 rows, so decode uses a non-fused path), but
+  the local HC kernels are already fused for pre/post and use a 20-iteration
+  serial Sinkhorn; the gain is bounded by the HC share measured in §6.
+
+**Verdict:** no fusion campaign. The prefill lever is **work reduction below the
+8,322-token gate** (40 → ~23 row-layers/token), which is a state-semantics
+decision with high risk, or later **kernel shape coverage** — not another fusion
+layer.
+
+### 6.6 D6 — Scheduler and cache
+
+| Measured local fact | Consequence for upstream work |
+| --- | --- |
+| Full hit costs 0.20–0.46 s; `prompt_replay = 0`, `full_cache_repack = 0` | There is no hidden recomputation to remove. |
+| `block_size = 1,048,576` ⇒ the paged grid never matches; hits come from one tail block per publish, ≤ 8 per parent | The local cache is a **single-tail-block** design; generic paged-prefix improvements do not reach it. |
+| `paired_restore_s` 1–14 ms, capture 1.6–6.8 ms | Copy cost is negligible at these sizes. |
+| Recipe re-encodes the whole conversation per turn: 2.5 ms at 2K, 163 ms at 200K | The residual hit-path cost is Recipe-owned, not a cache or scheduler defect. |
+| oMLX `#5748` (2026-11-30) reads a **cold SSD** prefix on a worker thread to avoid a 20 s command-buffer timeout | Local pairs are memory-resident; **not applicable** today. It becomes relevant only if the paired cache ever gains an SSD tier. |
+| oMLX `#5615` reserves decode headroom for long-prompt KV | Applies to plain `KVCache`; the local compressed slots use the `compressed-growth` overlay which already sizes capacity. **Not applicable as-is.** |
+| oMLX `#5255`/`#5533`/`#5395` (prefix chain cost, redundant append-only snapshots, async materialisation) | Generic; would need a paired-cache redesign. **Defer.** |
+
+**Verdict: do not restructure the cache or scheduler.** The measured defect
+worth recording is the mismatch between the documented paged-prefix behaviour and
+the single-tail-block reality.
+
+### 6.7 Explicitly not applicable
+
+DeepInfer (CUDA/Ascend engine, no Metal backend, no V4.1 model definition),
+deepseek-recipe (Rust encoding only, "the caller must provide inference"), MTPLX
+and Inco Splash (separate engines, no DeepSeek V4.1), every NAX/M5-only kernel,
+every oQ/oQh-specific kernel, and every oMLX commit for other model families.
+
+## 7. Phase E — Candidate assessment
+
+Every row is anchored to a measurement in §4–§5, not to a release claim.
+"Expected impact" is an Amdahl estimate on the measured share and is labelled
+`measured`, `analytical` or `upstream-reported`.
+
+| Candidate | Bottleneck | Evidence | Applicability | Expected end-to-end impact | Implementation scope | Correctness risk | Compatibility risk | Maintenance | Validation | Confidence | Recommendation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **E1. Raise tokens per verify pass** (draft deeper / raise depth ceiling) | 2.56 tokens per 82.5–86.2 ms pass, and that pass is 80–88 % of decode | §5.2 measured pass share; §4.3 depth counters; oMLX `#5779` widened this model family to 16 rows (2026-11-29). **The marginal cost of a verify row is not measured, and the adaptive policy must be the comparison arm** (WP-1). | Official V4.1 DSpark, M3, no hardware gating | **+10–25 % if extra rows are cheap; ≈0 if row cost is proportional.** Conditional on WP-1's forced-depth sweep | `deepseek_v41/mtp.py:AcceptanceDepthController`, `batch_generator.py` depth/dispatch, verify-window capacity guards | Low: proposal count changes, acceptance/rollback/settlement do not. Wider verify = more rows in one forward, same arithmetic per row | None to the API; token stream unchanged for the same seed (greedy) | Small, upstream-aligned: oMLX owns the same knob | Decode tok/s + `tokens/cycle` at 4 contexts; byte-identical canonical tokens vs baseline at temperature 0 | Medium | **Proceed (WP-2)**, after WP-1 |
+| **E2. Reduce per-pass dispatch cost** (fewer kernels / lower-overhead submission) | The 40-layer pass that dominates decode; a one-row pass is already 58–80 ms inside the P6 path | §5.5 (measurement, with the cross-path caveat); §5.1a attention glue > attention kernel | All decode; also prefill tails | **Up to 1.4×** if half of the per-pass overhead is removable — Amdahl on the measured 80–88 % pass share; the mechanism is unproven | Depends on WP-1: fewer kernels per layer (fuse activation-quantise into the projection via MLX `#4796` qqmm; merge HC dispatches), or a lower-overhead per-layer call path | Medium-high: any fusion must preserve the pinned reduction order, E8M0 rounding and `pre_woa` boundary | None expected if numerics are byte-identical | Medium: prefer upstream implementations over new local kernels | Byte-identical logits/cache slots on a live request + decode tok/s | Low–medium | **Investigate first (WP-1)** |
+| **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Analytically 1.5–1.7× on cold prefill at 4K–8.3K; no estimate at 2K**, where the existing cone's `count − 2,541` detach start is negative, so a short-prefix cone would have to be designed and qualified separately | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Investigate (WP-4)**, not first |
+| **E4. Attention surrounding work in prefill** | On a **cone-mode probe plan**, `Attention` = 20.7 % of the wrapped prefill and the native kernel is 7.7 %, i.e. ~13 % is packing/RoPE/quantise glue; the share is not portable to an ordinary plan (§5.1a) | §6 probe (`Attention` exclusive 4.733 s of 22.91 s; native kernel 1.758 s) | Prefill and long suffixes | **Prefill +5–10 %** (analytical, upper bound; the wrapped measurement inflates dispatch-heavy paths) | `omlx_suffix_math`/`packed_attention` glue, packing kernels | Medium: packing and rounding are the numerically sensitive boundary (`performance.md` records a rejected pack experiment) | None | Medium | Prefill tok/s + exact window/compressed bytes | Low–medium | **Investigate (WP-5)** |
+| **E5. MLX FP8 row-shape coverage** (`qmv_mma` 6–16 rows, `qqmm`, fp4 dequant) | Part of E2's per-layer cost | §6.1; MLX 0.32.5 changelog | M3 (pre-NAX path) | Subsumed by E1/E2; **upstream-reported 1.72×** on M5 for 16-row mxfp8 (not transferable as-is) | MLX upgrade (0.32.2 → ≥0.32.5) + dispatch changes | Medium: MLX upgrade changes decoders/rounding; the pinned fp8 decoder maps reserved codes to ±480 while upstream NaN-maps them | None | **Reduces** maintenance if it replaces local GEMV kernels | Byte-exact 256-code decoder tests + decode tok/s | Low | **Defer** until E1/E2 show projections are worth it |
+| **E6. Engram storage I/O** (madvise before copy, verify-batch advise) | Previously believed to be the best bounded opportunity | **Measured 0.032 s = 0.1 % of an 8,308-token prefill**; `P7` overlaps the next microtile's prefetch; page cache warm | M3, SSD Engram | **≈0** on this workload (measured) | `storage.py` page-warming path | Low | None | Low | Engram-region timing under a cold page cache | **High that it is not a top bottleneck** | **Reject as a performance item**; keep as a variance/robustness note |
+| **E7. Replace custom attention with MLX SDPA / adopt the `TK=4` fix** | Supposed long-context attention cost | **Measured unreachable**: 0.32.2 rejects head_dim 512; 0.32.5 rejects `q_len × GQA = 64 > 32`; `#4723` excludes D512/MQA | Not applicable | **0** | — | — | — | Would *add* divergence | — | High | **Reject** |
+| **E8. Paged-cache / scheduler restructuring** | Supposed cache overhead | Full hit = 0.20–0.46 s; `prompt_replay = 0`; `full_cache_repack = 0`; restore 1–14 ms; the residual is Recipe re-encoding (2.5 → 163 ms) | Cache already effectively a single tail block (`block_size` = envelope) | **≈0** from cache work; the real residual is 36 % of hit-path TTFT at 200K and is Recipe-owned | Recipe, not the Runtime | — | — | High | — | High | **Reject**; record the block-size/documentation mismatch as a finding |
+| **E9. Compile warm-up at startup** | The very first append of a process is slow: **1.507 s** for a 66-token warm-up request. How much of that is Metal pipeline compilation is **not isolated** — the nearest warm figure (a one-row append at 58 ms) differs in both compile state *and* work. | §4.2 warm-up `suffix_append_s`; one-row warm append 58 ms (§5.5) | Operational | First-request TTFT only; **no steady-state effect** | `ProductionMTPBackend.load` | None | Slow start, size unmeasured | Small | Toggle warm-up only, same input and same cache state, compare first-request TTFT | Low | **Optional (WP-6)**, and only after that control; not a throughput project |
+| **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
+
+Candidates that were considered and dismissed without a table row because the
+measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
+optimisation (0.4 %), sampling (0.25 %), speculative scheduler changes (no
+concurrency to schedule), and every M5/NAX-only upstream change.
+
+## 8. Phase F — Roadmap
+
+Ordering rule: a work package runs only when the measurement it depends on is
+complete, and each package is independently measurable. No package bundles a
+performance change with a numerical or architectural change.
+
+### WP-1 — Decode step economics and dispatch attribution (measurement only)
+
+- **Objective:** turn E2's unproven mechanism and E1's marginal-row assumption
+  into measured quantities.
+- **Target bottleneck:** §5.2 and §5.5.
+- **Evidence:** 82.5–86.2 ms per verify cycle at 79.7–87.8 % of `decode_s`;
+  40 layers × ~20–25 dispatches; 2.9–7.1 ms per token of time inside
+  `next_token` that the four counters do not explain. The 58–80 ms one-row
+  figure is the P6 path and is **not** evidence for this split.
+- **Approach:** in an isolated admitted instance, (a) run the real
+  `BatchGenerator` verify chain at forced fixed depths 1…5 and record
+  `backbone_ms`, `tokens/cycle`, accepted depth and `decode_s` — **all on the
+  same verify path**, which is the only way to separate per-row from per-pass
+  cost; (b) instrument one cycle into target forward / draft / sampling /
+  rollback / host with `mx.eval` boundaries and, separately, count `mx.*`
+  dispatches per layer by wrapping the oMLX language module (not
+  `ds41f_mlx.model_execution`, which is the retired OFF lane); (c) measure the
+  Python submission time per layer on a warm graph. Do **not** substitute the P6
+  one-row append for any of these: it is a different path (§5.2, §5.5).
+- **Affected components:** diagnostics only — a temporary script plus a
+  diagnostic hook that is never installed.
+- **Upstream references:** oMLX `#5376`, `#5661`, `#5779`; MLX `#4712`.
+- **Dependencies:** none.
+- **Expected benefit:** none directly; it decides E1 vs E2 and their sizes.
+- **Risks:** the earlier probe attempt showed that a cloned-cache `lm(...)`
+  forward costs 2.9 s and is therefore *not* the production path — the
+  experiment must go through `BatchGenerator`, not a hand-built forward.
+- **Acceptance criteria:** a numbers table for fixed depths 1–5 (rows,
+  `backbone_ms`, `decode_s`, settled tokens, `tokens/cycle`) from which the
+  marginal cost of one verify row is computable, plus, on the **same verify
+  path**, (a) a reproducible per-cycle total time, (b) a host-submission time and
+  (c) a synchronisation-wait time, each with its measurement boundary stated.
+  What those three sum to is a **result, not a pass condition**: `backbone_ms`
+  contains the GPU-completion sync, so if GPU execution dominates, a correct
+  submission-time measurement will not match it. The P6 one-row 58 ms figure is a
+  different path and is not a target for this experiment.
+- **Benchmark procedure:** as §4.1, plus the diagnostic runbook in §11.
+- **Rollback:** delete the diagnostic script; no production file is touched.
+- **Non-goals:** changing depth, kernels or numerics.
+
+### WP-2 — Tokens per verify pass (conditional on WP-1)
+
+- **Objective:** raise `tokens/cycle` by proposing more drafts per pass while
+  keeping proposal/acceptance/rollback/settlement semantics identical.
+- **Target bottleneck:** §5.2 (fixed cost per pass).
+- **Evidence:** measured fixed/marginal split; oMLX `#5779` widened the same
+  model family's verify window to 16 rows on 2026-11-29.
+- **Approach:** derive the depth ceiling from the measured marginal cost rather
+  than from `cur = accepted + 1`; keep the acceptance loop, `mtp_partial_rollback`
+  and canonical settlement untouched; raise only the number of noise positions
+  the DSpark drafter proposes per cycle.
+- **Affected components:** oMLX `patches/deepseek_v41/mtp.py`,
+  `patches/mlx_lm_mtp/batch_generator.py`, DSpark ring capacity guards.
+- **Upstream references:** oMLX `#5779`, `#5527`, `#5359`.
+- **Dependencies:** WP-1.
+- **Expected benefit:** decode +10–25 % at ≥32K; neutral or slightly negative at
+  ≤8K (must be gated per context).
+- **Risks:** more rejected rows at short context; wider verify needs ring/cache
+  capacity headroom (DSpark ring `max_size = 128`).
+- **Acceptance criteria:** decided on **`decode_s` and settled tokens on the
+  same workload**, not on `backbone_ms`: at 2K/8K/32K/200K, byte-identical
+  canonical token lists and target/DSpark state against the baseline at
+  temperature 0, and a decode tok/s improvement outside noise on ≥3 repeats. The
+  comparison arm is the **current adaptive policy**, not only the baseline
+  request. A shorter `backbone_ms` with the same settled-token count and
+  unchanged draft/rollback cost *is* an improvement — what does not count is a
+  shorter `backbone_ms` that does not survive into `decode_s` (because settled
+  tokens fell or other per-token costs rose). Report both; decide on `decode_s`
+  per settled token. Rollback tests unchanged.
+- **Benchmark procedure:** §4.1 with 3 repeats per context.
+- **Rollback:** revert the depth policy to `accepted + 1`.
+- **Non-goals:** changing acceptance semantics, sampling, or numerical paths.
+
+### WP-3 — Per-layer dispatch reduction (conditional on WP-1)
+
+- **Objective:** reduce per-layer dispatch count without changing arithmetic.
+- **Target bottleneck:** §5.5 fixed cost.
+- **Evidence:** WP-1's dispatch inventory; MLX `#4796` removes an activation
+  round-trip by accepting pre-quantised activations.
+- **Approach:** pick the two or three largest-count dispatch sites per layer,
+  prefer an upstream mechanism, and require byte-identical outputs. The
+  activation-quantise round trip and the HC dispatch chain are the first
+  candidates; neither is authorised until WP-1 shows their share.
+- **Affected components:** `activation.py`, `quantization.py`,
+  `hyper_connection.py` (installed oMLX), or an MLX upgrade if the upstream
+  kernel covers it.
+- **Upstream references:** MLX `#4796`, `#4712`, `#4709`; oMLX `#4946`.
+- **Dependencies:** WP-1.
+- **Expected benefit:** up to 1.4× decode if half the fixed cost is removable.
+- **Risks:** reduction order and E8M0 rounding are the original numerical
+  boundary (`performance.md` records the rejected pack experiment).
+- **Acceptance criteria:** byte-identical logits and all retained slots on a live
+  request; decode tok/s improvement; no prefill regression.
+- **Rollback:** each site is a separate, individually revertible change.
+- **Non-goals:** new kernels of our own invention; FP8 format changes.
+
+### WP-4 — Decoder cone below the 8,192-row gate
+
+- **Objective:** give sub-8,322-token prompts the layer 20–39 cone instead of an
+  all-ordinary 40-layer sweep, without changing completing-cone state semantics.
+- **Target bottleneck:** §5.1 — 40 row-layers/token below the gate against ~21
+  above it, at a flat measured per-row-layer cost.
+- **Evidence:** the planner-derived work profile and threshold scan
+  (`prefill-work-profile.json` v2); the flat 58.7–68.3 µs per row-layer across
+  five measured lengths; `tools/bench_target_prefill.py --p6-ab` already has a
+  tool-only completing-cone topology to start from.
+- **Approach:** (0) confirm the arithmetic on the real runtime with a boundary
+  pair (8,321 vs 8,322 tokens, same process state, cold cache): the plan changes
+  between two adjacent lengths, so two requests decide whether the throughput
+  step follows the plan. (1) Then, and only then, a planner-only study of whether
+  `FINAL_ENCODER_DECODER` can be emitted below `count = 8,192` — the gate may be
+  architectural (the layer-20 detach cone assumes a full encoder tile), which is
+  the thing to establish *before* any code. (2) Implementation behind the
+  existing qualification gates.
+- **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,
+  `block_runner`, the tap-tail reservation in `production_mtp`.
+- **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the
+  2026-11-04 audit's item E.
+- **Dependencies:** none.
+- **Expected benefit:** analytical **1.5–1.7× cold prefill at 4K–8.3K**
+  (40 → ~23 row-layers/token at the measured rate). **Not estimated at 2K**: the
+  existing cone begins its detach at `count − 2,541`, which is negative for a
+  2.3K prompt, so that length needs a different (shorter-prefix) cone designed and
+  qualified separately. Not a decode change.
+- **Risks:** high — the donor policy excludes DSpark and Vision, and a wrong raw
+  window seed produced a real append-state error upstream. The 8,192 gate may
+  exist for a correctness reason that a work-reduction change would violate.
+- **Acceptance criteria:** exact 7-slot bytes per layer versus the current path
+  at 2K/4K/8K/8.3K; continuation and image continuation unchanged; prefill
+  tok/s follows the work profile.
+- **Rollback:** planner flag; both paths stay present until acceptance.
+- **Non-goals:** changing admission limits, supported context, or the MTP verify
+  window.
+
+### WP-5 — Attention glue in prefill (investigate)
+
+Bounded study of the ~13 % of prefill spent around the native attention kernel
+(packing, RoPE, quantise, index glue). No implementation until the packs are
+proven byte-identical; `performance.md` already records one rejected packing
+experiment for exactly this reason.
+
+### WP-6 — Operational compile warm-up (optional, control first)
+
+Run one small prefill + one short decode at load so the first real request does
+not pay whatever first-call cost exists. **The size of that cost is unmeasured**:
+the only figure is a 1.507 s first append for 66 tokens, and the 58 ms comparison
+is a one-row append on a warm cache hit — different compile state *and* different
+work, so the JIT share cannot be read off the difference.
+
+- **Acceptance criteria:** with the same input and the same cache condition
+  (cold, no compatible pair), first-request TTFT with warm-up versus without,
+  ≥3 restarts each. Any claimed saving must come from that contrast alone.
+- **Non-goals:** treating the 1.507 s as a JIT measurement, or promoting warm-up
+  as a throughput change (it has no steady-state effect by construction).
+
+### 8.1 The first implementation task
+
+**WP-1, and nothing else, comes first.** Two of the four candidate families
+(E1 and E2) have their entire expected benefit resting on one unmeasured
+quantity each: the marginal cost of a verification row and the removable share
+of the per-layer fixed cost. WP-1 measures both in a diagnostic-only change and
+separates host submission, synchronisation wait and GPU execution on that path.
+Without it, E1 could regress short-context decode and E2 could be a 40-file
+refactor chasing a 3 % term. The experiment is not required to reproduce the
+P6 58 ms one-row figure — that number comes from a different code path (§5.5) and
+is deliberately not a pass criterion.
+
+**The single most promising optimization** is **E1 (tokens per verify pass)**
+because it is the only candidate whose mechanism is already demonstrated by the
+upstream owner of this model family (`#5779`, 2026-11-29), whose semantics can
+stay bit-identical, and whose expected benefit is largest on the workload that
+matters most (long agentic sessions). It is not first because WP-1's marginal
+row cost decides whether it is +25 % or −5 % at 8K.
+
+### 8.2 Smallest additional experiment that could reorder the roadmap
+
+Run **three arms on the same input** at 8K and 128K in an isolated instance:
+fixed `draft_depth = 1`, fixed `draft_depth = 5`, and **the current adaptive
+policy** (`cur = accepted + 1`, unchanged). Fixed depths isolate the row-count
+effect; the adaptive arm is the control that decides E1, because a fixed depth
+that beats fixed 1 can still be slower than the policy that adapts every cycle.
+Record per arm: **`decode_s` per settled token** (the decision metric), plus
+`settled tokens`, `cycles`, `accepts`, `depth_accepted`, `backbone_ms` and
+`draft`/`rollback` time (the explanation metrics).
+
+- If fixed 5 **lowers `decode_s` per settled token versus the adaptive arm**
+  beyond noise, E1 leads on that workload and the extra rows are cheap.
+- If it does not, E1 is either restricted to the contexts where it wins against
+  the adaptive arm, or replaced by a policy change (depth floor/ceiling), and E2
+  becomes the leading candidate.
+- A `backbone_ms` that stays flat while `decode_s` per token rises is the
+  signature of *rejected drafts*: the pass did not get cheaper per token because
+  fewer tokens settled, so draft and rollback were paid for nothing. That is a
+  reason to look at `settled tokens`, not a reason to decide on `backbone_ms`.
+
+## 9. Acceptance strategy for subsequent work
+
+### 9.1 Proportional gates
+
+| Gate | When | Contents |
+| --- | --- | --- |
+| **G0 — diagnostic** | any WP-1 / WP-5 measurement | no production file changed; numbers recorded with identities |
+| **G1 — leaf** | a kernel or a single dispatch site | byte-exact operator tests against the *current* baseline for all dtypes/strides/shapes touched; 256-code FP8 decoder test if FP8 is involved |
+| **G2 — state** | any change to prefill, verify, rollback or cache | exact equality of canonical tokens, all 7 target slots per layer, all 3 DSpark rings at every settlement frontier, `prompt_replay = 0`, `full_cache_repack = 0`; partial/full rejection rollback and continuation tests |
+| **G3 — serving** | any change that reaches a request | §4.1 matrix at 2K/8K/32K/128K/200K with 3 repeats, cold + warm + continuation; MTP acceptance/depth counters; peak RSS; no swap |
+| **G4 — integration** | before an installed payload is promoted | one representative DeepSeek Harness agentic session (tool calls, long context, continuation) against the candidate, not just synthetic requests |
+
+### 9.2 What every adopted optimization must demonstrate
+
+1. A measurable improvement under its intended workload (§4.1 method), reported
+   as an end-to-end measure *and* the phase share that moved.
+2. Numerical correctness within a stated tolerance — preferably exactly zero:
+   byte-identical logits, slots and rings at temperature 0.
+3. DeepSeek official API compatibility unchanged (both protocols, streaming and
+   non-streaming, tool calls, stop handling).
+4. Flash-1017 thinking control unchanged (`reasoning_effort`, thinking-off
+   default, effort aliasing).
+5. Target/Draft consistency and rollback unchanged (G2).
+6. Long-context and multimodal functionality unchanged (image continuation).
+7. No regression in memory consumption or operational stability (G3 peak RSS,
+   swap, no new failure modes).
+
+### 9.3 Microbenchmark vs end-to-end
+
+A leaf win is not an adoption argument. The 2026-11-04 audit and
+`performance.md` already record several accepted *structural* changes with
++0.2–1.3 % end-to-end effect; this roadmap therefore requires a phase-share
+argument before a leaf change is even attempted, and an end-to-end measurement
+before it is accepted.
+
+### 9.4 Known measurement gaps
+
+- **No GPU trace.** Every per-region number is a synchronised wall-clock
+  measurement and inflates dispatch-heavy paths; the prefill region shares are
+  therefore upper bounds, and their *ordering* is more reliable than their
+  magnitudes.
+- **No per-token latency distribution** exists in the Runtime; only the sum.
+- **The cloned-cache row-scaling probe is unusable.** A hand-built
+  `lm(tokens, cache=clone)` forward measured 2.9–3.1 s for 1, 2 and 6 rows,
+  ~50× the production per-cycle cost; it does not exercise the batch path the
+  Runtime uses. It was withdrawn rather than reinterpreted.
+- **Withdrawn derivations (corrected after review).** An earlier draft of this
+  document (a) attributed the 8K throughput dip to "all 40 layers over every row
+  below 16K", which was wrong on the threshold — deferring needs 24,576 remaining
+  rows; (b) then reported an "8K efficiency dip" of 100 µs per row-layer, which
+  was an artifact of the probe's tap-tail condition: the probe compared
+  `(n − 2) − 128 >= 8192` while Production compares `prompt_capture − frontier
+  >= 8192`, so for 8,308 tokens the probe measured a `FINAL_ENCODER_DECODER`
+  plan (195,131 row-layers) against Production's three ordinary appends
+  (332,280), i.e. 58.7 µs per row-layer and no dip; (c) treated
+  `82.5 − 58 = 24.5 ms` as the marginal cost of verify rows, which compares the
+  BatchGenerator verify path with the P6 append path; (d) described the
+  `decode_s` residual as "host+queue", although `decode_s` excludes queueing and
+  delivery by construction; (e) quoted a 6.7 ms/token rate for a 114-row
+  completing segment, but the probe's 0.763 s figure is a *one-row* append and is
+  wrapper-inflated against Production's 58 ms; (f) treated the proximity of the
+  80 ms one-row append and the 86.2 ms verify pass as indexer evidence, which is
+  cross-path and in any case compares an average over the adaptive verify depth
+  with a fixed one-row pass. None of those numbers decides anything in this
+  document; the probe condition and the work profile are corrected
+  (`prefill-work-profile.json` v2), and the region shares are relabelled
+  probe-specific until re-measured on the production plan.
+- **The region shares describe a cone-mode plan.** Production runs an
+  all-ordinary plan at 8,308 tokens (§5.1), so the measured shares are not
+  production's 8K kernel mix; re-measuring them requires one probe run on the
+  corrected condition.
+- **The tool contrast is confounded.** `bench_extras.py` never transmitted its
+  `tools` array, and the corrected raw-SSE contrast changes the rendered prompt
+  (+268 tokens) and the output length at the same time, so no tool-overhead
+  figure is claimed.
+- **MTP-OFF is not obtainable** without reviving the retired OFF executor.
+- **Page-cache and compile state are uncontrolled**; the 6–11 % difference
+  against the 2026-11-01 reference is not attributed.
+- **Region timing for the small tail segments** is distorted by the diagnostic
+  synchronisation (a 1-row append measured 0.763 s wrapped versus 58 ms in
+  Production), so no small-segment timing is used.
+
+## 10. Deliverable index
+
+| Deliverable | Where |
+| --- | --- |
+| A. Performance baseline | §2, §4; tracked evidence in [docs/performance-baseline-20261130](performance-baseline-20261130/README.md) |
+| B. Bottleneck map | §5 |
+| C. Optimization candidate assessment | §6, §7 |
+| D. Performance optimization roadmap | §8 |
+| Executive summary | §1 |
+
+## 11. Evidence and artefacts
+
+**Tracked** (auditable from any checkout):
+[docs/performance-baseline-20261130](performance-baseline-20261130/README.md) —
+the four drivers, `client-results.json`, `client-extras.json`,
+`tool-contrast.json`, `probe-prefill-regions.json`, the planner-derived
+`prefill-work-profile.json`, the server-side `request-summary.json` (every phase
+timing and `mtp_stats` field this document's numbers are derived from),
+`sha256sums.txt`, and a README recording method, identities and caveats.
+
+**Untracked but retained on the measurement host**: the full raw run under
+`artifacts/performance-roadmap-20261130/` (`/artifacts/` is git-ignored). Its
+captured files and SHA-256 values are listed in the tracked README, so the raw
+bundle can be identified even though a regenerated run will differ. Nothing in
+`artifacts/` is installed, imported by the Runtime, or referenced from
+`ds41f_mlx/`.
+
+| Piece | What it is |
+| --- | --- |
+| `bench_runtime_server.py` | The measurement instance: serves the installed production payload through the production `create_app` on `127.0.0.1:8100`, with `enable_diagnostics` set only after admission succeeds, plus a monitor thread that mirrors settled serving traces and process samples to JSONL. The monitor diffs the bounded `session_traces` deque **by trace identity**, not by length (a length diff stops at 32 and silently drops later requests), prunes `seen` to the live history rather than clearing it, and skips the poll when a read fails so a transient error cannot re-emit traces; `test_bench_runtime_monitor.py` covers all three. Deliberately not a launcher: `ds41f_mlx.serve` binds a singleton control port (18441) that Production already owns. |
+| `bench_driver.py` | Baseline driver. Reuses the unmodified oMLX 0.7.3 client (`_generate_external_prompt`, `ExternalAPIClient.stream_chat_completion`), generation length 512, cold/warm/continue per context. |
+| `bench_extras.py`, `tool_contrast.py` | Concurrency and multimodal cases; a raw-SSE tools/no-tools contrast (confounded — see §4.6). |
+| `probe_prefill_attribution.py` | Prefill region attribution and segment dump on the production (oMLX donor) model. Its tap-tail condition was corrected to match `production_mtp._prefill_tap_start` after review, so a fresh run describes the production plan; the stored region shares predate that fix. Carries two further lessons: wrappers must target `omlx.patches.deepseek_v41.language` rather than `ds41f_mlx.model_execution` (the retired OFF lane), and the ≤8-row Expert path must not be wrapped because the native fused epilogue consumes lazy GatherQMM nodes. |
+| `prefill-work-profile.json` | The planner's own segment and row-layer arithmetic for the measured prompt lengths plus a 21-point `boundary_scan` and a `do_not_infer_bands` note; regenerable without a model. |
+| `test_bench_runtime_monitor.py` | Unit test for the trace monitor (no model, no MLX). |
+| `request-summary.json` | Per-request phase timings and `mtp_stats` for the 16 baseline requests, in client order. |
+| `runtime-evidence/` (untracked) | Settled traces (1.67 MB), 200 ms process samples, admission identity (`1c2c5c38…`), instance log, and the Production restart log. |
+
+Reproduction order is in the tracked README. The one operational rule: run
+**one** model instance at a time (see the §4.4 note).

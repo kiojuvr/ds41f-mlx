@@ -5,6 +5,16 @@ It is not a benchmark diary, a second capability matrix or an installed-deployme
 SLA. [Capabilities](capabilities.md) owns support/limits; [architecture](architecture.md)
 owns selected topology; [qualification](qualification.md) explains proof scope.
 
+## Measured baseline (2026-11-30)
+
+The [performance optimization roadmap](performance-optimization-roadmap.md)
+records the current measured baseline of the ordinary MTP Runtime on Flash-1017 /
+M3 Ultra 512 GB: cold and paired-hit TTFT at 2K-200K, per-phase decode
+attribution from the Runtime's own `mtp_stats`, prefill composition and the
+deferred-segment throughput step. It supersedes the *interpretation* below only
+where it states a measurement that contradicts an older record; the older
+receipts are not rewritten.
+
 ## Current public benchmark
 
 The README's current figures use the [oMLX External Benchmark](../artifacts/omlx-external-benchmark/report.md)

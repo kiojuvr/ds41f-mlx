@@ -1,0 +1,865 @@
+{
+ "schema": "ds41f.perf.prefill-work-profile.v2",
+ "note": "production tap-tail rule (prompt_capture - frontier >= 8192, capacity subtracted afterwards); corrected 2026-11-30 after review \u2014 the earlier version compared (n-2-128) and therefore described a FINAL_ENCODER_DECODER plan for 8,308 tokens that Production does not use",
+ "cone_rows": 24150,
+ "layer20_input_cone_rows": 2541,
+ "rows": [
+  {
+   "prompt_tokens": 2287,
+   "append_ends": [
+    2285,
+    2286
+   ],
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 2285
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 91440,
+   "row_layers_per_token": 39.98,
+   "measured_prefill_s": 5.665,
+   "us_per_row_layer": 61.95
+  },
+  {
+   "prompt_tokens": 8308,
+   "append_ends": [
+    8178,
+    8306,
+    8307
+   ],
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 8178
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 332280,
+   "row_layers_per_token": 40.0,
+   "measured_prefill_s": 19.491,
+   "us_per_row_layer": 58.66
+  },
+  {
+   "prompt_tokens": 31032,
+   "append_ends": [
+    30902,
+    31030,
+    31031
+   ],
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 14336
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 182
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 653531,
+   "row_layers_per_token": 21.06,
+   "measured_prefill_s": 43.096,
+   "us_per_row_layer": 65.94
+  },
+  {
+   "prompt_tokens": 121763,
+   "append_ends": [
+    121633,
+    121761,
+    121762
+   ],
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 6945
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 2603411,
+   "row_layers_per_token": 21.38,
+   "measured_prefill_s": 169.038,
+   "us_per_row_layer": 64.93
+  },
+  {
+   "prompt_tokens": 184988,
+   "append_ends": [
+    184858,
+    184986,
+    184987
+   ],
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 4634
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 3821691,
+   "row_layers_per_token": 20.66,
+   "measured_prefill_s": 261.1,
+   "us_per_row_layer": 68.32
+  }
+ ],
+ "boundary_scan": [
+  {
+   "prompt_tokens": 2287,
+   "append_ends": [
+    2285,
+    2286
+   ],
+   "first_segment_mode": "ORDINARY_COMPLETE_RANGE",
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 2285
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 91440,
+   "row_layers_per_token": 39.98
+  },
+  {
+   "prompt_tokens": 4000,
+   "append_ends": [
+    3998,
+    3999
+   ],
+   "first_segment_mode": "ORDINARY_COMPLETE_RANGE",
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 3998
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 159960,
+   "row_layers_per_token": 39.99
+  },
+  {
+   "prompt_tokens": 6000,
+   "append_ends": [
+    5998,
+    5999
+   ],
+   "first_segment_mode": "ORDINARY_COMPLETE_RANGE",
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 5998
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 239960,
+   "row_layers_per_token": 39.99
+  },
+  {
+   "prompt_tokens": 8000,
+   "append_ends": [
+    7998,
+    7999
+   ],
+   "first_segment_mode": "ORDINARY_COMPLETE_RANGE",
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 7998
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 319960,
+   "row_layers_per_token": 39.99
+  },
+  {
+   "prompt_tokens": 8194,
+   "append_ends": [
+    8064,
+    8192,
+    8193
+   ],
+   "first_segment_mode": "ORDINARY_COMPLETE_RANGE",
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 8064
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 327720,
+   "row_layers_per_token": 40.0
+  },
+  {
+   "prompt_tokens": 8321,
+   "append_ends": [
+    8191,
+    8319,
+    8320
+   ],
+   "first_segment_mode": "ORDINARY_COMPLETE_RANGE",
+   "segments": [
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 8191
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 332800,
+   "row_layers_per_token": 40.0
+  },
+  {
+   "prompt_tokens": 8322,
+   "append_ends": [
+    8192,
+    8320,
+    8321
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 8192
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 195691,
+   "row_layers_per_token": 23.51
+  },
+  {
+   "prompt_tokens": 9000,
+   "append_ends": [
+    8870,
+    8998,
+    8999
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 8192
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 678
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 222811,
+   "row_layers_per_token": 24.76
+  },
+  {
+   "prompt_tokens": 12000,
+   "append_ends": [
+    11870,
+    11998,
+    11999
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 10240
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1630
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 301851,
+   "row_layers_per_token": 25.15
+  },
+  {
+   "prompt_tokens": 16000,
+   "append_ends": [
+    15870,
+    15998,
+    15999
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 14336
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1534
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 379931,
+   "row_layers_per_token": 23.75
+  },
+  {
+   "prompt_tokens": 16514,
+   "append_ends": [
+    16384,
+    16512,
+    16513
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 359531,
+   "row_layers_per_token": 21.77
+  },
+  {
+   "prompt_tokens": 20000,
+   "append_ends": [
+    19870,
+    19998,
+    19999
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 3486
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 498971,
+   "row_layers_per_token": 24.95
+  },
+  {
+   "prompt_tokens": 24000,
+   "append_ends": [
+    23870,
+    23998,
+    23999
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 7486
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 658971,
+   "row_layers_per_token": 27.46
+  },
+  {
+   "prompt_tokens": 24705,
+   "append_ends": [
+    24575,
+    24703,
+    24704
+   ],
+   "first_segment_mode": "FINAL_ENCODER_DECODER",
+   "segments": [
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 8191
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 687171,
+   "row_layers_per_token": 27.82
+  },
+  {
+   "prompt_tokens": 24706,
+   "append_ends": [
+    24576,
+    24704,
+    24705
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 8192
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 523371,
+   "row_layers_per_token": 21.18
+  },
+  {
+   "prompt_tokens": 30000,
+   "append_ends": [
+    29870,
+    29998,
+    29999
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 12288
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1198
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 653211,
+   "row_layers_per_token": 21.77
+  },
+  {
+   "prompt_tokens": 32768,
+   "append_ends": [
+    32638,
+    32766,
+    32767
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 14336
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1918
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 722971,
+   "row_layers_per_token": 22.06
+  },
+  {
+   "prompt_tokens": 41089,
+   "append_ends": [
+    40959,
+    41087,
+    41088
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 8191
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 1014851,
+   "row_layers_per_token": 24.7
+  },
+  {
+   "prompt_tokens": 65536,
+   "append_ends": [
+    65406,
+    65534,
+    65535
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 14336
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1918
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 1378331,
+   "row_layers_per_token": 21.03
+  },
+  {
+   "prompt_tokens": 131072,
+   "append_ends": [
+    130942,
+    131070,
+    131071
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 14336
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1918
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 2689051,
+   "row_layers_per_token": 20.52
+  },
+  {
+   "prompt_tokens": 184988,
+   "append_ends": [
+    184858,
+    184986,
+    184987
+   ],
+   "first_segment_mode": "ENCODER_SOURCE_ONLY",
+   "segments": [
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "ENCODER_SOURCE_ONLY",
+     "count": 16384
+    },
+    {
+     "mode": "FINAL_ENCODER_DECODER",
+     "count": 16384
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 4634
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 128
+    },
+    {
+     "mode": "ORDINARY_COMPLETE_RANGE",
+     "count": 1
+    }
+   ],
+   "row_layers": 3821691,
+   "row_layers_per_token": 20.66
+  }
+ ],
+ "do_not_infer_bands": "row_layers_per_token oscillates with the trailing appends and is not constant inside any interval: 16,514 tokens gives 21.77 and 41,089 gives 24.70, outside the ranges implied by the five measured points. Quote measured points or boundary_scan entries only; 8,322 and 24,706 are first-segment mode thresholds."
+}

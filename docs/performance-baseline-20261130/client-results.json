@@ -1,0 +1,722 @@
+[
+  {
+    "label": "warmup",
+    "settings": {
+      "max_tokens": 8,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 66,
+      "completion_tokens": 8,
+      "cached_tokens": 0,
+      "start_time": 679086.024648333,
+      "first_content_time": 679089.048740541,
+      "last_content_time": 679089.328716875,
+      "end_time": 679089.3293565,
+      "text": "It looks like your message got cut off",
+      "content_observed": true
+    },
+    "client_ttft_s": 3.024092208012007,
+    "client_generation_s": 0.2799763340735808,
+    "client_e2e_s": 3.3047081669792533,
+    "client_wall_s": 3.304728375049308,
+    "completion_tokens": 8,
+    "prompt_tokens": 66,
+    "cached_tokens": 0,
+    "generation_tok_s": 28.57384366600612,
+    "itl_ms": 39.996619153368684,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 0,
+        "misses": 2,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 3,
+        "free_blocks": 16,
+        "shared_blocks": 0,
+        "total_tokens_cached": 138,
+        "cow_copies": 0,
+        "total_queries": 2,
+        "hit_rate": 0.0,
+        "utilization": 0.15789473684210525
+      }
+    },
+    "requested_pp": 32
+  },
+  {
+    "label": "pp2048.cold",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 2287,
+      "completion_tokens": 512,
+      "cached_tokens": 0,
+      "start_time": 679089.340718791,
+      "first_content_time": 679095.156239666,
+      "last_content_time": 679114.07991275,
+      "end_time": 679114.080335291,
+      "text": "Looking at this code, I can see it's a partial file dump of the `omlx` package. The `_torch_stub.py` file is cut off mid-definition at `_TENSOR_ALIASES =`. \n\nWhat would you like me to do with this? A few possibilities:\n\n1. **Complete the `_torch_stub.py` file** \u2014 finish the `_TENSOR_ALIASES` tuple, the `install()` function, and any remaining stub surface needed for xgrammar/tvm-ffi import-time compatibility.\n\n2. **Review the code** \u2014 I can flag issues in what's shown. A few things I notice:\n   - In `omlx/__init__.py`, the `__getattr__` has a subtle bug: `CacheStats` maps to `PagedCacheStats` via the `attr` variable, but `PagedCacheStats` is *also* in `_LAZY` mapping to the same name. That's fine, but the alias logic is a bit fragile \u2014 if someone adds another alias later, they need to remember to update the `attr = ...` line. A dict-based alias map would be cleaner.\n   - `_StubTensor.__getattr__` correctly lets dunders fall through as `AttributeError`, which is good.\n   - `_INSTALL_LOCK` / `_INSTALLED` are declared but `install()` isn't shown \u2014 presumably it uses them.\n   - The `_TARGET_XGRAMMAR_VERSIONS` / `_TARGET_TVM_FFI_VERSIONS` comment says \"packaging/build.py imports these constants\" \u2014 worth verifying that's actually true, since a stale pin would silently break the DMG.\n\n3. **Explain a specific part** \u2014 e.g., why the torch stub exists, how the lazy import in `__init__.py` works, etc.\n\n4. **Something else** \u2014 let me know.\n\nIf you want me to complete the stub file, I'd need to know what surface xgrammar 0.2.3 and tvm-ffi 0.1.11 actually touch at import time. Based on the comments, the known touchpoints are:\n- `torch.tensor` (returns `_StubTensor`)\n- `torch.full` (raises via `_unsupported`)\n- `torch.Tensor` (class for isinstance/annotations)\n",
+      "content_observed": true
+    },
+    "client_ttft_s": 5.81552087503951,
+    "client_generation_s": 18.923673084005713,
+    "client_e2e_s": 24.73961649998091,
+    "client_wall_s": 24.739637625054456,
+    "completion_tokens": 512,
+    "prompt_tokens": 2287,
+    "cached_tokens": 0,
+    "generation_tok_s": 27.05605818316225,
+    "itl_ms": 37.03262834443388,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 0,
+        "misses": 4,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 5,
+        "free_blocks": 14,
+        "shared_blocks": 0,
+        "total_tokens_cached": 5222,
+        "cow_copies": 0,
+        "total_queries": 4,
+        "hit_rate": 0.0,
+        "utilization": 0.2631578947368421
+      }
+    },
+    "requested_pp": 2048
+  },
+  {
+    "label": "pp2048.warm",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 2287,
+      "completion_tokens": 512,
+      "cached_tokens": 2285,
+      "start_time": 679114.091316041,
+      "first_content_time": 679114.292760208,
+      "last_content_time": 679132.900298083,
+      "end_time": 679132.900818,
+      "text": "Looking at this code, I can see it's a partial file dump of the `omlx` package. The `_torch_stub.py` file is cut off mid-definition at `_TENSOR_ALIASES =`. \n\nWhat would you like me to do with this? A few possibilities:\n\n1. **Complete the `_torch_stub.py` file** \u2014 finish the `_TENSOR_ALIASES` tuple, the `install()` function, and any remaining stub surface needed for xgrammar/tvm-ffi import-time compatibility.\n\n2. **Review the code** \u2014 I can flag issues in what's shown. A few things I notice:\n   - In `omlx/__init__.py`, the `__getattr__` has a subtle bug: `CacheStats` maps to `PagedCacheStats` via the `attr` variable, but `PagedCacheStats` is *also* in `_LAZY` mapping to the same name. That's fine, but the alias logic is a bit fragile \u2014 if someone adds another alias later, they need to remember to update the `attr = ...` line. A dict-based alias map would be cleaner.\n   - `_StubTensor.__getattr__` correctly lets dunders fall through as `AttributeError`, which is good.\n   - `_INSTALL_LOCK` / `_INSTALLED` are declared but `install()` isn't shown \u2014 presumably it uses them.\n   - The `_TARGET_XGRAMMAR_VERSIONS` / `_TARGET_TVM_FFI_VERSIONS` comment says \"packaging/build.py imports these constants\" \u2014 worth verifying that's actually true, since a stale pin would silently break the DMG.\n\n3. **Explain a specific part** \u2014 e.g., why the torch stub exists, how the lazy import in `__init__.py` works, etc.\n\n4. **Something else** \u2014 let me know.\n\nIf you want me to complete the stub file, I'd need to know what surface xgrammar 0.2.3 and tvm-ffi 0.1.11 actually touch at import time. Based on the comments, the known touchpoints are:\n- `torch.tensor` (returns `_StubTensor`)\n- `torch.full` (raises via `_unsupported`)\n- `torch.Tensor` (class for isinstance/annotations)\n",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.20144416706170887,
+    "client_generation_s": 18.60753787495196,
+    "client_e2e_s": 18.80950195901096,
+    "client_wall_s": 18.809519874979742,
+    "completion_tokens": 512,
+    "prompt_tokens": 2287,
+    "cached_tokens": 2285,
+    "generation_tok_s": 27.515730637808623,
+    "itl_ms": 36.41396844413299,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 3,
+        "misses": 4,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 5,
+        "free_blocks": 14,
+        "shared_blocks": 0,
+        "total_tokens_cached": 5222,
+        "cow_copies": 0,
+        "total_queries": 7,
+        "hit_rate": 0.42857142857142855,
+        "utilization": 0.2631578947368421
+      }
+    },
+    "requested_pp": 2048
+  },
+  {
+    "label": "pp2048.continue",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 2298,
+      "completion_tokens": 40,
+      "cached_tokens": 2285,
+      "start_time": 679132.911593458,
+      "first_content_time": 679133.290197541,
+      "last_content_time": 679135.0051035,
+      "end_time": 679135.149605333,
+      "text": "The file `omlx/_torch_stub.py` continues with the `_TENSOR_ALIASES` definition, which maps tensor type names to their canonical forms for the stub.",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.3786040829727426,
+    "client_generation_s": 1.71490595897194,
+    "client_e2e_s": 2.23801187495701,
+    "client_wall_s": 2.2380217909812927,
+    "completion_tokens": 40,
+    "prompt_tokens": 2298,
+    "cached_tokens": 2285,
+    "generation_tok_s": 23.32489416736262,
+    "itl_ms": 43.97194766594718,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 4,
+        "misses": 6,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 7,
+        "free_blocks": 12,
+        "shared_blocks": 0,
+        "total_tokens_cached": 9857,
+        "cow_copies": 0,
+        "total_queries": 10,
+        "hit_rate": 0.4,
+        "utilization": 0.3684210526315789
+      }
+    },
+    "requested_pp": 2048
+  },
+  {
+    "label": "pp8192.cold",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 8308,
+      "completion_tokens": 512,
+      "cached_tokens": 0,
+      "start_time": 679135.160667958,
+      "first_content_time": 679155.233080083,
+      "last_content_time": 679174.428069291,
+      "end_time": 679174.428570541,
+      "text": "I'll analyze this codebase to understand what it does and identify any issues.\n\n## Overview\n\nThis is **oMLX** \u2014 an LLM inference server optimized for Apple Silicon, using Apple's MLX framework. It provides:\n- Continuous batching (vLLM-style scheduler)\n- OpenAI-compatible API\n- Paged KV cache with prefix sharing\n- Tiered cache (GPU + SSD offloading)\n\n## Files Reviewed\n\n### 1. `omlx/__init__.py`\nClean lazy-import pattern. Notable detail: `CacheStats` is aliased to `PagedCacheStats` via the `__getattr__` special-case. This works but is slightly fragile \u2014 if someone does `from omlx import CacheStats`, the lazy loader handles it, but the alias logic is buried in `__getattr__` rather than being explicit. Minor.\n\n### 2. `omlx/_torch_stub.py`\nThis is the most interesting file. It's a **minimal torch stub** shipped in the DMG bundle to satisfy xgrammar's import-time `import torch` without shipping the ~500MB real torch.\n\n**Strengths:**\n- Thread-safe `install()` with `_INSTALL_LOCK`\n- Correctly no-ops when real torch is present (`find_spec` check)\n- Sets `TVM_FFI_DISABLE_TORCH_C_DLPACK=1` to avoid a doomed JIT subprocess\n- `_StubTensor.__getattr__` lets dunders fall through as `AttributeError` (correct contract) but raises `RuntimeError` for real method calls \u2014 good diagnostic\n- Rate-limited missing-attribute logging with `_KNOWN_PROBE_NAMES` to avoid log spam\n- Version-drift warning via `importlib.metadata` (correctly notes xgrammar has no `__version__`)\n\n**Issues I noticed:**\n\n1. **`_make_top_level_torch_getattr` return type annotation is wrong:**\n   ```python\n   def _make_top_level_torch_getattr() -> \"callable\":\n   ```\n   `\"callable\"` is a string annotation referring to the builtin `callable` function, not a type. Should be `Callable[[str], Any]` from `typing`. Cosmetic but misleading.\n\n2. **`_missing_attr_logged` is per-`__getattr__`-closure, not",
+      "content_observed": true
+    },
+    "client_ttft_s": 20.072412125067785,
+    "client_generation_s": 19.194989208015613,
+    "client_e2e_s": 39.26790258300025,
+    "client_wall_s": 39.26792524999473,
+    "completion_tokens": 512,
+    "prompt_tokens": 8308,
+    "cached_tokens": 0,
+    "generation_tok_s": 26.673627916716647,
+    "itl_ms": 37.56357966343564,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 4,
+        "misses": 8,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 9,
+        "free_blocks": 10,
+        "shared_blocks": 0,
+        "total_tokens_cached": 26983,
+        "cow_copies": 0,
+        "total_queries": 12,
+        "hit_rate": 0.3333333333333333,
+        "utilization": 0.47368421052631576
+      }
+    },
+    "requested_pp": 8192
+  },
+  {
+    "label": "pp8192.warm",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 8308,
+      "completion_tokens": 512,
+      "cached_tokens": 8306,
+      "start_time": 679174.440047541,
+      "first_content_time": 679174.654118541,
+      "last_content_time": 679193.647749875,
+      "end_time": 679193.648328,
+      "text": "I'll analyze this codebase to understand what it does and identify any issues.\n\n## Overview\n\nThis is **oMLX** \u2014 an LLM inference server optimized for Apple Silicon, using Apple's MLX framework. It provides:\n- Continuous batching (vLLM-style scheduler)\n- OpenAI-compatible API\n- Paged KV cache with prefix sharing\n- Tiered cache (GPU + SSD offloading)\n\n## Files Reviewed\n\n### 1. `omlx/__init__.py`\nClean lazy-import pattern. Notable detail: `CacheStats` is aliased to `PagedCacheStats` via the `__getattr__` special-case. This works but is slightly fragile \u2014 if someone does `from omlx import CacheStats`, the lazy loader handles it, but the alias logic is buried in `__getattr__` rather than being explicit. Minor.\n\n### 2. `omlx/_torch_stub.py`\nThis is the most interesting file. It's a **minimal torch stub** shipped in the DMG bundle to satisfy xgrammar's import-time `import torch` without shipping the ~500MB real torch.\n\n**Strengths:**\n- Thread-safe `install()` with `_INSTALL_LOCK`\n- Correctly no-ops when real torch is present (`find_spec` check)\n- Sets `TVM_FFI_DISABLE_TORCH_C_DLPACK=1` to avoid a doomed JIT subprocess\n- `_StubTensor.__getattr__` lets dunders fall through as `AttributeError` (correct contract) but raises `RuntimeError` for real method calls \u2014 good diagnostic\n- Rate-limited missing-attribute logging with `_KNOWN_PROBE_NAMES` to avoid log spam\n- Version-drift warning via `importlib.metadata` (correctly notes xgrammar has no `__version__`)\n\n**Issues I noticed:**\n\n1. **`_make_top_level_torch_getattr` return type annotation is wrong:**\n   ```python\n   def _make_top_level_torch_getattr() -> \"callable\":\n   ```\n   `\"callable\"` is a string annotation referring to the builtin `callable` function, not a type. Should be `Callable[[str], Any]` from `typing`. Cosmetic but misleading.\n\n2. **`_missing_attr_logged` is per-`__getattr__`-closure, not",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.214070999994874,
+    "client_generation_s": 18.993631333927624,
+    "client_e2e_s": 19.20828045892995,
+    "client_wall_s": 19.208304834086448,
+    "completion_tokens": 512,
+    "prompt_tokens": 8308,
+    "cached_tokens": 8306,
+    "generation_tok_s": 26.95640401766845,
+    "itl_ms": 37.169532943106894,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 7,
+        "misses": 8,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 9,
+        "free_blocks": 10,
+        "shared_blocks": 0,
+        "total_tokens_cached": 26983,
+        "cow_copies": 0,
+        "total_queries": 15,
+        "hit_rate": 0.4666666666666667,
+        "utilization": 0.47368421052631576
+      }
+    },
+    "requested_pp": 8192
+  },
+  {
+    "label": "pp8192.continue",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 8319,
+      "completion_tokens": 24,
+      "cached_tokens": 8306,
+      "start_time": 679193.659567708,
+      "first_content_time": 679194.037567208,
+      "last_content_time": 679195.11515,
+      "end_time": 679195.181195541,
+      "text": "The file continues with the Gemma 4 output parser session implementation, handling streaming detokenization and protocol marker suppression.",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.3779995000222698,
+    "client_generation_s": 1.0775827919133008,
+    "client_e2e_s": 1.5216278330190107,
+    "client_wall_s": 1.5216358329635113,
+    "completion_tokens": 24,
+    "prompt_tokens": 8319,
+    "cached_tokens": 8306,
+    "generation_tok_s": 22.272070582518147,
+    "itl_ms": 46.8514257353609,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 8,
+        "misses": 10,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 11,
+        "free_blocks": 8,
+        "shared_blocks": 0,
+        "total_tokens_cached": 43644,
+        "cow_copies": 0,
+        "total_queries": 18,
+        "hit_rate": 0.4444444444444444,
+        "utilization": 0.5789473684210527
+      }
+    },
+    "requested_pp": 8192
+  },
+  {
+    "label": "pp32768.cold",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 31032,
+      "completion_tokens": 512,
+      "cached_tokens": 0,
+      "start_time": 679195.192155375,
+      "first_content_time": 679238.692010166,
+      "last_content_time": 679257.759933333,
+      "end_time": 679257.760656625,
+      "text": "I'll analyze this codebase to understand what it is and provide a summary.\n\n## Overview\n\nThis is **oMLX** (version `0.5.4rc2`), an LLM inference server optimized for Apple Silicon Macs. It uses Apple's MLX framework and `mlx-lm` for native GPU acceleration.\n\n## Key Features\n\n- **Continuous batching** via a vLLM-style scheduler\n- **OpenAI-compatible API server**\n- **Paged KV cache** with prefix sharing\n- **Tiered cache** (GPU + paged SSD offloading)\n\n## Architecture\n\n### Core Modules\n\n**`omlx/__init__.py`** \u2014 Package entry point with lazy loading of public API:\n- Request management (`Request`, `RequestOutput`, `SamplingParams`)\n- Scheduler (`Scheduler`, `SchedulerConfig`)\n- Engine (`EngineCore`, `AsyncEngineCore`)\n- Cache (`BlockAwarePrefixCache`, `PagedCacheManager`, `CacheBlock`, `BlockTable`)\n- Model registry (`get_registry`)\n\n**`omlx/_torch_stub.py`** \u2014 A clever minimal `torch` stub for the DMG bundle. Since `xgrammar` declares `torch>=1.10.0` as a runtime dep but oMLX never uses torch-backed code paths, this stub provides just enough surface for import-time needs. Real torch is ~500MB unpacked \u2014 too heavy for a DMG. The stub:\n- Is a no-op when real torch is installed\n- Provides `_StubTensor`, `_StubDtype`, dtype aliases, and stub submodules (`torch.cuda`, `torch.backends`, etc.)\n- Sets `TVM_FFI_DISABLE_TORCH_C_DLPACK=1` to prevent doomed JIT attempts\n- Thread-safe `install()` with version-drift warnings for `xgrammar`/`apache-tvm-ffi`\n\n### Adapters (`omlx/adapter/`)\n\nProtocol-specific output parsers for various model families:\n\n**`harmony.py`** \u2014 Streaming parser for gpt-oss models using the official `openai-harmony` package. Handles the Harmony protocol's special tokens (`<|start|>`, `<|channel|>`, `<|message|>`, `<|end|>`, etc.) and routes tokens by channel:\n- `analysis` \u2192 streamed wrapped in",
+      "content_observed": true
+    },
+    "client_ttft_s": 43.499854790978134,
+    "client_generation_s": 19.067923167021945,
+    "client_e2e_s": 62.568501250003465,
+    "client_wall_s": 62.56855883297976,
+    "completion_tokens": 512,
+    "prompt_tokens": 31032,
+    "cached_tokens": 0,
+    "generation_tok_s": 26.851377337491385,
+    "itl_ms": 37.314918135072304,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 8,
+        "misses": 12,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 13,
+        "free_blocks": 6,
+        "shared_blocks": 0,
+        "total_tokens_cached": 106218,
+        "cow_copies": 0,
+        "total_queries": 20,
+        "hit_rate": 0.4,
+        "utilization": 0.6842105263157895
+      }
+    },
+    "requested_pp": 32768
+  },
+  {
+    "label": "pp32768.warm",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 31032,
+      "completion_tokens": 512,
+      "cached_tokens": 31030,
+      "start_time": 679257.778738083,
+      "first_content_time": 679258.038937625,
+      "last_content_time": 679276.502633541,
+      "end_time": 679276.503075916,
+      "text": "I'll analyze this codebase to understand what it is and provide a summary.\n\n## Overview\n\nThis is **oMLX** (version `0.5.4rc2`), an LLM inference server optimized for Apple Silicon Macs. It uses Apple's MLX framework and `mlx-lm` for native GPU acceleration.\n\n## Key Features\n\n- **Continuous batching** via a vLLM-style scheduler\n- **OpenAI-compatible API server**\n- **Paged KV cache** with prefix sharing\n- **Tiered cache** (GPU + paged SSD offloading)\n\n## Architecture\n\n### Core Modules\n\n**`omlx/__init__.py`** \u2014 Package entry point with lazy loading of public API:\n- Request management (`Request`, `RequestOutput`, `SamplingParams`)\n- Scheduler (`Scheduler`, `SchedulerConfig`)\n- Engine (`EngineCore`, `AsyncEngineCore`)\n- Cache (`BlockAwarePrefixCache`, `PagedCacheManager`, `CacheBlock`, `BlockTable`)\n- Model registry (`get_registry`)\n\n**`omlx/_torch_stub.py`** \u2014 A clever minimal `torch` stub for the DMG bundle. Since `xgrammar` declares `torch>=1.10.0` as a runtime dep but oMLX never uses torch-backed code paths, this stub provides just enough surface for import-time needs. Real torch is ~500MB unpacked \u2014 too heavy for a DMG. The stub:\n- Is a no-op when real torch is installed\n- Provides `_StubTensor`, `_StubDtype`, dtype aliases, and stub submodules (`torch.cuda`, `torch.backends`, etc.)\n- Sets `TVM_FFI_DISABLE_TORCH_C_DLPACK=1` to prevent doomed JIT attempts\n- Thread-safe `install()` with version-drift warnings for `xgrammar`/`apache-tvm-ffi`\n\n### Adapters (`omlx/adapter/`)\n\nProtocol-specific output parsers for various model families:\n\n**`harmony.py`** \u2014 Streaming parser for gpt-oss models using the official `openai-harmony` package. Handles the Harmony protocol's special tokens (`<|start|>`, `<|channel|>`, `<|message|>`, `<|end|>`, etc.) and routes tokens by channel:\n- `analysis` \u2192 streamed wrapped in",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.26019954204093665,
+    "client_generation_s": 18.46369591599796,
+    "client_e2e_s": 18.72433783300221,
+    "client_wall_s": 18.72436283400748,
+    "completion_tokens": 512,
+    "prompt_tokens": 31032,
+    "cached_tokens": 31030,
+    "generation_tok_s": 27.730092736003904,
+    "itl_ms": 36.13247733072008,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 11,
+        "misses": 12,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 13,
+        "free_blocks": 6,
+        "shared_blocks": 0,
+        "total_tokens_cached": 106218,
+        "cow_copies": 0,
+        "total_queries": 23,
+        "hit_rate": 0.4782608695652174,
+        "utilization": 0.6842105263157895
+      }
+    },
+    "requested_pp": 32768
+  },
+  {
+    "label": "pp32768.continue",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 31043,
+      "completion_tokens": 70,
+      "cached_tokens": 31030,
+      "start_time": 679276.514166125,
+      "first_content_time": 679276.947189833,
+      "last_content_time": 679280.07531075,
+      "end_time": 679280.150513375,
+      "text": "The provided files define the core package structure, lazy imports, a torch stub for xgrammar, model-specific output parsers (Harmony, Gemma 4, DeepSeek V4, MiniMax M3, Inkling, Cohere2 MoE), and admin authentication/benchmarking utilities for the oMLX inference server.",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.43302370805758983,
+    "client_generation_s": 3.1281209170119837,
+    "client_e2e_s": 3.6363472499651834,
+    "client_wall_s": 3.636358959018253,
+    "completion_tokens": 70,
+    "prompt_tokens": 31043,
+    "cached_tokens": 31030,
+    "generation_tok_s": 22.37765158607257,
+    "itl_ms": 45.33508575379686,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 12,
+        "misses": 14,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 15,
+        "free_blocks": 4,
+        "shared_blocks": 0,
+        "total_tokens_cached": 168373,
+        "cow_copies": 0,
+        "total_queries": 26,
+        "hit_rate": 0.46153846153846156,
+        "utilization": 0.7894736842105263
+      }
+    },
+    "requested_pp": 32768
+  },
+  {
+    "label": "pp131072.cold",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 121763,
+      "completion_tokens": 512,
+      "cached_tokens": 0,
+      "start_time": 679280.162121166,
+      "first_content_time": 679449.890416333,
+      "last_content_time": 679471.489510583,
+      "end_time": 679471.490040416,
+      "text": "I'll analyze this codebase to understand what it is and provide a summary.\n\n## Overview\n\nThis is **oMLX** (version `0.5.4rc2`), an LLM inference server optimized for Apple Silicon Macs. It uses Apple's MLX framework and `mlx-lm` for native GPU acceleration, providing an OpenAI-compatible API server with continuous batching, paged KV cache, and tiered caching.\n\n## Architecture Summary\n\n### Core Package (`omlx/`)\n\n**Entry point (`__init__.py`)**: Uses lazy imports via `__getattr__` to avoid loading heavy modules until needed. Exposes request management, scheduler, engine, cache, and model registry APIs.\n\n**Torch stub (`_torch_stub.py`)**: A clever ~500MB-saving shim. `xgrammar` (structured output library) declares `torch` as a runtime dependency but oMLX never uses torch's actual code paths \u2014 only import-time attribute lookups. The stub provides just enough surface (`torch.tensor`, dtypes, `torch.cuda.is_available()`, etc.) for xgrammar/tvm-ffi to import successfully. It's thread-safe, no-ops when real torch is present, and disables tvm-ffi's JIT torch-C-DLPack extension via env var.\n\n### Adapters (`omlx/adapter/`)\n\nProtocol-specific output parsers for different model families:\n\n- **`harmony.py`**: gpt-oss models using the official `openai-harmony` package. Routes tokens by channel (`analysis` \u2192 `<think>` wrapped, `final` \u2192 visible, `commentary` \u2192 tool calls). Handles the tricky case where the chat template already includes `<|start|>assistant`, so the parser is primed manually.\n- **`gemma4.py`**: Gemma 4's `<|channel>thought` protocol. Strips prior thinking blocks from history (multi-turn rule), folds `role=tool` messages into `tool_responses` on the assistant turn, and re-emits thought blocks as `<think>` tags.\n- **`output_parser.py`**: Factory that detects model family and returns a `OutputParserFactory` with per-request session creators. Also handles DeepSeek V4 (DSML tool calls), MiniMax M3, Inkling, and Cohere2 MoE (via `cohere_melody`).\n\n",
+      "content_observed": true
+    },
+    "client_ttft_s": 169.72829516697675,
+    "client_generation_s": 21.5990942500066,
+    "client_e2e_s": 191.32791925000492,
+    "client_wall_s": 191.32793770800345,
+    "completion_tokens": 512,
+    "prompt_tokens": 121763,
+    "cached_tokens": 0,
+    "generation_tok_s": 23.70469770971269,
+    "itl_ms": 42.26828620353542,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 12,
+        "misses": 16,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 17,
+        "free_blocks": 2,
+        "shared_blocks": 0,
+        "total_tokens_cached": 412409,
+        "cow_copies": 0,
+        "total_queries": 28,
+        "hit_rate": 0.42857142857142855,
+        "utilization": 0.8947368421052632
+      }
+    },
+    "requested_pp": 131072
+  },
+  {
+    "label": "pp131072.warm",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 121763,
+      "completion_tokens": 512,
+      "cached_tokens": 121761,
+      "start_time": 679471.508573666,
+      "first_content_time": 679471.895124916,
+      "last_content_time": 679492.933501916,
+      "end_time": 679492.933912375,
+      "text": "I'll analyze this codebase to understand what it is and provide a summary.\n\n## Overview\n\nThis is **oMLX** (version `0.5.4rc2`), an LLM inference server optimized for Apple Silicon Macs. It uses Apple's MLX framework and `mlx-lm` for native GPU acceleration, providing an OpenAI-compatible API server with continuous batching, paged KV cache, and tiered caching.\n\n## Architecture Summary\n\n### Core Package (`omlx/`)\n\n**Entry point (`__init__.py`)**: Uses lazy imports via `__getattr__` to avoid loading heavy modules until needed. Exposes request management, scheduler, engine, cache, and model registry APIs.\n\n**Torch stub (`_torch_stub.py`)**: A clever ~500MB-saving shim. `xgrammar` (structured output library) declares `torch` as a runtime dependency but oMLX never uses torch's actual code paths \u2014 only import-time attribute lookups. The stub provides just enough surface (`torch.tensor`, dtypes, `torch.cuda.is_available()`, etc.) for xgrammar/tvm-ffi to import successfully. It's thread-safe, no-ops when real torch is present, and disables tvm-ffi's JIT torch-C-DLPack extension via env var.\n\n### Adapters (`omlx/adapter/`)\n\nProtocol-specific output parsers for different model families:\n\n- **`harmony.py`**: gpt-oss models using the official `openai-harmony` package. Routes tokens by channel (`analysis` \u2192 `<think>` wrapped, `final` \u2192 visible, `commentary` \u2192 tool calls). Handles the tricky case where the chat template already includes `<|start|>assistant`, so the parser is primed manually.\n- **`gemma4.py`**: Gemma 4's `<|channel>thought` protocol. Strips prior thinking blocks from history (multi-turn rule), folds `role=tool` messages into `tool_responses` on the assistant turn, and re-emits thought blocks as `<think>` tags.\n- **`output_parser.py`**: Factory that detects model family and returns a `OutputParserFactory` with per-request session creators. Also handles DeepSeek V4 (DSML tool calls), MiniMax M3, Inkling, and Cohere2 MoE (via `cohere_melody`).\n\n",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.3865512500051409,
+    "client_generation_s": 21.038377000018954,
+    "client_e2e_s": 21.425338709028438,
+    "client_wall_s": 21.42536008299794,
+    "completion_tokens": 512,
+    "prompt_tokens": 121763,
+    "cached_tokens": 121761,
+    "generation_tok_s": 24.336478046739952,
+    "itl_ms": 41.17099217224844,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 15,
+        "misses": 16,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 17,
+        "free_blocks": 2,
+        "shared_blocks": 0,
+        "total_tokens_cached": 412409,
+        "cow_copies": 0,
+        "total_queries": 31,
+        "hit_rate": 0.4838709677419355,
+        "utilization": 0.8947368421052632
+      }
+    },
+    "requested_pp": 131072
+  },
+  {
+    "label": "pp131072.continue",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 121774,
+      "completion_tokens": 37,
+      "cached_tokens": 121761,
+      "start_time": 679492.944817791,
+      "first_content_time": 679493.483081791,
+      "last_content_time": 679494.98498,
+      "end_time": 679495.170534166,
+      "text": "The provided file content ends mid-way through the `update_global_settings` function in `omlx/admin/routes.py`, so I cannot continue the code from where it was truncated.",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.5382639999734238,
+    "client_generation_s": 1.5018982089823112,
+    "client_e2e_s": 2.225716375047341,
+    "client_wall_s": 2.225724291987717,
+    "completion_tokens": 37,
+    "prompt_tokens": 121774,
+    "cached_tokens": 121761,
+    "generation_tok_s": 24.63549112630693,
+    "itl_ms": 41.71939469395309,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 16,
+        "misses": 18,
+        "evictions": 0,
+        "total_blocks": 19,
+        "allocated_blocks": 19,
+        "free_blocks": 0,
+        "shared_blocks": 0,
+        "total_tokens_cached": 655993,
+        "cow_copies": 0,
+        "total_queries": 34,
+        "hit_rate": 0.47058823529411764,
+        "utilization": 1.0
+      }
+    },
+    "requested_pp": 131072
+  },
+  {
+    "label": "pp200000.cold",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 184988,
+      "completion_tokens": 512,
+      "cached_tokens": 0,
+      "start_time": 679495.181618875,
+      "first_content_time": 679756.949990375,
+      "last_content_time": 679779.519054458,
+      "end_time": 679779.519446083,
+      "text": "I'll analyze this codebase to understand what it is and provide a summary.\n\n## Overview\n\nThis is **oMLX** (version `0.5.4rc2`), an LLM inference server optimized for Apple Silicon Macs. It uses Apple's MLX framework and `mlx-lm` for native GPU acceleration.\n\n## Key Features\n\n- **Continuous batching** via a vLLM-style scheduler\n- **OpenAI-compatible API server** (plus Anthropic Messages API)\n- **Paged KV cache** with prefix sharing\n- **Tiered cache** (GPU + paged SSD offloading)\n- **Speculative decoding** (DFlash, MTP, SpecPrefill, VLM MTP)\n- **Multi-modal support** (VLM, audio STT/TTS/STS, embeddings, rerankers)\n- **oQ quantization** (mixed-precision quantization tool)\n- **Admin panel** with benchmarks, model management, HF/ModelScope downloads\n\n## Architecture Highlights\n\n### Package Structure\n- `omlx/` \u2014 main package\n  - `adapter/` \u2014 output parsers for model-specific protocols (Harmony/gpt-oss, Gemma 4, MiniMax M3, DeepSeek V4, Inkling, Cohere2 MoE)\n  - `admin/` \u2014 web admin panel (FastAPI routes, benchmarks, downloaders, quantizer)\n  - `api/` \u2014 OpenAI/Anthropic API models, adapters, tool calling, grammar, audio, embeddings, MarkItDown\n  - `cache/` \u2014 paged KV cache, prefix cache\n  - `engine/` \u2014 engine implementations (batched, VLM, DFlash, STT/TTS/STS)\n  - `scheduler/` \u2014 continuous batching scheduler\n  - `utils/` \u2014 tokenizer, hardware, memory, network helpers\n\n### Notable Design Decisions\n\n1. **`_torch_stub.py`** \u2014 A clever ~500MB-saving stub that fakes `torch` for `xgrammar`'s import-time needs. Real torch is never used; bitmasks are numpy int32 buffers filled by C++ and applied by an MLX kernel. The stub is thread-safe, version-aware, and logs missing attributes at appropriate levels.\n\n2. **Lazy imports** in `__init__.py` via `__getattr__` to keep import time fast.\n\n3",
+      "content_observed": true
+    },
+    "client_ttft_s": 261.76837149995845,
+    "client_generation_s": 22.569064083043486,
+    "client_e2e_s": 284.33782720798627,
+    "client_wall_s": 284.3378479999956,
+    "completion_tokens": 512,
+    "prompt_tokens": 184988,
+    "cached_tokens": 0,
+    "generation_tok_s": 22.68592078590774,
+    "itl_ms": 44.16646591593637,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 16,
+        "misses": 20,
+        "evictions": 2,
+        "total_blocks": 19,
+        "allocated_blocks": 19,
+        "free_blocks": 0,
+        "shared_blocks": 0,
+        "total_tokens_cached": 1026341,
+        "cow_copies": 0,
+        "total_queries": 36,
+        "hit_rate": 0.4444444444444444,
+        "utilization": 1.0
+      }
+    },
+    "requested_pp": 200000
+  },
+  {
+    "label": "pp200000.warm",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 184988,
+      "completion_tokens": 512,
+      "cached_tokens": 184986,
+      "start_time": 679779.537079916,
+      "first_content_time": 679779.999360083,
+      "last_content_time": 679802.029005166,
+      "end_time": 679802.029377625,
+      "text": "I'll analyze this codebase to understand what it is and provide a summary.\n\n## Overview\n\nThis is **oMLX** (version `0.5.4rc2`), an LLM inference server optimized for Apple Silicon Macs. It uses Apple's MLX framework and `mlx-lm` for native GPU acceleration.\n\n## Key Features\n\n- **Continuous batching** via a vLLM-style scheduler\n- **OpenAI-compatible API server** (plus Anthropic Messages API)\n- **Paged KV cache** with prefix sharing\n- **Tiered cache** (GPU + paged SSD offloading)\n- **Speculative decoding** (DFlash, MTP, SpecPrefill, VLM MTP)\n- **Multi-modal support** (VLM, audio STT/TTS/STS, embeddings, rerankers)\n- **oQ quantization** (mixed-precision quantization tool)\n- **Admin panel** with benchmarks, model management, HF/ModelScope downloads\n\n## Architecture Highlights\n\n### Package Structure\n- `omlx/` \u2014 main package\n  - `adapter/` \u2014 output parsers for model-specific protocols (Harmony/gpt-oss, Gemma 4, MiniMax M3, DeepSeek V4, Inkling, Cohere2 MoE)\n  - `admin/` \u2014 web admin panel (FastAPI routes, benchmarks, downloaders, quantizer)\n  - `api/` \u2014 OpenAI/Anthropic API models, adapters, tool calling, grammar, audio, embeddings, MarkItDown\n  - `cache/` \u2014 paged KV cache, prefix cache\n  - `engine/` \u2014 engine implementations (batched, VLM, DFlash, STT/TTS/STS)\n  - `scheduler/` \u2014 continuous batching scheduler\n  - `utils/` \u2014 tokenizer, hardware, memory, network helpers\n\n### Notable Design Decisions\n\n1. **`_torch_stub.py`** \u2014 A clever ~500MB-saving stub that fakes `torch` for `xgrammar`'s import-time needs. Real torch is never used; bitmasks are numpy int32 buffers filled by C++ and applied by an MLX kernel. The stub is thread-safe, version-aware, and logs missing attributes at appropriate levels.\n\n2. **Lazy imports** in `__init__.py` via `__getattr__` to keep import time fast.\n\n3",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.46228016703389585,
+    "client_generation_s": 22.02964508300647,
+    "client_e2e_s": 22.49229770898819,
+    "client_wall_s": 22.492316041025333,
+    "completion_tokens": 512,
+    "prompt_tokens": 184988,
+    "cached_tokens": 184986,
+    "generation_tok_s": 23.24140938588945,
+    "itl_ms": 43.110851434454936,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 19,
+        "misses": 20,
+        "evictions": 2,
+        "total_blocks": 19,
+        "allocated_blocks": 19,
+        "free_blocks": 0,
+        "shared_blocks": 0,
+        "total_tokens_cached": 1026341,
+        "cow_copies": 0,
+        "total_queries": 39,
+        "hit_rate": 0.48717948717948717,
+        "utilization": 1.0
+      }
+    },
+    "requested_pp": 200000
+  },
+  {
+    "label": "pp200000.continue",
+    "settings": {
+      "max_tokens": 512,
+      "temperature": 0.0
+    },
+    "raw_stats": {
+      "prompt_tokens": 184999,
+      "completion_tokens": 34,
+      "cached_tokens": 184986,
+      "start_time": 679802.0398955,
+      "first_content_time": 679802.674439083,
+      "last_content_time": 679804.206165833,
+      "end_time": 679804.326322541,
+      "text": "The provided files define the core of oMLX, an Apple Silicon LLM inference server with an OpenAI-compatible API, admin panel, and model management tooling.",
+      "content_observed": true
+    },
+    "client_ttft_s": 0.6345435829134658,
+    "client_generation_s": 1.5317267500795424,
+    "client_e2e_s": 2.2864270409336314,
+    "client_wall_s": 2.286435208050534,
+    "completion_tokens": 34,
+    "prompt_tokens": 184999,
+    "cached_tokens": 184986,
+    "generation_tok_s": 22.197170610380986,
+    "itl_ms": 46.4159621236225,
+    "health_before_req": null,
+    "health_after": {
+      "prefix_cache": {
+        "hits": 20,
+        "misses": 22,
+        "evictions": 4,
+        "total_blocks": 19,
+        "allocated_blocks": 19,
+        "free_blocks": 0,
+        "shared_blocks": 0,
+        "total_tokens_cached": 1391288,
+        "cow_copies": 0,
+        "total_queries": 42,
+        "hit_rate": 0.47619047619047616,
+        "utilization": 1.0
+      }
+    },
+    "requested_pp": 200000
+  }
+]

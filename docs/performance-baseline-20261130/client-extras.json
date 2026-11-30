@@ -1,0 +1,49 @@
+[
+  {
+    "case": "concurrent_two_2k",
+    "wall_s": 13.617905207909644,
+    "outcomes": [
+      {
+        "label_ttft": 8.47762145800516,
+        "generation_s": 2.5076326669659466,
+        "e2e_s": 10.985872582998127,
+        "wall_s": 10.985895082936622,
+        "prompt_tokens": 2290,
+        "completion_tokens": 64,
+        "cached_tokens": 0
+      },
+      {
+        "label_ttft": 11.155970958992839,
+        "generation_s": 2.4414367079734802,
+        "e2e_s": 13.597932417062111,
+        "wall_s": 13.597945749992505,
+        "prompt_tokens": 2290,
+        "completion_tokens": 64,
+        "cached_tokens": 2288
+      }
+    ],
+    "after": null
+  },
+  {
+    "case": "tool_carrying",
+    "label_ttft": 2.9332107080845162,
+    "generation_s": 1.5159563749330118,
+    "e2e_s": 4.513817458064295,
+    "wall_s": 4.513828459079377,
+    "prompt_tokens": 1153,
+    "completion_tokens": 44,
+    "cached_tokens": 0
+  },
+  {
+    "case": "multimodal_1_image",
+    "status": 200,
+    "wall_s": 13.621541417087428,
+    "usage": {
+      "input_tokens": 5099,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 32,
+      "service_tier": "standard"
+    }
+  }
+]
