@@ -1,0 +1,199 @@
+{
+ "schema": "ds41f.wp4.cone-geometry.v1",
+ "constants": {
+  "capacity": 16384,
+  "final_tail_threshold": 8192,
+  "encoder_tile": 8192,
+  "local_prepare_rows": 127,
+  "layer20_query_rows": 2414,
+  "layer20_input_cone_rows": 2541
+ },
+ "gate": "mode = FINAL_ENCODER_DECODER if count >= P6_FINAL_TAIL_THRESHOLD else ORDINARY_COMPLETE_RANGE",
+ "planner_rows": [
+  {
+   "target": 2287,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    2287
+   ],
+   "ordinary_row_layer_work": 182960,
+   "cone_row_layer_work": 139780,
+   "work_ratio": 1.309,
+   "cone_detach_offset": -254,
+   "cone_negative_offsets": [
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    135
+   ],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 4000,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    4000
+   ],
+   "ordinary_row_layer_work": 320000,
+   "cone_row_layer_work": 208300,
+   "work_ratio": 1.536,
+   "cone_detach_offset": 1459,
+   "cone_negative_offsets": [],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 8191,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    8191
+   ],
+   "ordinary_row_layer_work": 655280,
+   "cone_row_layer_work": 375940,
+   "work_ratio": 1.743,
+   "cone_detach_offset": 5650,
+   "cone_negative_offsets": [],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 8192,
+   "planner_modes": [
+    "FINAL_ENCODER_DECODER"
+   ],
+   "planner_counts": [
+    8192
+   ],
+   "ordinary_row_layer_work": 655360,
+   "cone_row_layer_work": 375980,
+   "work_ratio": 1.743,
+   "cone_detach_offset": 5651,
+   "cone_negative_offsets": [],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 8320,
+   "planner_modes": [
+    "FINAL_ENCODER_DECODER",
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    8192,
+    128
+   ],
+   "ordinary_row_layer_work": 665600,
+   "cone_row_layer_work": 381100,
+   "work_ratio": 1.747,
+   "cone_detach_offset": 5779,
+   "cone_negative_offsets": [],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 8322,
+   "planner_modes": [
+    "FINAL_ENCODER_DECODER",
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    8192,
+    130
+   ],
+   "ordinary_row_layer_work": 665760,
+   "cone_row_layer_work": 381180,
+   "work_ratio": 1.747,
+   "cone_detach_offset": 5781,
+   "cone_negative_offsets": [],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 24576,
+   "planner_modes": [
+    "ENCODER_SOURCE_ONLY",
+    "FINAL_ENCODER_DECODER"
+   ],
+   "planner_counts": [
+    16384,
+    8192
+   ],
+   "ordinary_row_layer_work": 1966080,
+   "cone_row_layer_work": 1031340,
+   "work_ratio": 1.906,
+   "cone_detach_offset": 22035,
+   "cone_negative_offsets": [],
+   "cone_spans_over_count": [],
+   "cone_decoder_layers": 20
+  },
+  {
+   "target": 2541,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    2541
+   ]
+  },
+  {
+   "target": 2542,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    2542
+   ]
+  },
+  {
+   "target": 3000,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    3000
+   ]
+  },
+  {
+   "target": 4000,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    4000
+   ]
+  },
+  {
+   "target": 6000,
+   "planner_modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "planner_counts": [
+    6000
+   ]
+  }
+ ],
+ "findings": [
+  "The gate is a policy constant: P6AppendPlanner already emits FINAL_ENCODER_DECODER at count == 8,192, and production reaches that count at 8,322 prompt tokens only because it reserves a 128-row tap tail.",
+  "The cone geometry is end-anchored and needs count >= P6_LAYER20_INPUT_CONE_ROWS (2,541): at 2,287 rows the detach offset is -254 and nine commands have negative offsets, while at 4,000 and 8,191 every offset is non-negative and no span exceeds count.",
+  "Work ratio for a sub-gate cone: 1.54x at 4,000 rows, 1.74x at 8,191. The measured time ratio at the boundary (1.36x for 1.74x work) implies ~1.2-1.3x at 4K if the same share of time is in the affected layers.",
+  "Execution, not planning, is the open question: the cone runs through the tile-native path with a pinned 8,192-row tile, and the qualification fixtures only cover counts >= 16,385, so a sub-tile cone is unqualified."
+ ],
+ "raw_evidence": {
+  "cone_geometry.py": {
+   "sha256": "610ed76d07e4f11b4412c13631aa4309a6f8c887d5026fccc02bf27303df8770",
+   "bytes": 3424
+  }
+ }
+}

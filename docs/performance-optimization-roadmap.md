@@ -1027,11 +1027,18 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
 - **Approach:** (0) **done 2026-11-30** — boundary pair measured
   ([report](performance-wp4-boundary/README.md)): prefill 17.74 s at 8,321 versus
   13.01 s at 8,322, a 1.36× step in 2/2 repeats each, so throughput does follow the
-  plan and the time ratio is 1.36× rather than the 1.74× row-layer ratio. (1) Then, and only then, a planner-only study of whether
-  `FINAL_ENCODER_DECODER` can be emitted below `count = 8,192` — the gate may be
-  architectural (the layer-20 detach cone assumes a full encoder tile), which is
-  the thing to establish *before* any code. (2) Implementation behind the
-  existing qualification gates.
+  plan and the time ratio is 1.36× rather than the 1.74× row-layer ratio.
+  (1) **done 2026-11-30, planner-only** — the gate is policy above ~2,541 rows,
+  not geometry ([study](performance-wp4-boundary/step1-cone-geometry.md)): a
+  4,000-row cone has detach offset 1,459 and no negative offsets with a **1.54×**
+  work ratio, while 2,287 rows has detach −254 and nine negative offsets, so 2K is
+  out of reach. Execution is the open question: the cone runs through the
+  tile-native path with `P6_ENCODER_TILE = 8,192`, so a 4,000-row cone is a
+  partial tile and the fixtures start at 16,385. Expect ~1.2–1.3× at 4K (the
+  1.54× work ratio scaled by the measured time-per-work ratio), not 1.36×.
+  (2) Next: force the planner at ~4,000 rows, run one cold append and compare
+  cache-slot bytes with the ordinary path; matching bytes lead to implementation,
+  a mismatch closes WP-4 with that evidence.
 - **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,
   `block_runner`, the tap-tail reservation in `production_mtp`.
 - **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the
