@@ -22,6 +22,7 @@ import argparse
 import json
 import statistics
 import time
+from unittest.mock import patch
 from pathlib import Path
 
 CORPUS_DIR = Path('/tmp/omlx-client/omlx/admin/bench_corpora')
@@ -43,6 +44,8 @@ def main() -> int:
     ap.add_argument('--arms', default='adaptive,1,2,3,4,5')
     ap.add_argument('--count-dispatches', action='store_true')
     ap.add_argument('--debug-depth', action='store_true')
+    ap.add_argument('--host-stress-ms', type=float, default=0.0,
+                    help='sleep this long in every Block call (host work injected into the pass)')
     args = ap.parse_args()
 
     import mlx.core as mx
@@ -112,7 +115,10 @@ def main() -> int:
         import omlx.patches.mlx_lm_mtp.batch_generator as bg
         original_capture = bg._call_backbone_captured
         original_chain = bg._run_verify_cycle_chain
-        probe: dict = {}
+        # The same _call_backbone_captured also serves the one-token
+        # initialisation forward, so only captures made from inside
+        # _run_verify_cycle_chain describe a verify pass.
+        probe: dict = {'in_chain': False}
 
         # The production session calls configure_mtp(True, n_mtp_layers=3) for
         # every request (mtp_lifecycle.py:447-449), so a per-request depth has to
@@ -128,9 +134,12 @@ def main() -> int:
         object.__setattr__(lm_for_arm, 'configure_mtp', configure_mtp_arm)
 
         def capture(model, inputs, cache, **kw):
+            if not probe.get('in_chain'):
+                return original_capture(model, inputs, cache, **kw)
             t = time.perf_counter()
             out = original_capture(model, inputs, cache, **kw)
             probe.setdefault('submit_ms', []).append((time.perf_counter() - t) * 1000.0)
+            probe['captures'] = probe.get('captures', 0) + 1
             return out
 
         def chain(gen_batch, state, **kw):
@@ -140,6 +149,7 @@ def main() -> int:
                 (int(drafts.shape[0]) + 1) if drafts is not None else 1)
             model = getattr(gen_batch, 'model', None)
             probe['model_depth'] = getattr(model, '_omlx_mtp_depth', None)
+            probe['in_chain'] = True
             if args.debug_depth and probe['chains'] <= 3:
                 model = getattr(gen_batch, 'model', None)
                 print('DEBUG chain', probe['chains'],
@@ -150,10 +160,27 @@ def main() -> int:
                       'model.fixed', getattr(model, '_omlx_mtp_depth_fixed', None),
                       'model.same', model is backend._model.language_model,
                       flush=True)
-            return original_chain(gen_batch, state, **kw)
+            try:
+                return original_chain(gen_batch, state, **kw)
+            finally:
+                probe['in_chain'] = False
 
         bg._call_backbone_captured = capture
         bg._run_verify_cycle_chain = chain
+        stress = None
+        if args.host_stress_ms > 0:
+            # Inject host-side work into the SAME loop the model runs, to test
+            # whether the pass has host slack (pipelined) or is host-bound.
+            from omlx.patches.deepseek_v41 import language as _lang
+            original_block = _lang.Block.__call__
+            delay = args.host_stress_ms / 1000.0
+
+            def stressed_block(self, *a, **kw):
+                time.sleep(delay)
+                return original_block(self, *a, **kw)
+
+            stress = patch.object(_lang.Block, '__call__', stressed_block)
+            stress.start()
         try:
             def set_arm(arm: str) -> None:
                 lm = backend._model.language_model
@@ -191,6 +218,7 @@ def main() -> int:
                     prompt_tokens=body['usage']['prompt_tokens'],
                     cached_tokens=trace['cached_tokens'],
                     generated=generated,
+                    verify_captures=int(probe.get('captures', 0)),
                     canonical_generated=list(trace['canonical_generated']),
                     decode_s=round(float(trace['decode_s']), 4),
                     decode_ms_per_token=round(1000.0 * trace['decode_s'] / generated, 3),
@@ -263,11 +291,53 @@ def main() -> int:
             if args.count_dispatches:
                 receipt['dispatch'] = count_dispatches(backend, client, request, run)
 
+            # Verify-scope check and explicit marginal costs: the per-row
+            # numbers must come from the same rows the tables are built from.
+            fixed = []
+            consistency = {}
+            for row in receipt['rows']:
+                if row['label'] == 'warmup':
+                    continue
+                consistency[row['label']] = dict(chains=row['verify_chains'],
+                                                 captures=row['verify_captures'])
+                if row['arm'] != 'adaptive':
+                    fixed.append(row)
+            receipt['verify_cycle_consistency'] = consistency
+            receipt['aggregation'] = dict(
+                decode_tokens_per_s='median over repeats',
+                decode_ms_per_token='median over repeats',
+                mean_rows='mean over repeats',
+                settled_per_chain='mean over repeats',
+                pass_and_submit_ms='mean over repeats',
+                per_row_marginal='least-squares slope over fixed-depth arms, '
+                                 'mean pass (or mean settled tokens) versus mean rows')
+
+            def slope(pairs):
+                n = len(pairs)
+                if n < 2:
+                    return None
+                mx_ = sum(x for x, _ in pairs) / n
+                my = sum(y for _, y in pairs) / n
+                num = sum((x - mx_) * (y - my) for x, y in pairs)
+                den = sum((x - mx_) ** 2 for x, _ in pairs)
+                return None if not den else num / den
+
+            if fixed:
+                rows_vs_pass = [(r['mean_rows'], r['backbone_per_chain_ms']) for r in fixed]
+                rows_vs_submit = [(r['mean_rows'], r['submit_ms_per_chain']) for r in fixed]
+                rows_vs_tokens = [(r['mean_rows'], r['settled_per_chain']) for r in fixed]
+                receipt['derived'] = dict(
+                    pass_ms_per_row=round(slope(rows_vs_pass) or 0, 3),
+                    submit_ms_per_row=round(slope(rows_vs_submit) or 0, 3),
+                    tokens_per_row=round(slope(rows_vs_tokens) or 0, 4),
+                    arms_in_fit=len(fixed))
             health = client.get('/health').json()
             receipt['final_health'] = {k: health.get(k) for k in
                                        ('status', 'model_ready', 'active_requests',
                                         'queued_requests', 'fatal_error')}
         finally:
+            if stress is not None:
+                stress.stop()
             bg._call_backbone_captured = original_capture
             bg._run_verify_cycle_chain = original_chain
     save()
@@ -304,20 +374,6 @@ def count_dispatches(backend, client, request, run) -> dict:
             bucket = per_layer.setdefault(state['layer'], {})
             bucket[name] = bucket.get(name, 0) + 1
 
-    class Proxy:
-        def __init__(self, index, inner):
-            self._index, self._inner = index, inner
-
-        def __call__(self, *a, **kw):
-            state['layer'] = self._index
-            try:
-                return self._inner(*a, **kw)
-            finally:
-                state['layer'] = None
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
     lang_names = ('quantize_paired_swiglu_activation', 'quantize_swiglu_activation',
                   'project_logits', 'fused_hc_post', 'fused_hc_pre_norm',
                   'fused_hc_projection', 'sinkhorn', 'packed_index_scores',
@@ -326,8 +382,6 @@ def count_dispatches(backend, client, request, run) -> dict:
     fast_names = ('deepseek_v41_packed_attention', 'deepseek_v41_grouped_expert',
                   'deepseek_mxfp4_gather_qmm_pair_concat_blocks',
                   'deepseek_mxfp4_gather_qmm_blocks', 'glm_moe_weighted_sum')
-    mx_names = ('quantized_matmul', 'gather_qmm', 'fast.rms_norm', 'logsumexp',
-                'argpartition', 'argsort', 'take_along_axis')
 
     def counting(original, name):
         def call(*a, **kw):
@@ -336,24 +390,12 @@ def count_dispatches(backend, client, request, run) -> dict:
         return call
 
     lm = backend._model.language_model
+    layer_count = len(lm.layers)
     block_calls = {'n': 0}
-
-    original_capture_for_count = bg._call_backbone_captured
-
-    def capture_counting(model, inputs, cache, **kw):
-        state['counting'] = True
-        state['passes'] += 1
-        try:
-            return original_capture_for_count(model, inputs, cache, **kw)
-        finally:
-            state['counting'] = False
 
     def block_wrapper(original):
         def call(*a, **kw):
-            # LanguageModel.__call__ walks layers in index order, so the call
-            # ordinal modulo 40 is the layer index.  No proxy objects, no
-            # mx.* patching: both perturbed the cached authority in a trial.
-            state['layer'] = block_calls['n'] % len(lm.layers)
+            state['layer'] = block_calls['n'] % layer_count
             bump('Block')
             block_calls['n'] += 1
             try:
@@ -362,7 +404,22 @@ def count_dispatches(backend, client, request, run) -> dict:
                 state['layer'] = None
         return call
 
-    scopes = [patch.object(bg, '_call_backbone_captured', capture_counting),
+    # Counting covers exactly one verify cycle: it is enabled around
+    # _run_verify_cycle_chain, so the one-token initialisation forward (which
+    # uses the same _call_backbone_captured) is excluded.
+    original_chain_for_count = bg._run_verify_cycle_chain
+
+    def chain_counting(gen_batch, mtp_state, **kw):
+        state['counting'] = True
+        state['passes'] += 1
+        try:
+            return original_chain_for_count(gen_batch, mtp_state, **kw)
+        finally:
+            state['counting'] = False
+
+    # No proxy objects: the model does membership/iteration checks on
+    # lm.layers, and a proxy it does not recognise breaks the request.
+    scopes = [patch.object(bg, '_run_verify_cycle_chain', chain_counting),
               patch.object(lang.Block, '__call__', block_wrapper(lang.Block.__call__))]
     scopes += [patch.object(lang, name, counting(getattr(lang, name), name))
                for name in lang_names]
@@ -379,7 +436,10 @@ def count_dispatches(backend, client, request, run) -> dict:
 
     total = sum(counters.values())
     passes = max(1, state['passes'])
-    return dict(scope='inside _call_backbone_captured only (graph build of one verify forward)',
+    return dict(scope='inside _run_verify_cycle_chain only (one verify cycle; excludes the initialisation forward)',
+                verify_cycles=state['passes'],
+                stats_cycles=row['stats']['cycles'],
+                counts_match_cycles=(state['passes'] == row['stats']['cycles']),
                 verify_forwards_counted=state['passes'],
                 per_verify_forward_total=round(total / passes, 1),
                 per_verify_forward_by_site={k: round(v / passes, 2)
