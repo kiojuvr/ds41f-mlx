@@ -187,8 +187,17 @@ DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-10
   --output /tmp/wp1-8k.json --target-tokens 8192 --generation 128 \
   --repeats 3 --arms adaptive,1,2,3,4,5
 ```
-Add `--count-dispatches` for the counting pass. One model instance at a time; the
-arm override is process-local and disappears with the diagnostic process.
+Add `--count-dispatches` for the counting pass, and use the paired form for an
+intervention comparison:
+
+```sh
+python -I wp1_depth_sweep.py --output /tmp/paired.json --target-tokens 8192 \
+  --generation 64 --repeats 0 --arms adaptive --paired-async-every 3 --paired-async-k 8
+```
+`--paired-async-every` and `--layer-async-every` are **mutually exclusive**: the paired
+mode's off side must carry no intervention, and argparse refuses the combination. One
+model instance at a time; the arm override is process-local and disappears with the
+diagnostic process.
 
 ## Raw evidence hashes
 

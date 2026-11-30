@@ -44,16 +44,23 @@ def main() -> int:
     ap.add_argument('--arms', default='adaptive,1,2,3,4,5')
     ap.add_argument('--count-dispatches', action='store_true')
     ap.add_argument('--debug-depth', action='store_true')
-    ap.add_argument('--paired-async-every', type=int, default=0,
-                    help='N>0: run N pairs of (no intervention, async_eval every K layers) in one process')
+    # The paired mode measures "no intervention vs intervention", so the
+    # always-on option must not be combinable with it: otherwise both sides of
+    # the pair carry the wrapper and the comparison means nothing.
+    async_mode = ap.add_mutually_exclusive_group()
+    async_mode.add_argument('--paired-async-every', type=int, default=0,
+                            help='N>0: run N pairs of (no intervention, async_eval every K layers) in one process')
+    async_mode.add_argument('--layer-async-every', type=int, default=0,
+                            help='async_eval the layer output every N layers for every arm (0 = off)')
     ap.add_argument('--paired-async-k', type=int, default=8)
     ap.add_argument('--strict-async', action='store_true',
                     help='re-raise an async_eval failure instead of recording it')
-    ap.add_argument('--layer-async-every', type=int, default=0,
-                    help='async_eval the layer output every N layers (0 = off; diagnostic pipelining)')
     ap.add_argument('--host-stress-ms', type=float, default=0.0,
                     help='sleep this long in every Block call (host work injected into the pass)')
     args = ap.parse_args()
+    if args.paired_async_every and args.layer_async_every:
+        ap.error('--paired-async-every and --layer-async-every are mutually exclusive: '
+                 'the paired comparison requires the off side to have no intervention')
 
     import mlx.core as mx
     from fastapi.testclient import TestClient
