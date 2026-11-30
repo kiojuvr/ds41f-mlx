@@ -68,3 +68,38 @@ is in range and no command span exceeds the count.
   time-per-work ratio; it is not measured).
 - Anything about 2K prompts: at 2,287 rows the cone's detach is negative, so
   lowering the gate cannot serve them at all.
+
+---
+
+## Step 2 — the runtime rejects the sub-gate cone (2026-11-30)
+
+The bounded experiment proposed above was run: one 4,000-token cold request on the
+ordinary path, then the same length with `P6AppendPlanner.plan` monkeypatched in
+process to emit a single `FINAL_ENCODER_DECODER` segment (diagnostic only, no file
+changed). Evidence: `cone-run.json`, `cone_run.py`.
+
+| Run | Result |
+| --- | --- |
+| ordinary 4,000 tokens | 200, 9.705 s, checkpoint fingerprint over 283 arrays (`73d6d23b…`), frontier 4,002 |
+| forced cone 4,000 tokens | **503 `internal_error`** — `unsupported suffix layer semantics: ds41f_mlx.serving.internal_mtp` |
+
+The 503 comes from `prefill_fp8_mlx/omlx_suffix_math.py:42`, which refuses any layer
+whose class module is neither `ds41f_mlx.model_execution.language` nor
+`omlx.patches.deepseek_v41.language`. The production layer classes are
+`ds41f_mlx.serving.internal_mtp` wrappers, and the ordinary path never reaches that
+check because it does not use the suffix math. Above the 8,192-row tile the same
+`FINAL_ENCODER_DECODER` mode executes (that is the measured 8,322 cliff), so the
+constraint is the **sub-tile execution path**, not the plan.
+
+### Conclusion for WP-4
+
+The gate is policy *in the planner* but the sub-tile execution path does not accept
+production layer semantics, so lowering the gate is **not a planner change**. It would
+require either extending `OmlxV41SuffixMath` to admit the internal-MTP wrapper classes
+(and proving the partial-tile math there) or running a 4,000-row cone through the
+tile-native block runner — both are runtime/kernel integration work, beyond a gate edit
+and outside this roadmap's non-goals (no kernels of our own invention).
+
+**WP-4 is therefore closed unless that upstream work is funded.** The measured 1.36×
+at 8,322 remains a fact about the existing gate; it does not transfer to 4K in this
+runtime, and the 1.2–1.3× extrapolation assumes an execution path that does not exist.

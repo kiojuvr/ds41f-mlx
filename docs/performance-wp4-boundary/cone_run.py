@@ -1,0 +1,169 @@
+"""WP-4 step 2: run a sub-gate FINAL_ENCODER_DECODER append and compare state.
+
+Diagnostic only: the planner is monkeypatched in this process to emit the cone
+for a 4,000-row single append, which production never does (its gate is 8,192
+rows). The ordinary run is measured first, then the forced-cone run; both are
+cold and use the same prompt length, differing only in the nonce prefix.
+
+Comparison: the published paired checkpoint's per-layer target arrays and ring
+keys are fingerprinted (shape/dtype/sum/abs-sum/sumsq) and the canonical token
+stream is recorded. No production file is modified.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+CORPUS_DIR = Path(__file__).resolve().parents[2] / 'docs'
+
+
+def load_corpus() -> str:
+    for candidate in sorted(CORPUS_DIR.rglob('*code*')):
+        if candidate.is_file() and candidate.suffix in ('.md', '.py', '.txt'):
+            return candidate.read_text(errors='replace')
+    raise SystemExit('no corpus found')
+
+
+def fingerprint(arrays, mx) -> dict:
+    items = []
+    for arr in arrays:
+        if arr is None:
+            continue
+        a = mx.array(arr)
+        mx.eval(a)
+        f = a.astype(mx.float32)
+        total = float(f.sum())
+        absum = float(mx.abs(f).sum())
+        sumsq = float((f * f).sum())
+        items.append([list(a.shape), str(a.dtype), round(total, 4), round(absum, 4),
+                      round(sumsq, 2)])
+    blob = json.dumps(items, sort_keys=True).encode()
+    return dict(arrays=len(items), sha256=hashlib.sha256(blob).hexdigest(), stats=items)
+
+
+def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--output', required=True)
+    ap.add_argument('--tokens', type=int, default=4000)
+    ap.add_argument('--generation', type=int, default=2)
+    args = ap.parse_args()
+
+    import mlx.core as mx
+    from fastapi.testclient import TestClient
+    from ds41f_mlx.mtp_identity import config, inspect
+
+    cfg = config(profile='mtp-serving-v1')
+    identity = inspect(cfg)
+
+    from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
+    from ds41f_mlx.serving.server import create_app, load_v41_tokenizer, prepare_request
+
+    backend = ProductionMTPBackend(runtime_config=cfg)
+    backend.dependency_identity = identity['identity_sha256']
+    tokenizer = load_v41_tokenizer(cfg.recipe_path)
+    app = create_app(profile='mtp-serving-v1', runtime_config=cfg, backend=backend)
+    client = TestClient(app)
+    corpus = load_corpus()
+    receipt = dict(schema='ds41f.wp4.cone-run.v1', identity=identity['identity_sha256'],
+                   tokens=args.tokens, generation=args.generation, runs=[])
+
+    def prepare(nonce: str, chars: int):
+        body = nonce + corpus * (chars // max(1, len(corpus)) + 1)
+        request = dict(model='deepseek-v4.1-flash', stream=False,
+                       messages=[dict(role='user', content=body[:chars])],
+                       max_tokens=args.generation, temperature=0, reasoning_effort='none')
+        prepared = prepare_request('chat_completions', json.dumps(request).encode(),
+                                   tokenizer=tokenizer, recipe_path=cfg.recipe_path,
+                                   checkpoint=cfg.checkpoint_path, ordinary=True)
+        return len(prepared.token_ids), request
+
+    def exact(target: int, nonce: str):
+        lo, hi = max(64, target * 2), target * 8
+        for _ in range(64):
+            mid = (lo + hi) // 2
+            got, request = prepare(nonce, mid)
+            if got == target:
+                return request
+            if got < target:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+            if lo > hi:
+                break
+        raise SystemExit(f'could not prepare exactly {target} tokens')
+
+    # The checkpoint authority lives on the ProductionScheduler, which the
+    # backend creates lazily on the first request (production_mtp.py:508-509).
+    def authority():
+        scheduler = getattr(backend, 'scheduler', None)
+        return getattr(scheduler, 'checkpoints', None) if scheduler is not None else None
+
+    def newest_payload():
+        auth = authority()
+        payloads = getattr(auth, '_payloads', None) if auth is not None else None
+        if not payloads:
+            return None, None
+        key = max(payloads, key=lambda k: len(payloads[k].tokens))
+        return key, payloads[key]
+
+    def run(label: str) -> dict:
+        nonce = f'cone-{label}-{int(time.perf_counter_ns())}-'
+        request = exact(args.tokens, nonce)
+        t0 = time.perf_counter()
+        response = client.post('/v1/chat/completions', json=request)
+        wall = time.perf_counter() - t0
+        if response.status_code != 200:
+            return dict(label=label, status=response.status_code, error=response.text[:400])
+        body = response.json()
+        trace = dict(backend.serving_traces[-1])
+        key, cp = newest_payload()
+        fp = None
+        if cp is not None:
+            arrays = [v for layer in cp.target for v in layer.cache if v is not None]
+            arrays += [r.keys for r in cp.rings if r.keys is not None]
+            fp = fingerprint(arrays, mx)
+            fp['frontier_tokens'] = len(cp.tokens)
+        return dict(label=label, status=200, wall_s=round(wall, 3),
+                    prompt_tokens=body['usage']['prompt_tokens'],
+                    cached_tokens=trace.get('cached_tokens'),
+                    canonical=list(trace.get('canonical_generated') or ()),
+                    checkpoint=fp)
+
+    # warm-up
+    _, warm = prepare('warm-', 600)
+    client.post('/v1/chat/completions', json=warm)
+
+    receipt['runs'].append(run('ordinary'))
+    import ds41f_mlx.prefill_fp8_mlx.p6_append as p6
+    original_plan = p6.P6AppendPlanner.plan
+
+    def forced_plan(self, *, C: int, T: int, deferral_enabled: bool = True):
+        n = int(T) - int(C)
+        if 0 < n <= p6.P6_FINAL_TAIL_THRESHOLD and n >= p6.P6_LAYER20_INPUT_CONE_ROWS:
+            mode = p6.SegmentMode.FINAL_ENCODER_DECODER
+            commands = p6._segment_commands(seq=0, count=n, mode=mode)
+            segment = p6.P6SegmentPlan(0, int(C), n, mode, commands, source_only=False,
+                                       completes_decoder=True, ordinary_tail=False)
+            return p6.AppendPlan(committed_frontier=int(C), target=int(T),
+                                 capacity=self.capacity, segments=(segment,))
+        return original_plan(self, C=C, T=T, deferral_enabled=deferral_enabled)
+
+    p6.P6AppendPlanner.plan = forced_plan
+    try:
+        receipt['runs'].append(run('forced-cone'))
+    except Exception as exc:  # noqa: BLE001 - the failure is the result
+        receipt['runs'].append(dict(label='forced-cone', status='exception',
+                                    error=f'{type(exc).__name__}: {exc}'[:800]))
+    finally:
+        p6.P6AppendPlanner.plan = original_plan
+
+    Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
+    print(json.dumps(receipt, indent=1)[:4000])
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
