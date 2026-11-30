@@ -104,25 +104,26 @@ in isolation. WP-1's follow-up measured what that allows on the decode path:
 - Elimination remains the only measured lever above ~6 %: fewer passes per settled token,
   fewer row-layers per prompt, or a smaller GPU operation.
 
-Ranking that follows: **(1) prefill row-layer elimination** — *estimated* 1.5–1.7× on
-4K–8.3K from the planner's work arithmetic (4K ≈1.46×, 8.3K ≈1.70× at the measured
-per-row-layer rate), **not yet a before/after production measurement**, which is exactly why
-its boundary pair comes first; **(2) verify-pass elimination** when output repeats input
+Ranking that follows: **(1) prefill row-layer elimination** — measured at the boundary
+([report](performance-wp4-boundary/README.md)): one extra token takes cold prefill from
+**17.74 s to 13.01 s (−26.7 %, 1.36×)**, a step not a trend. The earlier 1.5–1.7× estimate
+was too high because only layers 20–39 take the cone (attention, indexer, engram and the tap
+tail keep their cost), so **1.36× at 8.3K** is the number to carry; ~1.3–1.4× at 4K is an
+extrapolation, and whether a cone can be emitted below the gate at all is still open (WP-4
+step 1); **(2) verify-pass elimination** when output repeats input
 (context-copy, widened upstream by `#5779`; incidence unmeasured — `copy_proposed = 0` in
 all 16 baseline requests); **(3) per-pass work reduction** (bounded: halving the ≈30 ms host
 half is ≈ +19 %); **(4) scheduling (≈5 %) and depth tuning (3.5–7 %)**.
 
 ### 1.3 Recommended first implementation task
 
-WP-1 (measurement) is done, so the current first task is **WP-4 step 0**, and it is a
-measurement for the same reason WP-1 was: it is the smallest experiment that can license the
-largest estimated elimination. Two cold requests at 8,321 and 8,322 prompt tokens in the
-same process state straddle the planner's first-segment switch, so they decide whether the
-0.6× row-layer difference a two-token change buys actually appears as prefill time. If it
-does, WP-4 becomes an implementation with a measured target; if it does not, the estimate is
-wrong and prefill work is dropped from the top of the ranking at the cost of two requests.
+**WP-4 step 1: a planner-only study of whether `FINAL_ENCODER_DECODER` can be emitted below
+`count = 8,192`.** Step 0 answered the pricing question — one extra token takes cold prefill
+from 17.74 s to 13.01 s (1.36×), a real step — so the remaining question is whether the
+gate is policy or architecture: the layer-20 detach cone may assume a full encoder tile.
+That study decides whether WP-4 turns into an implementation with a 26.7 % target or closes.
 
-Two cheap experiments run alongside it, each one model load and no code change:
+Two cheap packages run alongside it, each one model load and no code change:
 
 - **WP-2 step 0** — adaptive cap 3 versus adaptive cap 4 on the same input. Fixed depth 4
   measured 6.97 %/3.48 % faster with identical output; the *policy* is what would ship and
@@ -131,12 +132,12 @@ Two cheap experiments run alongside it, each one model load and no code change:
   all 16 baseline requests, so the only pass-elimination candidate already in the tree has
   no measured audience yet.
 
-Historically WP-1 came first for the reason recorded above: the decode critical path was
-unattributed, and two competing opportunities each rested on one unmeasured quantity. It is
-now measured (host build on the path, remainder undecomposed, scheduling worth ≈5 %, depth
-3.5–7 %), which is why the lead has moved to elimination.
+Historically WP-1 came first because the decode critical path was unattributed; it is now
+measured (host build on the path, remainder undecomposed, scheduling ≈5 %, depth 3.5–7 %),
+and decode-side work is a few-percent lever either way. The lead is prefill elimination
+because it is the only measured double-digit one.
 
-### 1.4 Important risks and unresolved uncertainties### 1.4 Important risks and unresolved uncertainties
+### 1.4 Important risks and unresolved uncertainties### 1.4 Important risks and unresolved uncertainties### 1.4 Important risks and unresolved uncertainties
 
 - **MTP's value is bounded by the configuration space, not by a cross-path
   proxy.** The no-MTP executor is retired, so the counterfactual cannot be
@@ -682,7 +683,7 @@ inference — and stating the conditional for each row:
 | If we improved… | by | cold 32K turn | steady decode |
 | --- | --- | --- | --- |
 | Cold prefill (99.7 % of TTFT) | 1.3× | 43.50 s → 33.5 s (−23 %) | – |
-| The sub-8,322 all-ordinary path (40 → ~23 row-layers/token), 4K–8.3K only | 1.5–1.7× on prefill | 19.49 s → ~11.6 s at 8,308 (−41 %) if the existing cone could run there and held the measured rate; no estimate for 2K (detach offset negative) | – |
+| The sub-8,322 all-ordinary path (40 → ~23 row-layers/token), 4K–8.3K only | **1.36× on prefill (measured at the boundary)** | 19.49 s → **~14.3 s at 8,308 (−26.7 %)** applying the measured step; ~1.3–1.4× at 4K is an extrapolation; no estimate for 2K (detach offset negative) | – |
 | The verify pass (85.8 % of `decode_s` at 32K, 79.7 % at 200K) | 1.5× | – | 26.85 → 37.6 tok/s (+40 %) at 32K; 22.69 → 30.9 (+36 %) at 200K |
 | Fixed depth 4 instead of the adaptive policy (upper bound for a cap change) | 6.97 % / 3.48 % less time per token at 8K / 32K | – | +7.5 % tok/s at 8K, +3.6 % at 32K (measured fixed arm, not Amdahl) |
 | The whole verify pass | 1.5× | – | +40 % at 32K as above — an upper bound that requires the host and GPU halves both to fall |
@@ -873,7 +874,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **E1. Raise the adaptive depth cap from 3 to 4** | Production caps depth at 3; the DSpark block is 5 | WP-1 measured **fixed** depth 4 (§5.2): 33.24 vs 35.73 ms/token at 8K (−6.97 %), 33.38 vs 34.58 at 32K (−3.48 %), identical 128-token sequences; oMLX `#5527` (ceiling from the block size). The adaptive cap-4 policy is **unmeasured** | Official V4.1 DSpark, M3, no hardware gating | **Up to +3.5–7.0 % decode** (fixed-4 upper bound); the policy's own delta is WP-2 step 1 | `mtp_lifecycle.py:448` depth argument, or `AcceptanceDepthController` cap; ring capacity guards | Low: proposal count changes, acceptance/rollback/settlement do not; identity re-checked for the adopted policy | None observed for fixed arms; must be re-established per context and on a Harness session | Small, upstream-aligned: oMLX owns the same knob | WP-2 step 1: adaptive(cap 3) vs adaptive(cap 4) same input, 3 repeats; step 2: G3 matrix at 4 contexts | Medium | **Proceed (WP-2)** |
 | **E2. Reduce per-pass host work** (fewer dispatches / lower-overhead submission) | The 40-layer pass that dominates decode; a one-row pass is already 58–80 ms inside the P6 path | WP-1 split (§5.2): 25.1–39.9 ms inside the capture call per pass, 35–40 % of it; 523 counted entry points per verify cycle (13.07/layer); §5.1a attention glue > attention kernel | All decode; also prefill tails | **Up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2), measured share | Depends on WP-1: fewer kernels per layer (fuse activation-quantise into the projection via MLX `#4796` qqmm; merge HC dispatches), or a lower-overhead per-layer call path | Medium-high: any fusion must preserve the pinned reduction order, E8M0 rounding and `pre_woa` boundary | None expected if numerics are byte-identical | Medium: prefer upstream implementations over new local kernels | Byte-identical logits/cache slots on a live request + decode tok/s | Low–medium | **Investigate first (WP-1)** |
-| **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Analytically 1.5–1.7× on cold prefill at 4K–8.3K; no estimate at 2K**, where the existing cone's `count − 2,541` detach start is negative, so a short-prefix cone would have to be designed and qualified separately | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Investigate (WP-4)**, not first |
+| **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Measured 1.36× at the boundary** (17.74 → 13.01 s for one token at 8,322, WP-4 step 0, 2 repeats each); ~1.3–1.4× at 4K is an extrapolation of the same mechanism; no estimate at 2K, where the existing cone's `count − 2,541` detach start is negative | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Investigate (WP-4)**, not first |
 | **E4. Attention surrounding work in prefill** | On a **cone-mode probe plan**, `Attention` = 20.7 % of the wrapped prefill and the native kernel is 7.7 %, i.e. ~13 % is packing/RoPE/quantise glue; the share is not portable to an ordinary plan (§5.1a) | §6 probe (`Attention` exclusive 4.733 s of 22.91 s; native kernel 1.758 s) | Prefill and long suffixes | **Prefill +5–10 %** (analytical, upper bound; the wrapped measurement inflates dispatch-heavy paths) | `omlx_suffix_math`/`packed_attention` glue, packing kernels | Medium: packing and rounding are the numerically sensitive boundary (`performance.md` records a rejected pack experiment) | None | Medium | Prefill tok/s + exact window/compressed bytes | Low–medium | **Investigate (WP-5)** |
 | **E5. MLX FP8 row-shape coverage** (`qmv_mma` 6–16 rows, `qqmm`, fp4 dequant) | Part of E2's per-layer cost | §6.1; MLX 0.32.5 changelog | M3 (pre-NAX path) | Subsumed by E1/E2; **upstream-reported 1.72×** on M5 for 16-row mxfp8 (not transferable as-is) | MLX upgrade (0.32.2 → ≥0.32.5) + dispatch changes | Medium: MLX upgrade changes decoders/rounding; the pinned fp8 decoder maps reserved codes to ±480 while upstream NaN-maps them | None | **Reduces** maintenance if it replaces local GEMV kernels | Byte-exact 256-code decoder tests + decode tok/s | Low | **Defer** until E1/E2 show projections are worth it |
 | **E6. Engram storage I/O** (madvise before copy, verify-batch advise) | Previously believed to be the best bounded opportunity | **Measured 0.032 s = 0.1 % of an 8,308-token prefill**; `P7` overlaps the next microtile's prefetch; page cache warm | M3, SSD Engram | **≈0** on this workload (measured) | `storage.py` page-warming path | Low | None | Low | Engram-region timing under a cold page cache | **High that it is not a top bottleneck** | **Reject as a performance item**; keep as a variance/robustness note |
@@ -1023,10 +1024,10 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   (`prefill-work-profile.json` v2); the flat 58.7–68.3 µs per row-layer across
   five measured lengths; `tools/bench_target_prefill.py --p6-ab` already has a
   tool-only completing-cone topology to start from.
-- **Approach:** (0) confirm the arithmetic on the real runtime with a boundary
-  pair (8,321 vs 8,322 tokens, same process state, cold cache): the plan changes
-  between two adjacent lengths, so two requests decide whether the throughput
-  step follows the plan. (1) Then, and only then, a planner-only study of whether
+- **Approach:** (0) **done 2026-11-30** — boundary pair measured
+  ([report](performance-wp4-boundary/README.md)): prefill 17.74 s at 8,321 versus
+  13.01 s at 8,322, a 1.36× step in 2/2 repeats each, so throughput does follow the
+  plan and the time ratio is 1.36× rather than the 1.74× row-layer ratio. (1) Then, and only then, a planner-only study of whether
   `FINAL_ENCODER_DECODER` can be emitted below `count = 8,192` — the gate may be
   architectural (the layer-20 detach cone assumes a full encoder tile), which is
   the thing to establish *before* any code. (2) Implementation behind the
@@ -1036,12 +1037,11 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
 - **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the
   2026-11-04 audit's item E.
 - **Dependencies:** none.
-- **Expected benefit:** analytical **1.5–1.7× cold prefill at 4K–8.3K**
-  (40 → ~23 row-layers/token at the measured per-row-layer rate; 4K ≈1.46×, 8.3K ≈1.70×
-  with different work mixes). This is an *estimate from planner arithmetic plus the
-  assumption that a cone at short counts keeps the measured per-row-layer cost* — there is
-  **no before/after production measurement**, which is why the boundary pair is step 0 and
-  why WP-4 leads the ranking only as an estimate. **Not estimated at 2K**: the
+- **Expected benefit:** **1.36× cold prefill at the boundary, measured** (step 0:
+  17.74 → 13.01 s for one extra token, 2 repeats, `cached_tokens = 0`). The earlier
+  1.5–1.7× estimate was too high because row-layer arithmetic ignores the layers the cone
+  does not touch (attention, indexer, engram, tap tail). Treat 4K as ~1.3–1.4× by the same
+  mechanism; do not extrapolate to 2K: the
   existing cone begins its detach at `count − 2,541`, which is negative for a
   2.3K prompt, so that length needs a different (shorter-prefix) cone designed and
   qualified separately. Not a decode change.

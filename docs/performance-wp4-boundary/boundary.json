@@ -1,0 +1,104 @@
+{
+ "schema": "ds41f.wp4.boundary.v1",
+ "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+ "design": "cold requests, exact prepared prompt length, prompt starts with a unique nonce so the paired cache cannot serve any of it; generation 1 so wall time is prefill; prefill_proxy = wall - decode_s. Two repeats per length, interleaved by length order.",
+ "points": [
+  {
+   "prompt_tokens": 8320,
+   "runs": 2,
+   "prefill_s_median": 18.236,
+   "prefill_s": [
+    18.762,
+    17.709
+   ],
+   "tokens_per_s_median": 456.6,
+   "cached_tokens": [
+    0,
+    0
+   ],
+   "wall_s": [
+    18.827,
+    17.775
+   ]
+  },
+  {
+   "prompt_tokens": 8321,
+   "runs": 2,
+   "prefill_s_median": 17.74,
+   "prefill_s": [
+    17.796,
+    17.684
+   ],
+   "tokens_per_s_median": 469.1,
+   "cached_tokens": [
+    0,
+    0
+   ],
+   "wall_s": [
+    17.862,
+    17.75
+   ]
+  },
+  {
+   "prompt_tokens": 8322,
+   "runs": 2,
+   "prefill_s_median": 13.006,
+   "prefill_s": [
+    13.121,
+    12.89
+   ],
+   "tokens_per_s_median": 639.9,
+   "cached_tokens": [
+    0,
+    0
+   ],
+   "wall_s": [
+    13.186,
+    12.955
+   ]
+  },
+  {
+   "prompt_tokens": 8324,
+   "runs": 2,
+   "prefill_s_median": 12.991,
+   "prefill_s": [
+    12.988,
+    12.995
+   ],
+   "tokens_per_s_median": 640.7,
+   "cached_tokens": [
+    0,
+    0
+   ],
+   "wall_s": [
+    13.054,
+    13.061
+   ]
+  }
+ ],
+ "cliff": {
+  "from_tokens": 8321,
+  "to_tokens": 8322,
+  "prefill_s_before": 17.74,
+  "prefill_s_after": 13.006,
+  "time_delta_pct": -26.69,
+  "speedup": 1.364,
+  "tokens_per_s_before": 469.1,
+  "tokens_per_s_after": 639.9
+ },
+ "verdict": "The plan change is real in the production path and throughput follows it: one extra prepared token takes cold prefill from 17.74 s to 13.01 s (-26.7 %, 1.36x) at 8.3K, and 8.324 is the same as 8.322, so it is a step and not a trend. But 1.36x is lower than the 1.5-1.7x the row-layer arithmetic predicted (40 -> ~23 row-layers/token), because only layers 20-39 take the cone while attention, indexer, engram and the tap tail keep their cost; the row-layer ratio is an upper bound on the time ratio.",
+ "raw_evidence": {
+  "boundary.json": {
+   "sha256": "acb5bd5b15d6c0dd1e0ab008eb542b311f88e9fe11ecb416f576cbc8ceef0f27",
+   "bytes": 3401
+  },
+  "boundary.log": {
+   "sha256": "201d712fadafc17f7118d72eddf71dca4a1658d1990e48ae26b56acfccaa82ff",
+   "bytes": 2586
+  },
+  "wp4_boundary.py": {
+   "sha256": "d6f853f1b0ba71cae1a9cf6eb900729f1ef91c53b07878b95b35076290e9526b",
+   "bytes": 6424
+  }
+ }
+}
