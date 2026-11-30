@@ -1,16 +1,23 @@
 {
- "schema": "ds41f.wp7.copy-ab.v1",
+ "schema": "ds41f.wp7.copy-ab.v2",
  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
  "max_tokens": 192,
+ "warmup": {
+  "status": 200,
+  "wall_s": 95.527
+ },
  "rows": [
   {
    "label": "p0-off",
    "copy_enabled": false,
    "status": 200,
+   "cached_tokens": 0,
    "generated": 53,
-   "ms_per_token": 23.996,
-   "cycles": 13,
-   "settled_per_cycle": 2.923,
+   "ms_per_token": 24.08,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "accepted_drafts_per_cycle": 2.923,
+   "canonical_tokens_per_cycle": 4.077,
    "copy_proposed": 0,
    "copy_accepted": 0
   },
@@ -18,10 +25,13 @@
    "label": "p0-on",
    "copy_enabled": true,
    "status": 200,
+   "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 21.727,
-   "cycles": 13,
-   "settled_per_cycle": 2.923,
+   "ms_per_token": 21.733,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "accepted_drafts_per_cycle": 2.923,
+   "canonical_tokens_per_cycle": 4.077,
    "copy_proposed": 30,
    "copy_accepted": 29
   },
@@ -29,10 +39,13 @@
    "label": "p1-off",
    "copy_enabled": false,
    "status": 200,
+   "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 23.752,
-   "cycles": 13,
-   "settled_per_cycle": 2.923,
+   "ms_per_token": 23.777,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "accepted_drafts_per_cycle": 2.923,
+   "canonical_tokens_per_cycle": 4.077,
    "copy_proposed": 0,
    "copy_accepted": 0
   },
@@ -40,38 +53,101 @@
    "label": "p1-on",
    "copy_enabled": true,
    "status": 200,
+   "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 21.645,
-   "cycles": 13,
-   "settled_per_cycle": 2.923,
+   "ms_per_token": 21.74,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "accepted_drafts_per_cycle": 2.923,
+   "canonical_tokens_per_cycle": 4.077,
+   "copy_proposed": 30,
+   "copy_accepted": 29
+  },
+  {
+   "label": "p2-off",
+   "copy_enabled": false,
+   "status": 200,
+   "cached_tokens": 79,
+   "generated": 53,
+   "ms_per_token": 23.758,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "accepted_drafts_per_cycle": 2.923,
+   "canonical_tokens_per_cycle": 4.077,
+   "copy_proposed": 0,
+   "copy_accepted": 0
+  },
+  {
+   "label": "p2-on",
+   "copy_enabled": true,
+   "status": 200,
+   "cached_tokens": 79,
+   "generated": 53,
+   "ms_per_token": 21.841,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "accepted_drafts_per_cycle": 2.923,
+   "canonical_tokens_per_cycle": 4.077,
    "copy_proposed": 30,
    "copy_accepted": 29
   }
  ],
  "summary": {
-  "off_ms_per_token": 23.874,
-  "on_ms_per_token": 21.686,
-  "delta_pct": -9.16,
-  "off_settled_per_cycle": 2.923,
-  "on_settled_per_cycle": 2.923,
+  "off_ms_per_token": 23.777,
+  "on_ms_per_token": 21.74,
+  "median_paired_delta_pct": -8.567,
+  "paired": [
+   {
+    "pair": 0,
+    "delta_pct": -9.747,
+    "off_cached": 0,
+    "on_cached": 79,
+    "off_rows": 4.0,
+    "on_rows": 4.0
+   },
+   {
+    "pair": 1,
+    "delta_pct": -8.567,
+    "off_cached": 79,
+    "on_cached": 79,
+    "off_rows": 4.0,
+    "on_rows": 4.0
+   },
+   {
+    "pair": 2,
+    "delta_pct": -8.069,
+    "off_cached": 79,
+    "on_cached": 79,
+    "off_rows": 4.0,
+    "on_rows": 4.0
+   }
+  ],
   "off_canonical_stable": true,
   "on_canonical_stable": true,
-  "off_on_identical": true
+  "off_on_identical": true,
+  "cached_tokens_by_arm": {
+   "p0-off": 0,
+   "p0-on": 79,
+   "p1-off": 79,
+   "p1-on": 79,
+   "p2-off": 79,
+   "p2-on": 79
+  }
  },
- "design": "same prompt, same tokens, context_copy.ENABLED toggled between consecutive requests in one process",
- "note": "copy on/off changes no canonical token in this sample; cycles and settled/cycle are equal, so the gain is inside the pass",
+ "design": "unrelated warm-up first (pays compilation), then three off/on pairs on the same verbatim prompt in one process; context_copy.ENABLED toggled; verify widths and cycle counts recorded from the chain",
+ "note": "pair 0 has asymmetric cache state (off cold cached=0, on restored cached=79); pairs 1 and 2 are symmetric (both cached=79) and give -8.57 % and -8.07 %. All arms have 13 cycles, mean verify width 4.0, 2.923 accepted drafts/cycle and 4.077 canonical tokens/cycle, so the gain is inside the pass with identical widths.",
  "raw_evidence": {
   "copy-ab.json": {
-   "sha256": "b90665b4783b67f4dd0b9af25162e0c0b2580c11d79b26547a6206e1bae4c7ab",
-   "bytes": 4733
+   "sha256": "4ee6e1815747b34053319666532f1029d89bd165ae8764917dcfd2c2846a811e",
+   "bytes": 9552
   },
   "copy.json": {
    "sha256": "46cec0607f58bd730f927c1f30b4ae64dbe131d30be117e4b9f9b26a4005da25",
    "bytes": 2667
   },
   "copy_ab.py": {
-   "sha256": "dc222281d4553962b5d19815da84ddc7c637e9c59cb606f71f78a399b389f2c6",
-   "bytes": 4697
+   "sha256": "98b5189307d73e2ba0824ec226edda938a8c76087337a2f0339c082cc0533d56",
+   "bytes": 6331
   },
   "wp7_copy.py": {
    "sha256": "5ebaf37a23ed2a81a67de36c436344fe712164bd420277103d146a721a3148d6",

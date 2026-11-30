@@ -27,21 +27,26 @@ def load_corpus() -> str:
 
 
 def fingerprint(arrays, mx) -> dict:
-    """Exact-value hash: fp32 widening is lossless for bf16/fp8 payloads."""
+    """Bit-preserving hash in each array's own dtype.
+
+    float32 widening loses distinctions above 2**24 for the int32/int64 slots
+    that a checkpoint carries, so every array is re-viewed as raw bytes.
+    """
+    import numpy as np
     h = hashlib.sha256()
     items = []
-    for arr in arrays:
+    for position, arr in enumerate(arrays):
         if arr is None:
+            h.update(f'none@{position}'.encode())
+            items.append([position, None])
             continue
         a = mx.array(arr)
-        f = a.astype(mx.float32)
-        mx.eval(f)
-        import numpy as np
-        raw = np.asarray(f, dtype=np.float32).tobytes()
-        h.update(str(list(a.shape)).encode())
-        h.update(str(a.dtype).encode())
+        raw_arr = a.view(mx.uint8)
+        mx.eval(raw_arr)
+        raw = np.asarray(raw_arr, dtype=np.uint8).tobytes()
+        h.update(f'{position}:{list(a.shape)}:{a.dtype}:'.encode())
         h.update(raw)
-        items.append([list(a.shape), str(a.dtype), len(raw)])
+        items.append([position, list(a.shape), str(a.dtype), len(raw)])
     return dict(arrays=len(items), sha256=h.hexdigest(), layout=items)
 
 
@@ -145,7 +150,7 @@ def main() -> int:
             arrays += [r.keys for r in cp.rings if r.keys is not None]
             fp = fingerprint(arrays, mx)
             fp['frontier_tokens'] = len(cp.tokens)
-        return dict(label=label, status=200, wall_s=round(wall, 3),
+        return dict(label=label, status=200, request_wall_s=round(wall, 3),
                     prompt_tokens=body['usage']['prompt_tokens'],
                     cached_tokens=trace.get('cached_tokens'),
                     canonical=list(trace.get('canonical_generated') or ()),

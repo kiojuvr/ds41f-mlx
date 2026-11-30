@@ -105,13 +105,15 @@ reserves the 128-row tap tail, so the bulk append is 8,190 rows — below the ga
 tap-separated. Force *only that bulk append* to the cone, leave the tail appends ordinary,
 and run it cold in a fresh process with a fixed nonce:
 
-| Arm (same input, cold, generation 2) | Prefill | Checkpoint |
+| Arm (same input, cold, generation 2) | Request wall | Checkpoint |
 | --- | ---: | --- |
 | ordinary bulk (8,190 rows), 8,320 prompt | 18.752 s | 283 arrays, `1b9e4599…`, frontier 8,318 |
 | **cone bulk (8,190 rows), 8,320 prompt** | **13.992 s (−25.4 %)** | 283 arrays, `26dd4384…`, frontier 8,318 |
 
-So a **sub-tile cone does execute** when the append is not tap-observed, and it is worth
-the same ~1.34× as the production cliff. The rejection at 4K is a property of the
+So a **sub-tile cone does execute** when the append is not tap-observed and is ~1.34×
+faster. Both arms here measure `client.post()` start to response, i.e. **request wall
+time** including the 2-token decode and settlement; `suffix_append_s` is not recorded, so
+the prefill-only difference is not isolated. The rejection at 4K is a property of the
 tap-observed append path, not of the tile geometry.
 
 ### Conclusion for WP-4 (replaces the earlier closure)
@@ -123,7 +125,11 @@ tap-observed append path, not of the tile geometry.
   them) or a 4K append restructured to separate a tap tail — plus exactness.
 - **Exactness: measured, and it fails.** The ordinary arm was repeated in two fresh
   processes with the same fixed nonce: `1b9e4599…` both times, 18.750 s and 18.756 s,
-  same tokens — the fingerprint is **stable across processes**. The cone arm's
+  same tokens — the fingerprint is **stable across processes**. That fingerprint widened
+  every array to fp32 before hashing, which is lossy above 2^24 for the 40 int32 and 40
+  int64 checkpoint arrays, so it detects a difference but cannot certify byte identity;
+  `cone_run.py` now hashes each array as raw bytes in its own dtype, keeping positions and
+  `None` entries for the per-slot comparison. The cone arm's
   `26dd4384…` is therefore a real state difference, not noise: the forced 8,190-row cone
   is 1.34× faster and decodes the same two tokens, but its cache state does not match the
   ordinary path. **The cone is not exact.**

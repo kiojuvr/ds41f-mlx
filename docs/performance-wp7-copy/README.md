@@ -35,20 +35,28 @@ result) and one-shot generation does not.
 
 ## Controlled effect of copying (step 1a)
 
-Same prompt, same 53 decoded tokens, same 13 cycles; `context_copy.ENABLED`
-toggled between consecutive requests in one process, 2 pairs
-(`copy_ab.py`, `copy-ab.json`):
+Same prompt, same 53 decoded tokens; `context_copy.ENABLED` toggled between
+consecutive requests in one process, now after an unrelated warm-up request that
+absorbs the 95.5 s first-request compilation, 3 pairs (`copy_ab.py`,
+`copy-ab.json`). Every arm records its cache state and the verify widths.
 
-| Arm | ms/token | Generated | Cycles | Settled/cycle | Copies | Canonical output |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| copy off | 23.87 | 53 | 13 | 2.923 | 0 | identical |
-| copy on | **21.69** | 53 | 13 | 2.923 | 29/30 | identical |
+| Pair | Off ms/token | On ms/token | Δ | Off cached | On cached |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 24.080 | 21.733 | −9.75 % | 0 | 79 |
+| 1 | 23.777 | 21.740 | **−8.57 %** | 79 | 79 |
+| 2 | 23.758 | 21.841 | **−8.07 %** | 79 | 79 |
 
-**−9.16 % per token on the same request**, with byte-identical output and the same
-number of cycles and settled tokens per cycle. The gain is therefore *inside* the
-pass, not fewer passes: with copying on, the drafter's work is replaced by the
-lookup, while the verify row count is unchanged. That also means the pass-count
-benefit the roadmap hoped for has not been demonstrated — only a per-token one.
+Pair 0 is **asymmetric** (the off arm is the first cold prompt request after the
+warm-up, the on arm restores 79 cached tokens), so it is not a clean control. The
+two symmetric pairs give **−8.57 % and −8.07 %**; the accepted figure is
+**−8.3 % ± 0.3** on equal cache state, and the earlier −9.16 % is withdrawn.
+
+All six arms have 13 verify cycles, **mean verify width 4.0**, 2.923 accepted
+drafts per cycle and 4.077 canonical tokens per cycle — so the gain is *inside*
+the pass with identical widths, not fewer or narrower passes. (The earlier
+"settled/cycle 2.923" was accepted drafts, not settled tokens; both are now
+reported separately.) The draft-row saving the roadmap hoped for is therefore
+**not** demonstrated; only a per-token one.
 
 ## What it does not establish
 
