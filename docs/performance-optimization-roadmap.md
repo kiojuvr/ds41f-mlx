@@ -108,20 +108,26 @@ What measurement actually leaves is narrower than it looked at WP-1. Prefill row
 elimination was the leading candidate and is now **closed**: the boundary step is real
 (1.36× at 8,322) but the sub-gate cone is rejected by the sub-tile execution path
 (`unsupported suffix layer semantics`, WP-4 step 2), so it is not reachable by a planner
-change. Ranking that follows: **(1) verify-pass elimination** when output repeats input
+change. Ranking that follows: **(1) verify-pass elimination — measured to fire**
+([WP-7 step 0](performance-wp7-copy/README.md)): a verbatim turn served 29 of 53
+tokens from context (76 % of accepted tokens) at 45.55 tok/s against 36.38 for new
+code, **1.25×**; a rename-style edit barely copies (1 of 6 proposed) and new code
+never does, so incidence is a workload property — the earlier ``copy_proposed = 0``
+was a corpus artifact. Whether a wider fill adds more is unmeasured and is itself a
+numerical change; when output repeats input
 (context-copy, widened upstream by `#5779`; incidence unmeasured — `copy_proposed = 0` in
 all 16 baseline requests); **(3) per-pass work reduction** (bounded: halving the ≈30 ms host
 half is ≈ +19 %); **(4) scheduling (≈5 %) and depth tuning (3.5–7 %)**.
 
 ### 1.3 Recommended first implementation task
 
-Measured elimination candidates are now down to one unmeasured and one bounded, so the
-first task is **WP-7 step 0**: read the context-copy counters on repeat-heavy agentic
-turns. It is the only remaining candidate that can remove whole verify passes, it needs no
-code change, and it is currently priced at zero because all 16 baseline requests reported
-`copy_proposed = 0`. If incidence is non-zero, widening the fill is the last large lever;
-if it is zero, the roadmap's remaining work is per-pass reduction and tuning, and that
-should be said plainly rather than dressed up.
+WP-7 step 0 is done and positive, so the first task is **WP-7 step 1**: widen the
+context-copy fill to the upstream 15-token width and measure the same verbatim turn. It is
+the only measured candidate that removes whole verify passes (29 of 53 tokens copied,
+1.25× on that turn), and it is the last large lever the measurements leave open. The gate
+is numerical: on copy-bearing turns the canonical tokens and the target/ring slot state
+must equal the current 5-token fill at temperature 0, because acceptance alone does not
+imply that (depth 5 is the counterexample).
 
 Two cheap packages run alongside it, each one model load and no code change:
 
@@ -879,7 +885,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
 | **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.25 %** per token at every 8 layers, 3/3 valid pairs (−5.09 to −5.43 %), 145 attempts and 0 failures per arm; wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
-| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; the installed `context-copy` overlay exists, but `copy_proposed = 0` in all 16 baseline requests | Official V4.1, M3 | **Could remove whole verify passes** (unbounded, workload-dependent) | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
+| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; **WP-7 step 0 measured the counters**: verbatim turn 29 copies of 53 tokens at 45.55 tok/s vs 36.38 for new code (1.25×), rename edit 1 of 6, new code 0 | Official V4.1, M3 | **1.25× measured on a copy-heavy turn**; the wider fill's added value is unmeasured | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
 
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
@@ -1091,11 +1097,12 @@ work, so the JIT share cannot be read off the difference.
 - **Evidence:** the installed `context-copy` overlay exposes `copy_proposed/verified/accepted`
   counters, and every one of the 16 baseline requests reported **0** copies; upstream
   `#5779` widened the same model family's fill to 15 tokens.
-- **Step 0:** run representative repeat-heavy turns (code edit / re-emit / tool-result echo)
-  through the ordinary path and read the copy counters. No code change.
-- **Why it matters:** if copy incidence is non-zero on the primary workload, widening the
-  fill is pass elimination — the class of change this project ranks first. If incidence is
-  zero, the candidate closes with no further work. Passing through the ordinary acceptance
+- **Step 0:** **done 2026-11-30** ([report](performance-wp7-copy/README.md)) — verbatim
+  repeat: 29 of 53 tokens copied, 76 % of accepted tokens, 45.55 tok/s (1.25× vs new code);
+  rename edit: 1 of 6 proposed; new code: 0. Incidence is a workload property, so the
+  candidate is live for repeat-heavy turns and absent for one-shot generation.
+- **Why it matters:** incidence is non-zero on repeat-heavy turns, so a wider fill is pass
+  elimination — the class of change this project ranks first, and now the only measured one. Passing through the ordinary acceptance
   loop re-verifies the copied token, but it does **not** make target logits equal across
   verify widths (depth 5 at the same rows is the counterexample), so widening the fill is
   a numerical change until measured otherwise.

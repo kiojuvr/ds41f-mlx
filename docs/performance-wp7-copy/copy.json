@@ -1,0 +1,60 @@
+{
+ "schema": "ds41f.wp7.copy.v1",
+ "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+ "max_tokens": 192,
+ "rows": [
+  {
+   "label": "verbatim-repeat",
+   "generated": 53,
+   "copy_proposed": 30,
+   "copy_verified": 30,
+   "copy_accepted": 29,
+   "native_proposed": 12,
+   "native_accepted": 9,
+   "cycles": 13,
+   "decode_s": 1.1636,
+   "tokens_per_s": 45.55,
+   "copy_share_of_accepted": 0.763,
+   "prompt_tokens": "not recorded (driver read a trace field that does not exist; the copy counters are unaffected)"
+  },
+  {
+   "label": "rename-edit",
+   "generated": 108,
+   "copy_proposed": 6,
+   "copy_verified": 6,
+   "copy_accepted": 1,
+   "native_proposed": 80,
+   "native_accepted": 76,
+   "cycles": 29,
+   "decode_s": 2.7981,
+   "tokens_per_s": 38.6,
+   "copy_share_of_accepted": 0.013,
+   "prompt_tokens": "not recorded (driver read a trace field that does not exist; the copy counters are unaffected)"
+  },
+  {
+   "label": "new-code",
+   "generated": 184,
+   "copy_proposed": 0,
+   "copy_verified": 0,
+   "copy_accepted": 0,
+   "native_proposed": 152,
+   "native_accepted": 126,
+   "cycles": 56,
+   "decode_s": 5.0575,
+   "tokens_per_s": 36.38,
+   "copy_share_of_accepted": 0.0,
+   "prompt_tokens": "not recorded (driver read a trace field that does not exist; the copy counters are unaffected)"
+  }
+ ],
+ "finding": "Context-copy does fire, and only on repetition. A verbatim \"repeat this function\" turn accepted 29 copies of 53 generated tokens (55 %) and ran at 45.55 tokens/s; a rename-style edit proposed 6 and accepted 1 at 38.60; new code proposed 0 at 36.38. The 16-request baseline saw zero copies because that corpus had no verbatim repetition, so incidence is a workload property, not a runtime one.",
+ "raw_evidence": {
+  "copy.json": {
+   "sha256": "46cec0607f58bd730f927c1f30b4ae64dbe131d30be117e4b9f9b26a4005da25",
+   "bytes": 2667
+  },
+  "wp7_copy.py": {
+   "sha256": "5ebaf37a23ed2a81a67de36c436344fe712164bd420277103d146a721a3148d6",
+   "bytes": 4655
+  }
+ }
+}
