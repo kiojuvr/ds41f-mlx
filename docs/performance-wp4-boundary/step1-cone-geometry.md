@@ -196,26 +196,38 @@ ring capacity (128 rows): `_prefill_tap_start` returns `prompt_capture − capac
 tap-free can be requested for a short prompt too — reserve the tail, and the bulk append
 runs without the `Tap` wrapper.
 
-That was tried at 4,000 tokens (`tail4k.json`): the reservation is forced on, the planner
-emits `3,870 rows FINAL_ENCODER_DECODER + 128 ordinary + 1 ordinary`, and the request
-succeeds with the same 16 tokens.
+**Correction first.** The initial run compared the shipped path against "reserved tail +
+forced cone", so its −1.5 % mixed two changes. The three-condition run below fixes that
+(`cone_ab.py`, `tail4k.json`; 2 cold repeats each, distinct nonces, `prefill_proxy = wall −
+decode_s`, every emitted plan recorded).
 
-| Arm (4,000 prompt, cold, tail reserved, same input) | Request wall | Output |
-| --- | ---: | --- |
-| ordinary bulk (3,870 rows) | 10.265 s | 16 tokens |
-| **cone bulk (3,870 rows)** | **10.115 s (−1.5 %)** | identical |
+| Condition | Plans emitted | Prefill median (s) | vs current |
+| --- | --- | ---: | ---: |
+| current (shipped) | 3,998 ordinary + 1 ordinary | 9.181 | — |
+| reserved-ordinary | 3,870 ordinary + 128 ordinary + 1 ordinary | 9.422 | **+2.62 %** |
+| reserved-cone | **3,870 cone** + 128 ordinary + 1 ordinary | 8.932 | **−2.71 %** |
 
-**The sub-gate cone executes but does not accelerate at 3,870 rows**, whereas the same mode
-at 8,190 rows gave −25 % (18.752 → 13.992 s). The obvious explanation — that only the
-tile-native path gets the benefit — cannot be tested in this profile: the runtime refuses
-`DS41F_P8_TILE_NATIVE_CARRY` as an *unqualified profile environment setting* for
-`mtp-serving-v1`, so that path is not admitted at all.
+So:
+- the cone really does run at 3,870 rows on a tap-free bulk, and it beats the same
+  structure without it by **−4.49 % / −5.98 % by repeat (−5.2 % median)**;
+- but reserving the tail costs **+2.6 %** on its own, so the net versus the shipped path is
+  about **−2.7 %**, not the −25 % the 8,190-row run showed.
 
-So the picture after step 5: the Tap wrapper is **avoidable by structure** (a tail split
-makes the bulk tap-free), but avoiding it does not by itself deliver the 4K gain. Two
-questions remain, and both are code-level rather than timing:
-1. what makes the 8,190-row cone 25 % faster without the tile-native path;
-2. whether a 3,870-row segment takes the same command execution or falls back.
+**Output is not preserved reliably.** With generation 8 and two prompts:
+
+| Comparison | repeat 0 | repeat 1 |
+| --- | --- | --- |
+| current vs reserved-ordinary | differs (position 3) | same |
+| reserved-ordinary vs reserved-cone | same | differs (position 3) |
+
+Each change flips one token on one of the two prompts, so neither the tail split nor the
+cone is output-preserving here — the opposite of the 8,320 case, where 64 tokens matched.
+
+What this means for WP-4: the Tap wrapper is avoidable by structure, and the 3,870-row
+cone is measurably (if modestly) faster on an equal structure; but the tail reservation
+eats most of that, the 4K speed effect is far smaller than the 8,190-row effect, and the
+numerics do not survive at this length. With two repeats and a wall-clock proxy this fixes
+the *direction* only; a magnitude needs prefill-only timers and more repeats.
 
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint

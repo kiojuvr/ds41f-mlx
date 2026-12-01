@@ -1,88 +1,320 @@
 {
- "schema": "ds41f.wp4.tail4k.v1",
- "design": "4,000-token prompt, cold, same nonce; the DSpark tail reservation is forced on for both arms (128 rows), so both arms append 3,870 + 128 + 1 and only the bulk mode differs",
- "plans": [
-  {
-   "C": 0,
-   "T": 3870,
-   "modes": [
-    "FINAL_ENCODER_DECODER"
+ "schema": "ds41f.wp4.cone-ab.v1",
+ "design": "4,000-token prompt, two cold repeats per condition, each repeat a distinct nonce so every request prefills from scratch; prefill_proxy = request_wall - decode_s; all emitted plans recorded. current = shipped path; reserved-* = the 128-row DSpark tail is reserved so the 3,870-row bulk is tap-free; reserved-cone also forces the bulk to FINAL_ENCODER_DECODER.",
+ "conditions": {
+  "current": {
+   "runs": 2,
+   "plans": [
+    [
+     {
+      "C": 0,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       3998
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ],
+    [
+     {
+      "C": 0,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       3998
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ]
+   ],
+   "prefill_proxy_s": [
+    9.617,
+    8.744
+   ],
+   "prefill_median_s": 9.181,
+   "wall_s": [
+    10.023,
+    9.095
+   ],
+   "cached": [
+    0,
+    0
+   ],
+   "canonical": [
+    [
+     5,
+     88338,
+     907,
+     28,
+     64285,
+     1492,
+     54721,
+     24557
+    ],
+    [
+     5,
+     88338,
+     907,
+     47514,
+     2136,
+     10997,
+     28949,
+     58987
+    ]
    ]
   },
-  {
-   "C": 3870,
-   "T": 3998,
-   "modes": [
-    "ORDINARY_COMPLETE_RANGE"
+  "reserved-ordinary": {
+   "runs": 2,
+   "plans": [
+    [
+     {
+      "C": 0,
+      "T": 3870,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       3870
+      ]
+     },
+     {
+      "C": 3870,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       128
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ],
+    [
+     {
+      "C": 0,
+      "T": 3870,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       3870
+      ]
+     },
+     {
+      "C": 3870,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       128
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ]
    ],
-   "counts": [
-    128
+   "prefill_proxy_s": [
+    9.858,
+    8.987
+   ],
+   "prefill_median_s": 9.422,
+   "wall_s": [
+    10.271,
+    9.337
+   ],
+   "cached": [
+    0,
+    0
+   ],
+   "canonical": [
+    [
+     5,
+     88338,
+     907,
+     47514,
+     2136,
+     10997,
+     28949,
+     58987
+    ],
+    [
+     5,
+     88338,
+     907,
+     47514,
+     2136,
+     10997,
+     28949,
+     58987
+    ]
    ]
   },
-  {
-   "C": 3998,
-   "T": 3999,
-   "modes": [
-    "ORDINARY_COMPLETE_RANGE"
+  "reserved-cone": {
+   "runs": 2,
+   "plans": [
+    [
+     {
+      "C": 0,
+      "T": 3870,
+      "modes": [
+       "FINAL_ENCODER_DECODER"
+      ],
+      "counts": [
+       3870
+      ]
+     },
+     {
+      "C": 3870,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       128
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ],
+    [
+     {
+      "C": 0,
+      "T": 3870,
+      "modes": [
+       "FINAL_ENCODER_DECODER"
+      ],
+      "counts": [
+       3870
+      ]
+     },
+     {
+      "C": 3870,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       128
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ]
    ],
-   "counts": [
-    1
+   "prefill_proxy_s": [
+    9.415,
+    8.45
+   ],
+   "prefill_median_s": 8.932,
+   "wall_s": [
+    9.815,
+    8.922
+   ],
+   "cached": [
+    0,
+    0
+   ],
+   "canonical": [
+    [
+     5,
+     88338,
+     907,
+     47514,
+     2136,
+     10997,
+     28949,
+     58987
+    ],
+    [
+     5,
+     88338,
+     907,
+     28036,
+     2136,
+     47514,
+     305,
+     5010
+    ]
    ]
   }
- ],
- "ordinary": {
-  "status": 200,
-  "request_wall_s": 10.265,
-  "generated": 16,
-  "canonical": [
-   5,
-   88338,
-   907,
-   28,
-   64285,
-   1492,
-   54721,
-   24557,
-   4688,
-   28036,
-   271,
-   666,
-   12329,
-   28,
-   99215,
-   666
-  ],
-  "checkpoint_sha256": "a9af512c2bfcc4204a7a8f9c7f366393bb6f9191fafb353a6c76b938722afc63",
-  "frontier_tokens": 3998
  },
- "cone": {
-  "status": 200,
-  "request_wall_s": 10.115,
-  "generated": 16,
-  "canonical": [
-   5,
-   88338,
-   907,
-   28,
-   64285,
-   1492,
-   54721,
-   24557,
-   4688,
-   28036,
-   271,
-   666,
-   12329,
-   28,
-   99215,
-   666
+ "comparisons": {
+  "tail_reservation_vs_current_pct": 2.62,
+  "cone_vs_reserved_ordinary_median_pct": -5.2,
+  "cone_vs_current_pct": -2.71,
+  "per_repeat_cone_vs_ordinary_pct": [
+   -4.49,
+   -5.98
   ],
-  "checkpoint_sha256": "cfec52677cb4601ac80dd948b7bc9f1c832ea41d59d76afed649e952b4dc7eef",
-  "frontier_tokens": 3998
+  "output_identical_by_repeat": {
+   "current_vs_reserved-ordinary": [
+    false,
+    true
+   ],
+   "reserved-ordinary_vs_reserved-cone": [
+    true,
+    false
+   ]
+  }
  },
- "identical": true,
- "wall_delta_pct": -1.46,
- "note": "Reserving the tail does make a sub-gate cone executable at 4K (200, same 16 tokens), but it is NOT faster at 3,870 rows: 10.115 s against 10.265 s (-1.5 %), while the same mode at 8,190 rows was 18.752 -> 13.992 s (-25 %). The tile-native path that might explain the difference is not admitted in the mtp-serving-v1 profile - the runtime rejects DS41F_P8_TILE_NATIVE_CARRY as an unqualified environment setting - so the 4K benefit is not available in the admitted configuration and the 8,190-row mechanism needs a code-level study.",
+ "conclusion": "The cone does run at 3,870 rows on a tap-free bulk and is faster than the identical structure without it (-4.5 % and -6.0 % by repeat, -5.2 % median), but the tail reservation that makes it possible costs about +2.6 %, so the net versus the shipped path is about -2.7 %. Output is not preserved reliably: on repeat 0 the tail split alone changed the token stream, and on repeat 1 the cone did, each at position 3 of an 8-token generation. With two repeats per condition and an approximate clock (wall minus decode) this fixes the direction, not a reliable magnitude.",
  "raw_evidence": {
   "4k-tail-cone.json": {
    "sha256": "06ac06f2d48be5f5f2c9d04d7126f5f3329176a9564e274f00284482eb630f58",
@@ -91,6 +323,18 @@
   "4k-tail-ordinary.json": {
    "sha256": "9c5540b9d5bdf975ea7853c1d30df2817412acc2304e19bccdd72fb9b721c59c",
    "bytes": 46374
+  },
+  "ab-current.json": {
+   "sha256": "e152fbdb3c149a086148f94fd2a17cd2b3899af30ea9c285e11a61560a5350e0",
+   "bytes": 2707
+  },
+  "ab-reserved-cone.json": {
+   "sha256": "994b51963aef175b09b42d06c23c4cccea6dfb3362fab741ed66449bb9f13c5a",
+   "bytes": 3383
+  },
+  "ab-reserved-ordinary.json": {
+   "sha256": "88848a663b52fbd57f09e06421038719a271a26d5fa79d80cf0da3688dc44c9c",
+   "bytes": 3400
   },
   "cone-8320-forced.json": {
    "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",

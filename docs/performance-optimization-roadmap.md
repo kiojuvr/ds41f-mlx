@@ -1074,13 +1074,14 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   is not guaranteed to keep producing the same token. Longer generation, and a continuation
   turn restored from this checkpoint, are **unverified for both output equality and
   acceptance efficiency**.
-  (6) **The Tap blocker is avoidable, but that does not deliver the 4K gain** ([tail
-  experiment](performance-wp4-boundary/tail4k.json)): reserving the 128-row tail makes the
-  bulk tap-free and a 3,870-row cone executes with identical output, yet it is **not
-  faster** (10.115 vs 10.265 s, −1.5 %), while the same mode at 8,190 rows was −25 %. The
-  tile-native path that might explain the difference is **not admitted** in this profile
-  (the runtime rejects `DS41F_P8_TILE_NATIVE_CARRY`), so the remaining question is
-  code-level: why the 8,190-row cone is fast without that path.
+  (6) **The Tap blocker is avoidable; the 4K gain is small and the numerics do not hold**
+  ([three-condition run](performance-wp4-boundary/tail4k.json)): reserving the 128-row tail
+  makes the bulk tap-free, and the 3,870-row cone beats the *same* structure without it by
+  **−5.2 % median** (−4.5 %/−6.0 % per repeat), but the reservation itself costs **+2.6 %**,
+  so net versus the shipped path is **−2.7 %** — not the −25 % seen at 8,190 rows. Output
+  is not preserved: each change flipped one token on one of two prompts. The tile-native
+  path is not admitted in this profile, so why the 8,190-row cone is fast remains a
+  code-level question.
 - **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,
   `block_runner`, the tap-tail reservation in `production_mtp`.
 - **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the
