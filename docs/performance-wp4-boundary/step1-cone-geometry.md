@@ -176,16 +176,17 @@ tokens** on both paths (`gen64.json`):
 | ordinary | 21.03 s | 64 | `a286dc1f…` |
 | forced cone on the 8,190-row bulk | **16.43 s (−21.9 %)** | **64, identical** | `eb025e74…` |
 
-So the 21-slot difference did **not** change a single accepted token in 64 steps on this
-prompt. That is consistent with how verification works: acceptance is judged against the
-Target, so a different draft-ring state changes *which drafts are proposed* without
-changing *what is accepted*; and the differing local KV window did not move a token here
-either. It is behavioural equivalence on one prompt for 64 tokens — **not** byte identity,
-and not a proof for other prompts or longer runs.
+So the 21-slot difference did **not** change any of the first 64 settled tokens on this
+prompt. That is the whole claim: `gen64.json` holds the settled output sequence, not an
+acceptance history, and the target's own local KV window differs too, so Target
+verification cannot be assumed to keep producing the same token.
 
-What remains unfalsified is narrower than "the cone is wrong": the state that the next
-turn's draft proposal reads is different, so a later turn could differ in acceptance
-efficiency, and the window difference would have to stay inert for every prompt shape.
+It is **not** byte identity, and it is not evidence for:
+- longer generation from this checkpoint (the draft-ring state differs, so the proposals
+  the next step sees differ);
+- a continuation turn restored from this checkpoint, where either the output or the
+  acceptance efficiency could differ;
+- other prompt shapes.
 
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint

@@ -1063,11 +1063,12 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   bit-identical. Two separate state paths differ; the measurements do not say one produced
   the other.
   (5) **Behaviour check:** with 64 greedy tokens on the same input, the two arms produce
-  **identical output** (16.43 s vs 21.03 s, −21.9 %) despite the differing checkpoints.
-  Acceptance is Target-verified, so a different draft-ring state changes which drafts are
-  proposed, not what is accepted; the window difference stayed inert for 64 steps. This is
-  behavioural equivalence on one prompt, not byte identity — the remaining risk is a later
-  turn's acceptance efficiency, not the text.
+  the **same output sequence** (16.43 s vs 21.03 s, −21.9 %) despite differing checkpoints.
+  That is the only claim the data supports: it is the settled output of one prompt, not an
+  acceptance history, and the target's own KV window also differs, so Target verification
+  is not guaranteed to keep producing the same token. Longer generation, and a continuation
+  turn restored from this checkpoint, are **unverified for both output equality and
+  acceptance efficiency**.
 - **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,
   `block_runner`, the tap-tail reservation in `production_mtp`.
 - **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the

@@ -149,7 +149,7 @@
  "identical": true,
  "first_divergence": null,
  "wall_delta_pct": -21.86,
- "note": "Same fixed nonce, cold, 64 greedy tokens. Output sequences are identical although the published checkpoints differ, so the 21-slot state difference did not change any accepted token in 64 steps on this prompt. Acceptance runs against the Target, so a differing draft-ring state can change which drafts are proposed without changing what is accepted; the differing local KV window did not change a token here either. This is behavioural equivalence on one prompt, not byte identity.",
+ "note": "Same fixed nonce, cold, 64 greedy tokens. The settled output sequences are identical although the published checkpoints differ. That is the extent of the finding: this is one prompt's settled output, not an acceptance history, and the target's local KV window also differs, so Target verification is not guaranteed to keep producing the same token. Longer generation and continuation turns restored from this checkpoint are unverified for both output equality and acceptance efficiency. Not byte identity.",
  "raw_evidence": {
   "cone-8320-forced.json": {
    "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",
