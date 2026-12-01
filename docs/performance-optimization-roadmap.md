@@ -76,7 +76,7 @@ rollback is 0.35–0.43 %, and the attention kernel is 7.7 % of a cone-mode pref
 
 | Rank | Opportunity | Evidence | Expected end-to-end effect | Confidence |
 | --- | --- | --- | --- | --- |
-| 1 | **Raise the adaptive depth cap from 3 to 4** — production caps depth at 3 (`n_mtp_layers`) although the DSpark block is 5; proposal/acceptance/rollback semantics are unchanged. | WP-1 measured **fixed** depth 4 (§5.2): 33.24 vs 35.73 ms/token at 8K (−6.97 %), 33.38 vs 34.58 at 32K (−3.48 %), identical 128-token output at both contexts. The adaptive cap-4 policy itself is **unmeasured**. | **Up to +3.5–7.0 %** decode (fixed-4 upper bound); the policy's own delta is WP-2 step 1 | Medium |
+| 1 | **Raise the adaptive depth cap from 3 to 4** — production caps depth at 3 (`n_mtp_layers`) although the DSpark block is 5; proposal/acceptance/rollback semantics are unchanged. | **WP-2 step 0 measured the policy itself at 8K** ([report](performance-wp2-depth-cap/README.md)): 34.04 vs 35.61 ms/token (−4.42 %) over 3 repeats, identical 128-token output. The fixed-arm numbers (33.24/33.38 at 8K/32K) are a comparison, not the policy. | **−4.42 % at 8K** (measured); other contexts, continuation turns and slot/ring identity are **unverified** | Medium |
 | 2 | **Reduce per-pass host work** — a pass spends **26–40 ms in graph submission** (~0.77 ms per layer), with ~13 counted production entry points per layer and more MLX ops inside them. Fusing or removing submission work attacks 37–41 % of the pass. | WP-1 submit/sync split (§5.2), dispatch inventory; §5.1a attention glue. | **Decode up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2 → +20 % on the pass); measured, not extrapolated from another path. | Medium |
 | 3 | **Extend the decoder cone below the 8,192-row gate** — every prompt under 8,322 tokens runs all 40 layers over every row, while the first append just above it gets the cone. The gate is `count ≥ 8,192` in the planner plus the 128-row tap reservation, not a measured cost property. | §5.1 work profile, threshold scan and flat µs per row-layer (`prefill-work-profile.json` v2). | **Analytically ~1.5× at 4K rising to ~1.7× at 8.3K** cold prefill (40 → ~23 row-layers/token at the measured ~59 µs/row-layer). **No estimate for 2K**: the existing cone starts its detach at `count − 2,541`, which is negative for a 2.3K prompt, so lowering the gate alone cannot serve that length. Correctness risk is the open question, not the arithmetic. | Medium (arithmetic above ~2.7K), Low (that a cone is exact below the current gate) |
 
@@ -979,21 +979,22 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   cap), DSpark ring capacity guards.
 - **Upstream references:** oMLX `#5527` (ceiling from the block size), `#5779`,
   `#5359`.
-- **Dependencies:** WP-1 (done); step 0 (the cap comparison) gates everything else.
-- **Expected benefit:** **at most +3.5–7.0 % decode** (fixed-4 upper bound); the
-  policy's own delta comes from step 0.
-- **Correctness/compatibility risk:** low for depth 4 — the output was identical
-  at 128 tokens on both contexts — but it must be re-established on the G3 matrix
-  and on a Harness agentic session, because the pinned controller documents that
-  different row counts *can* round differently and depth 5 demonstrably does.
-  Depth 5 is out of scope.
-- **Acceptance criteria:** step 0 first: adaptive(cap 4) must beat adaptive(cap 3)
-  on `decode_s` per settled token outside noise over ≥3 repeats on the same input,
-  and must return the same 128-token sequence. Only then the G3 matrix: at
-  2K/8K/32K/128K byte-identical canonical token lists and slot/ring state against
-  the current policy at temperature 0; rollback and continuation tests unchanged;
-  no memory regression. If any context shows a text difference, treat it as the
-  depth-5 case and stop.
+- **Dependencies:** WP-1 (done); step 0 (the cap comparison) **done at 8K**.
+- **Expected benefit:** **−4.42 % per token at 8K, measured** (34.04 vs 35.61 ms/token,
+  rows 3.78 vs 3.36, settled 2.844 vs 2.560). The fixed depth-4 arm (−6.97 %/−3.48 %) is a
+  different policy and **not** an upper bound: an adaptive controller can draft fewer rows
+  when acceptance is low, which can be cheaper or dearer than a fixed width depending on
+  the input.
+- **Correctness/compatibility risk:** the 8K step-0 run produced an identical 128-token
+  sequence, but that is **one input at one context**. The 32K identity earlier came from the
+  *fixed* arm, not this policy. Output identity, and slot/ring identity, are unverified for
+  cap 4 at any other context, for other prompts, and for continuation turns.
+- **Acceptance criteria:** step 0 (done at 8K) required adaptive(cap 4) to beat
+  adaptive(cap 3) on `decode_s` per settled token over ≥3 repeats with an identical
+  128-token sequence. Remaining: the G3 matrix (2K/8K/32K/128K) with byte-identical
+  canonical token lists **and** slot/ring state against the current policy at temperature 0;
+  rollback and continuation tests unchanged; no memory regression. If any context shows a
+  text difference, treat it as the depth-5 case and stop.
 - **Benchmark procedure:** the WP-1 driver, arms `adaptive,4`, 3 repeats per
   context.
 - **Rollback:** restore `configure_mtp(True, n_mtp_layers)` / the controller cap.

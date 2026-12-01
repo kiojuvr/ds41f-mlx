@@ -387,7 +387,10 @@ def main() -> int:
                     continue
                 consistency[row['label']] = dict(chains=row['verify_chains'],
                                                  captures=row['verify_captures'])
-                if row['arm'] != 'adaptive':
+                # Only arms that really used a fixed width feed the row-cost
+                # slope; a cap<N> arm is adaptive and does not.
+                applied = receipt.get('arms_applied', {}).get(row['arm'], {})
+                if applied.get('fixed') is True:
                     fixed.append(row)
             receipt['verify_cycle_consistency'] = consistency
             receipt['aggregation'] = dict(
@@ -409,7 +412,8 @@ def main() -> int:
                 den = sum((x - mx_) ** 2 for x, _ in pairs)
                 return None if not den else num / den
 
-            if fixed:
+            widths = {round(r['mean_rows'], 3) for r in fixed}
+            if len(widths) >= 2:
                 rows_vs_pass = [(r['mean_rows'], r['backbone_per_chain_ms']) for r in fixed]
                 rows_vs_submit = [(r['mean_rows'], r['submit_ms_per_chain']) for r in fixed]
                 rows_vs_tokens = [(r['mean_rows'], r['settled_per_chain']) for r in fixed]
@@ -417,7 +421,12 @@ def main() -> int:
                     pass_ms_per_row=round(slope(rows_vs_pass) or 0, 3),
                     submit_ms_per_row=round(slope(rows_vs_submit) or 0, 3),
                     tokens_per_row=round(slope(rows_vs_tokens) or 0, 4),
-                    arms_in_fit=len(fixed))
+                    arms_in_fit=len(fixed), distinct_widths=len(widths))
+            elif fixed:
+                # A slope needs two different widths; one fixed arm has none.
+                receipt['derived'] = dict(pass_ms_per_row=None, submit_ms_per_row=None,
+                                          tokens_per_row=None, arms_in_fit=len(fixed),
+                                          distinct_widths=len(widths))
             health = client.get('/health').json()
             if layer_async_stats is not None:
                 receipt['layer_async'] = dict(site='Block.__call__ after each layer group',

@@ -44,5 +44,7 @@
    "sha256": "4f061d8826600f00de55e77287e3aeb74c8851c1b13574eff3185955caf1d778",
    "bytes": 25935
   }
- }
+ },
+ "scope": "step 0 only: 8,182 prompt tokens, 128 greedy tokens, 3 repeats, one prompt. Other contexts, other prompts, continuation turns and slot/ring identity for cap 4 are unverified. The 32K identity recorded earlier belongs to the fixed depth-4 arm, not this policy, and a fixed arm is not an upper bound for an adaptive one.",
+ "driver_note": "the fixed-arm row-cost slope no longer includes cap<N> arms; with a single fixed width it reports null instead of zero."
 }
