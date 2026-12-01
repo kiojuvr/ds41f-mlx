@@ -6,43 +6,30 @@
   "chains": 150,
   "captures": 150,
   "passes": 150,
-  "inside_capture_ms_per_cycle": 30.497,
-  "forward_ms_per_cycle": 30.44,
-  "block_ms_per_cycle": 10.32,
-  "async_eval_chain_ms_per_cycle": 18.803,
-  "async_eval_other_ms_per_cycle": 0.0,
+  "inside_capture_ms_per_cycle": 30.486,
+  "forward_ms_per_cycle": 30.428,
+  "block_ms_per_cycle": 10.281,
+  "block_exclusive_ms_per_cycle": 10.281,
+  "async_eval_model_ms_per_cycle": 18.827,
+  "async_eval_in_block_ms_per_cycle": 0.0,
   "async_eval_sites": {
-    "async_eval@_forward:989@chain": {
+    "async_eval@_forward:989@chain__outside": {
       "calls_per_cycle": 2.0,
-      "ms_per_cycle": 15.787
+      "ms_per_cycle": 15.833
     },
-    "async_eval@_forward:1012@chain": {
+    "async_eval@_forward:1012@chain__outside": {
       "calls_per_cycle": 2.0,
-      "ms_per_cycle": 3.016
+      "ms_per_cycle": 2.995
     }
   },
-  "outside_exclusive_ms_per_cycle": 0.85,
-  "forward_residual_ms_per_cycle": 0.466,
+  "outside_exclusive_ms_per_cycle": 0.861,
+  "forward_residual_ms_per_cycle": 0.458,
   "residual_interpretable": true,
-  "accounting": "forward 30.440 = Block 10.320 + async_eval 18.803 + disjoint outside 0.850 + residual 0.466 ms/cycle; all four async_eval calls run on the chain thread, so the residual is positive and the terms are additive",
-  "dispatch_run": {
-    "inside_capture_ms_per_cycle": 30.46,
-    "block_ms_per_cycle": 10.399,
-    "counted_leaf_ms_per_cycle": 2.863,
-    "raw": {
-      "file": "artifacts/wp3-dispatch/dispatch-time.json",
-      "sha256": "da1fe91d383c7f2b176a259a9091cc55ea4840d2964ec9054a3e5d46347e4e37"
-    }
-  },
-  "control_attempt": {
-    "action": "set language_model._engram_prefetch = None before the measured requests",
-    "result": "HTTP 503 \"P7 requires model-owned language_model._engram_prefetch donor\"",
-    "scope": "this shows only that removing the donor object fails the request; it does not test a verify-only change to the engram async_eval scheduling"
-  },
-  "method": "WP-1 driver --time-phases: perf_counter around the model forward, Block, the engram hash/Engram calls, cache extract/make_mask, QuantizedProjection, mx.quantized_matmul, mx.mean/repeat/broadcast_to and mx.async_eval; counting is active only inside _call_backbone_captured calls made from _run_verify_cycle_chain (150 captures = 150 chains); async_eval is keyed by caller:line and by whether the call runs on the chain thread",
-  "scope": "host wall time around lazy graph-building calls, not GPU time. Block is part of forward and the async_eval calls nest inside forward, so the exclusive terms are added, not the cumulative phases. The async_eval wall time may include host encoding and/or GPU backpressure; the two are not separable with this instrument.",
+  "accounting": "forward 30.428 = Block 10.281 + model async_eval 18.828 + disjoint outside 0.863 + residual 0.458 ms/cycle (this is the no-intervention arm)",
+  "method": "WP-1 driver --time-phases: perf_counter around the model forward, Block, the engram hash/Engram calls, cache extract/make_mask, QuantizedProjection, mx.quantized_matmul, mx.mean/repeat/broadcast_to and mx.async_eval; counting is active only inside _call_backbone_captured calls made from _run_verify_cycle_chain (150 captures = 150 chains); async_eval is keyed by caller site and by whether the call is inside a Block frame",
+  "scope": "host wall time around lazy graph-building calls, not GPU time. Block is part of forward and the async_eval calls nest inside forward, so the exclusive terms are added, not the cumulative phases. The async_eval wall time may include host encoding and/or GPU backpressure; the two are not separable with this instrument. The with-intervention split is in performance-e11-pipeline/phase-off-on.json.",
   "raw": {
     "file": "artifacts/wp3-dispatch/phase-time.json",
-    "sha256": "5c8f7b2bb3967a84283fd9a6a688520188349a960f3ffd1719912dc0678f1a1a"
+    "sha256": "fa69e00e50784dff0482f837d172affd17c4bd41669627b46ff0bb385fefb42b"
   }
 }

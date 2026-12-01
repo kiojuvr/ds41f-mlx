@@ -11,8 +11,8 @@ Result: **it cannot by itself.** The 13 wrapped language sites plus the 5 native
 fast symbols cost **2.86 ms per verify cycle (9.4 % of the capture)**, the
 largest single site is **0.74 ms (2.4 %)**, and **20.06 ms (65.9 %) of the
 capture is outside the 40 layer calls** — step 1 shows that almost all of it is
-the model's **engram-boundary `mx.async_eval`** (4 calls/cycle, **18.80 ms,
-61.7 %**), not per-layer Python bookkeeping.
+the model's **engram-boundary `mx.async_eval`** (4 calls/cycle, **18.83 ms,
+61.8 %**), not per-layer Python bookkeeping.
 
 Evidence: `dispatch-time.json` (compact), raw receipt
 `artifacts/wp3-dispatch/dispatch-time.json` (untracked; hash in the compact
@@ -81,15 +81,15 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
 
 | Phase | Calls/cycle | ms/cycle | Share of capture |
 | --- | ---: | ---: | ---: |
-| `_call_backbone_impl` (cumulative) | 1.00 | 30.493 | 100.0 % |
-| `_forward` (cumulative) | 1.00 | 30.440 | 99.8 % |
-| **Block** (cumulative) | 40.00 | **10.320** | **33.8 %** |
-| **`async_eval` at `_forward:989`** (before the engram call) | 2.00 | **15.787** | **51.8 %** |
-| **`async_eval` at `_forward:1012`** (after an engram layer) | 2.00 | **3.016** | **9.9 %** |
-| QuantizedProjection inside Block | 88.00 | 0.693 | 2.3 % |
-| engram hash / Engram call | 1.0 / 2.0 | 0.392 / 0.333 | 1.3 / 1.1 % |
-| cache extract | 40.00 | 0.099 | 0.3 % |
-| `mx.quantized_matmul` inside Block | 144.00 | 0.076 | 0.2 % |
+| `_call_backbone_impl` (cumulative) | 1.00 | 30.481 | 100.0 % |
+| `_forward` (cumulative) | 1.00 | 30.428 | 99.8 % |
+| **Block** (cumulative) | 40.00 | **10.281** | **33.7 %** |
+| **`async_eval` at `_forward:989`** (before the engram call) | 2.00 | **15.833** | **51.9 %** |
+| **`async_eval` at `_forward:1012`** (after an engram layer) | 2.00 | **2.995** | **9.8 %** |
+| QuantizedProjection inside Block | 88.00 | 0.688 | 2.3 % |
+| engram hash / Engram call | 1.0 / 2.0 | 0.390 / 0.345 | 1.3 / 1.1 % |
+| cache extract | 40.00 | 0.102 | 0.3 % |
+| `mx.quantized_matmul` inside Block | 144.00 | 0.080 | 0.3 % |
 | `mx.mean` outside Block | 7.00 | 0.019 | 0.1 % |
 
 - **The dominant term is the engram-boundary `mx.async_eval`**: exactly **4 calls
@@ -97,8 +97,8 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
   on the chain thread. The earlier measurement reported 5 calls/cycle because the
   counter spanned the whole chain and picked up a call outside the capture; that
   call is now excluded and the count matches the two Engram layers.
-- **The accounting closes**: `_forward` 30.440 = Block 10.320 + async_eval 18.803
-  + disjoint host phases 0.850 + **residual 0.466 ms/cycle**, and the residual is
+- **The accounting closes**: `_forward` 30.428 = Block 10.281 + async_eval 18.828
+  + disjoint host phases 0.863 + **residual 0.458 ms/cycle**, and the residual is
   positive under exclusive terms. The earlier "~1.6 ms wrapper overhead" came from
   summing overlapping `__outside` phases and is withdrawn; the current residual is
   the only unattributed main-thread term.
@@ -109,7 +109,7 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
 ## What step 1 means for WP-3
 
 - **The counted-site path is closed.** Its ceiling is 2.86 ms/pass; the
-  dominant 18.80 ms is eval/encode at the engram boundaries, already inside the
+  dominant 18.83 ms is eval/encode at the engram boundaries, already inside the
   production path.
 - **A host-submission fusion cannot reach the +19 % bound** without reducing the
   number of kernels (kernel work, outside the roadmap's non-goals) or changing the
@@ -121,13 +121,13 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
   result (−5.25 % per token at 8K, 3/3 pairs) is a separate measurement, and the
   phase split is consistent with the scheduling explanation but does not prove it.
 - **Scheduling remains the open host-side lever**: the production capture already
-  contains 18.8 ms of eval/encode, so changing *when* it runs moves the split
+  contains 18.83 ms of eval/encode, so changing *when* it runs moves the split
   (E11's measured wait 49→12 ms, capture 30→63 ms) rather than removing work.
 
 ## What step 1 means for WP-3
 
 - **The counted-site path is closed.** Its ceiling is 2.86 ms/pass; the
-  dominant 18.80 ms is eval/encode at the engram boundaries, which the production
+  dominant 18.83 ms is eval/encode at the engram boundaries, which the production
   path already pays (removing the P7 donor object fails the request; a verify-only
   scheduling change was not tested).
 - **A host-submission fusion cannot reach the +19 % bound** without reducing the
@@ -150,7 +150,7 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
 - **The host build is dominated by unattributed work**: 20.06 ms outside the
   layer calls plus 7.54 ms of unwrapped work inside them (90.6 % of the capture).
 - **Step 1 attributed that 90 %:** the 20.06 ms outside the layer calls is the
-  model's engram-boundary `mx.async_eval` (18.80 ms, 4 calls/cycle at two
+  model's engram-boundary `mx.async_eval` (18.83 ms, 4 calls/cycle at two
   `_forward` sites), and the Block interior is 0.69 ms of projections plus
   Python frame overhead — see below.
 
@@ -160,7 +160,7 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
   call that triggers an internal synchronisation would include GPU wait, so the
   per-phase numbers are not a kernel-time decomposition. The **counted-site**
   2.86 ms is an upper bound on pure Python submission cost for those sites.
-- **The async_eval split.** The 18.80 ms mixes host graph encoding with any GPU
+- **The async_eval split.** The 18.83 ms mixes host graph encoding with any GPU
   backpressure; a host timer cannot separate them.
 - **Other prompts or policies.** One 8,182-token prompt, adaptive cap 3, 128
   tokens; site counts are prompt-dependent (expert and index routing change).

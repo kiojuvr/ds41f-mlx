@@ -1,0 +1,65 @@
+{
+  "schema": "ds41f.e11.phase-off-on.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "prompt_tokens": 8182,
+  "generation": 128,
+  "off": {
+    "raw": {
+      "file": "artifacts/wp3-dispatch/phase-time.json",
+      "sha256": "fa69e00e50784dff0482f837d172affd17c4bd41669627b46ff0bb385fefb42b"
+    },
+    "prompt_tokens": 8182,
+    "generation": 128,
+    "passes": 150,
+    "captures": 150,
+    "decode_ms_per_token_median": 35.771,
+    "pass_ms_mean": 79.599,
+    "outside_capture_ms_mean": 49.114,
+    "inside_capture_ms": 30.486,
+    "forward_ms": 30.428,
+    "block_ms": 10.281,
+    "block_exclusive_ms": 10.281,
+    "model_engram_async_ms": 18.827,
+    "intervention_async_ms": 0,
+    "outside_exclusive_ms": 0.861,
+    "residual_ms": 0.458,
+    "residual_interpretable": true
+  },
+  "on": {
+    "raw": {
+      "file": "artifacts/wp3-dispatch/phase-on.json",
+      "sha256": "843fa1142b74ec8e7815393c22f9851bed4d58e930c068c54c517bfe16bf762b"
+    },
+    "prompt_tokens": 8182,
+    "generation": 128,
+    "passes": 150,
+    "captures": 150,
+    "decode_ms_per_token_median": 33.806,
+    "pass_ms_mean": 74.731,
+    "outside_capture_ms_mean": 11.97,
+    "inside_capture_ms": 62.762,
+    "forward_ms": 62.69,
+    "block_ms": 49.378,
+    "block_exclusive_ms": 10.812,
+    "model_engram_async_ms": 11.856,
+    "intervention_async_ms": 38.566,
+    "outside_exclusive_ms": 0.84,
+    "residual_ms": 0.616,
+    "residual_interpretable": true
+  },
+  "delta": {
+    "decode_pct": -5.493,
+    "pass_pct": -6.116,
+    "outside_capture_ms": -37.144,
+    "inside_capture_ms": 32.276,
+    "block_exclusive_ms": 0.531,
+    "model_engram_async_ms": -6.971,
+    "intervention_async_ms": 38.566
+  },
+  "method": "WP-1 driver --time-phases on the same 8,182-token prompt, 3 requests / 150 captures each: off (no intervention) and on (--layer-async-every 8, the same installer the paired experiment uses). Counting is active only inside _call_backbone_captured calls from _run_verify_cycle_chain; mx.async_eval is keyed by caller site and by whether the call is inside a Block frame.",
+  "accounting": {
+    "off": "30.428 = Block 10.281 + model async_eval 18.827 + outside 0.861 + residual 0.458",
+    "on": "62.690 = Block 49.378 + model async_eval 11.856 + outside 0.840 + residual 0.616; Block contains the intervention async_eval 38.566, so Block exclusive is 10.812"
+  },
+  "conclusion": "the intervention adds 38.57 ms of eval inside the capture, the model own engram eval falls 18.83 -> 11.86 ms, the outside-capture time falls 49.11 -> 11.97 ms and the pass total falls 79.60 -> 74.73 ms. The ~5-6 % win is therefore overlap/scheduling, not less Engram work; the host-encode versus GPU-backpressure split inside async_eval is still not separable by a host timer."
+}
