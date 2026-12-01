@@ -137,8 +137,10 @@
   }
  },
  "reproduction": [
-  "python -I cone_run.py --output ordinary-run.json --tokens 8320 --generation 2 --nonce <fixed> --dump-slots ordinary-slots.json",
-  "python -I cone_run.py --output cone-run.json --tokens 8320 --generation 2 --nonce <same fixed> --force-cone --skip-ordinary --dump-slots cone-slots.json",
-  "python -I compare_slots.py ordinary-slots.json cone-slots.json"
- ]
+  "D=$(mktemp -d)   # never write into the tracked evidence directory",
+  "python -I cone_run.py --output \"$D/ordinary-run.json\" --tokens 8320 --generation 2 --nonce 'wp4-slots-' --dump-slots \"$D/ordinary-slots.json\"",
+  "python -I cone_run.py --output \"$D/cone-run.json\" --tokens 8320 --generation 2 --nonce 'wp4-slots-' --force-cone --skip-ordinary --dump-slots \"$D/cone-slots.json\"",
+  "python -I compare_slots.py \"$D/ordinary-slots.json\" \"$D/cone-slots.json\""
+ ],
+ "reproduction_note": "Both arms must receive the same quoted nonce literal; <fixed> is a shell redirect, not a placeholder. Every run record and slot dump goes to a fresh temporary directory so the tracked evidence (and its checksums) is never overwritten."
 }

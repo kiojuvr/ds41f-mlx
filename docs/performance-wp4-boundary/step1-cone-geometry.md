@@ -161,7 +161,9 @@ Whether either difference is ULP-level (different accumulation in the cone's loc
 kernels) or structural is still open; it needs a magnitude dump, not just hashes.
 
 To re-derive this: `cone_run.py --dump-slots` writes per-position hashes, and
-`compare_slots.py ordinary.json cone.json` prints the differing positions.
+`compare_slots.py ordinary.json cone.json` prints the differing positions (exit 2 when the
+slot sets differ). Write every run record and dump into a fresh temporary directory —
+`slot-diff.json` has the exact commands — so the tracked evidence is not overwritten.
 
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint
