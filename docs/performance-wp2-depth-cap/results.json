@@ -1,0 +1,48 @@
+{
+ "schema": "ds41f.wp2.cap.v1",
+ "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+ "prompt_tokens": 8182,
+ "generation": 128,
+ "repeats": 3,
+ "arms": [
+  {
+   "arm": "adaptive",
+   "cap": 3,
+   "runs": 3,
+   "ms_per_token_median": 35.609,
+   "tokens_per_s_median": 28.083,
+   "mean_rows": 3.36,
+   "settled_per_chain": 2.56,
+   "accept_rate": 1.52,
+   "pass_ms_mean": 79.12,
+   "submit_share": 0.3793,
+   "output_identical_to_cap3": true
+  },
+  {
+   "arm": "cap4",
+   "cap": 4,
+   "runs": 3,
+   "ms_per_token_median": 34.035,
+   "tokens_per_s_median": 29.382,
+   "mean_rows": 3.778,
+   "settled_per_chain": 2.844,
+   "accept_rate": 1.8,
+   "pass_ms_mean": 83.55,
+   "submit_share": 0.3747,
+   "output_identical_to_cap3": true,
+   "delta_vs_cap3_pct": -4.42
+  }
+ ],
+ "within_arm_stable": {
+  "adaptive": true,
+  "cap4": true
+ },
+ "distinct_sequences_across_arms": 1,
+ "method": "adaptive cap 3 (production n_mtp_layers) versus the same controller with cap 4; the arm forces _omlx_mtp_depth = cap with _omlx_mtp_depth_fixed = False, so the controller still returns accepted+1 and only the ceiling changes",
+ "raw_evidence": {
+  "wp2-cap.json": {
+   "sha256": "4f061d8826600f00de55e77287e3aeb74c8851c1b13574eff3185955caf1d778",
+   "bytes": 25935
+  }
+ }
+}

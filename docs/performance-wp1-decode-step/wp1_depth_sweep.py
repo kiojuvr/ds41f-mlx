@@ -236,6 +236,11 @@ def main() -> int:
                 if arm == 'adaptive':
                     arm_state['depth'] = 3          # production n_mtp_layers
                     lm._omlx_mtp_depth_fixed = False
+                elif arm.startswith('cap'):
+                    # Adaptive controller with a different cap: the controller
+                    # still returns accepted+1, but may not exceed the cap.
+                    arm_state['depth'] = int(arm[3:])
+                    lm._omlx_mtp_depth_fixed = False
                 else:
                     arm_state['depth'] = int(arm)
                     lm._omlx_mtp_depth_fixed = True
