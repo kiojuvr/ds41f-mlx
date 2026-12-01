@@ -30,6 +30,47 @@ from pathlib import Path
 CORPUS_DIR = Path('/tmp/omlx-client/omlx/admin/bench_corpora')
 
 
+def slot_hashes(cp) -> list:
+    """Per-slot hash of a published checkpoint, with layer/slot/ring position.
+
+    None slots are recorded so [A, None, B] and [A, B, None] cannot compare equal.
+    Bit-preserving: every array is re-viewed as raw bytes in its own dtype.
+    """
+    import hashlib
+    import numpy as np
+    import mlx.core as mx
+    out = []
+    for li, layer in enumerate(cp.target):
+        for si, arr in enumerate(layer.cache):
+            if arr is None:
+                out.append(dict(kind='target', layer=li, slot=si, none=True))
+                continue
+            a = mx.array(arr)
+            raw = a.view(mx.uint8)
+            mx.eval(raw)
+            digest = hashlib.sha256()
+            digest.update(str(list(a.shape)).encode())
+            digest.update(str(a.dtype).encode())
+            digest.update(np.asarray(raw, dtype=np.uint8).tobytes())
+            out.append(dict(kind='target', layer=li, slot=si, shape=list(a.shape),
+                            dtype=str(a.dtype), sha256=digest.hexdigest()))
+    for ri, ring in enumerate(cp.rings):
+        keys = ring.keys
+        if keys is None:
+            out.append(dict(kind='ring', ring=ri, none=True))
+            continue
+        a = mx.array(keys)
+        raw = a.view(mx.uint8)
+        mx.eval(raw)
+        digest = hashlib.sha256()
+        digest.update(str(list(a.shape)).encode())
+        digest.update(str(a.dtype).encode())
+        digest.update(np.asarray(raw, dtype=np.uint8).tobytes())
+        out.append(dict(kind='ring', ring=ri, shape=list(a.shape), dtype=str(a.dtype),
+                        sha256=digest.hexdigest()))
+    return out
+
+
 def load_corpus() -> str:
     for candidate in sorted(CORPUS_DIR.glob('*code*')) + sorted(CORPUS_DIR.glob('*')):
         if candidate.is_file():
@@ -61,6 +102,8 @@ def main() -> int:
     async_mode.add_argument('--layer-async-every', type=int, default=0,
                             help='async_eval the layer output every N layers for every arm (0 = off)')
     ap.add_argument('--paired-async-k', type=int, default=8)
+    ap.add_argument('--dump-checkpoint', default=None,
+                    help='write the newest published checkpoint slot hashes to this path')
     ap.add_argument('--strict-async', action='store_true',
                     help='re-raise an async_eval failure instead of recording it')
     ap.add_argument('--host-stress-ms', type=float, default=0.0,
@@ -371,6 +414,21 @@ def main() -> int:
             for _ in range(args.repeats):
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)
+
+            if args.dump_checkpoint:
+                scheduler = getattr(backend, 'scheduler', None)
+                authority = (getattr(scheduler, 'checkpoints', None)
+                             if scheduler is not None else None)
+                payloads = getattr(authority, '_payloads', {}) if authority is not None else {}
+                if not payloads:
+                    print('checkpoint dump: no published payload', flush=True)
+                else:
+                    key = max(payloads, key=lambda k: len(payloads[k].tokens))
+                    cp = payloads[key]
+                    Path(args.dump_checkpoint).write_text(json.dumps(dict(
+                        tokens=len(cp.tokens), slots=slot_hashes(cp)), indent=1) + '\n')
+                    print(f'wrote checkpoint dump ({len(cp.tokens)} tokens, '
+                          f'{len(cp.target)} target layers)', flush=True)
 
             if args.count_dispatches or args.time_dispatches:
                 receipt['dispatch'] = count_dispatches(

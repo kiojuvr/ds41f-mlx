@@ -6,13 +6,15 @@ It changes scheduling only, so its gate is that the token stream is unchanged
 while `decode_s` per token falls. This run applies the same paired comparison at
 the four serving contexts: **all 12 pairs are eligible and the change is
 −4.98 % to −5.82 % per token**, with an identical canonical sequence and verify
-cycle count in every pair.
+cycle count in every pair, and the published checkpoints of the two arms are
+bit-identical in every slot at all four contexts.
 
 Evidence: `results.json` (derived from the raw receipts by
 `run_e11.py --summarise-only`), the WP-1 driver
 `../performance-wp1-decode-step/wp1_depth_sweep.py` (paired mode, unchanged), and
 the raw receipts `artifacts/wp-e11/{2k,8k,32k,128k}.json` (untracked; hashes in
-`results.json`).
+`results.json`), and the slot/ring gate `slots.json` (raw checkpoint dumps under
+`artifacts/wp-e11-slots/`; hashes in `slots.json`).
 
 ## Method
 
@@ -95,9 +97,34 @@ Per-pair deltas (median → context value):
   benign scheduling change can still coincide with a state difference, so this
   remains an open acceptance item before shipping.
 
+## Slot/ring identity gate
+
+Two fresh processes per context — the checkpoint authority reuses a block for the
+same frontier, so a second publish in one process is skipped — each decoding the
+same 64 greedy tokens from the same paired frontier: one with no intervention and
+one with `async_eval` every 8 layers. Each process dumps the newest published
+checkpoint's per-slot hashes (every target layer/slot array and ring key, None
+slots included, raw bytes in each array's own dtype), and the two dumps are
+compared bit for bit.
+
+| Context | Prompt tokens | Frontier tokens | Slots compared | Differing | On-arm attempts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2K | 2,040 | 2,104 | 283 | **0** | 345, 0 failures |
+| 8K | 8,182 | 8,246 | 283 | **0** | 295, 0 failures |
+| 32K | 32,877 | 32,941 | 283 | **0** | 340, 0 failures |
+| 128K | 132,864 | 132,928 | 283 | **0** | 370, 0 failures |
+
+**All four contexts are identical**: same frontier length, same slot set, and the
+same None flag, shape, dtype and sha256 in every slot. Together with the
+canonical-sequence and cycle-count identity in the paired matrix, the acceptance
+items for E11 at 64 decoded tokens are met. This comparison is cross-process (by
+construction) and one prompt; continuation and longer generations remain
+unverified.
+
 ## What it does not establish
 
-- Slot/ring identity and continuation turns from the changed checkpoint.
+- Continuation turns, other prompts, or a generation longer than 64 tokens from
+  the changed checkpoint.
 - Other prompts or a generation longer than 64 tokens; only the four code-corpus
   prompts at temperature 0 were run.
 - The absolute gain on a real agent turn: the per-token effect is measured on
