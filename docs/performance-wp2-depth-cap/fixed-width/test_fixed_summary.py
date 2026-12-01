@@ -119,6 +119,50 @@ class FixedSummaryTest(unittest.TestCase):
         self.assertIn('receipt fields missing or invalid', ctx['reason'])
         self.assertIn('mean_rows=None', ctx['reason'])
 
+    def test_non_dict_receipt_is_isolated(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        (raw / '128k.json').write_text('{}')
+        result = fx.summarise({'2k': make_meta('2k'), '128k': make_meta('128k')}, raw)
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        broken = self.context(result, '128k')
+        self.assertFalse(broken['eligible'])
+        self.assertIn('receipt fields missing or invalid (rows)', broken['reason'])
+        fx.attach_identity(result)  # must not raise
+        self.assertEqual(result['identity'], 'test-identity')
+
+    def test_list_receipt_is_isolated(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        (raw / '128k.json').write_text('[]')
+        result = fx.summarise({'2k': make_meta('2k'), '128k': make_meta('128k')}, raw)
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        broken = self.context(result, '128k')
+        self.assertFalse(broken['eligible'])
+        self.assertIn('top level is not an object', broken['reason'])
+        fx.attach_identity(result)
+        self.assertEqual(result['identity'], 'test-identity')
+
+    def test_zero_time_is_ineligible(self):
+        broken = make_receipt(prompt=132864, target=131072)
+        for row in broken['rows']:
+            if row['arm'] == 'adaptive':
+                row['decode_ms_per_token'] = 0.0
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        (raw / '128k.json').write_text(json.dumps(broken))
+        result = fx.summarise({'2k': make_meta('2k'), '128k': make_meta('128k')}, raw)
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        ctx = self.context(result, '128k')
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('must be > 0', ctx['reason'])
+
     def test_broken_receipt_is_isolated(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -25,6 +25,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -194,8 +195,13 @@ def receipt_problem(measured: list[dict], arms: list[str] | None = None) -> str 
             return f'{label}: arm={row.get("arm")!r}'
         for field in numeric:
             value = row.get(field)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value)):
                 return f'{label}: {field}={value!r}'
+        # The delta divides by this median, so zero/negative would abort the
+        # whole summary before eligibility is decided.
+        if row['decode_ms_per_token'] <= 0:
+            return f'{label}: decode_ms_per_token={row["decode_ms_per_token"]!r} (must be > 0)'
         if not isinstance(row.get('canonical_generated'), list):
             return f'{label}: canonical_generated missing'
         stats = row.get('stats')
@@ -229,6 +235,7 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                        canonical_identical_across_arms=None,
                        canonical_identical_within_arm={},
                        checks={}, eligible=False, reason=None, run=run,
+                       identity=None,
                        raw=dict(file=display_path(raw_path),
                                 sha256=sha256(raw_path) if raw_path.exists() else None))
         if not raw_path.exists():
@@ -243,6 +250,12 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             context['checks'] = dict(run_succeeded=run_ok, receipt_readable=False)
             contexts.append(context)
             continue
+        if not isinstance(raw, dict):
+            context['reason'] = 'receipt fields missing or invalid (top level is not an object)'
+            context['checks'] = dict(run_succeeded=run_ok, receipt_fields_complete=False)
+            contexts.append(context)
+            continue
+        context['identity'] = raw.get('identity') if isinstance(raw.get('identity'), str) else None
         rows_raw = raw.get('rows')
         if not isinstance(rows_raw, list) or not all(
                 isinstance(r, dict) for r in rows_raw):
@@ -388,15 +401,14 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
     )
 
 
-def attach_identity(result: dict, raw_dir: Path) -> None:
-    identities = set()
-    for context in result['contexts']:
-        path = raw_dir / f"{context['label']}.json"
-        try:
-            payload = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue  # an unreadable receipt was already excluded by summarise
-        identities.add(payload.get('identity'))
+def attach_identity(result: dict) -> None:
+    """Collect identities from the already-parsed receipts only.
+
+    Re-reading the files here could see a receipt that `summarise` rejected (or
+    a `null` identity) and turn a per-context exclusion into a summary-wide
+    failure."""
+    identities = {context['identity'] for context in result['contexts']
+                  if isinstance(context.get('identity'), str)}
     if len(identities) == 1:
         result['identity'] = identities.pop()
     elif identities:
@@ -466,7 +478,7 @@ def main() -> int:
             write_meta(raw_dir, metas)
 
     result = summarise(metas, raw_dir)
-    attach_identity(result, raw_dir)
+    attach_identity(result)
     print_table(result)
     if args.out:
         Path(args.out).write_text(json.dumps(result, indent=2) + '\n')

@@ -31,14 +31,14 @@ Evidence: `results.json` (derived from the raw receipts by
   3 repeats and each arm has exactly 3 runs; the receipt **targeted the label's
   prompt length** and generated **128 tokens in every row and canonical list**;
   every measured row has `verify_captures == verify_cycles > 0`,
-  `cached_tokens = prompt_tokens − 2` and the numeric fields the aggregates need
-  (the driver writes `None`, for example `mean_rows`, when a request produced no
-  verify rows — that context is excluded by name and the others still summarise);
+  `cached_tokens = prompt_tokens − 2` and finite numeric fields with
+  `decode_ms_per_token > 0` (the delta divides by its median; a null `mean_rows`
+  or zero time excludes that context by name and the others still summarise);
   and one canonical sequence across arms and repeats. All four contexts pass every
   check. A failed, timed-out or still-running run is ineligible even if a complete
-  receipt from an earlier attempt is still on disk; an unreadable (half-written)
-  receipt sinks only its own context; and one failed context does not affect the
-  others.
+  receipt from an earlier attempt is still on disk; an unreadable (half-written),
+  non-object (`{}`, `[]`) or malformed receipt sinks only its own context, and the
+  identity is taken from parsed receipts only so it cannot break the summary.
 - Peak RSS is sampled from the context process every 1.5 s. It is a
   **per-context process peak**, not a cap-4-versus-cap-3 memory delta.
 
@@ -131,11 +131,11 @@ python3 run_g3.py --summarise-only --raw-dir ../../../artifacts/wp2-g3 --out res
 #   only done when --out names one
 
 python3 test_g3_summary.py
-#   23 cases: failed/timed-out/running runs, an interrupted --force rerun,
+#   26 cases: failed/timed-out/running runs, an interrupted --force rerun,
 #   wrong caps, short repeats, short generation, wrong target, off-edge cache,
-#   a null mean_rows or malformed arms_applied beside a valid context, a broken
-#   receipt beside a valid one, corrupt/partial metadata, and legacy metadata
-#   without `status`
+#   a null mean_rows, zero time or malformed arms_applied beside a valid
+#   context, a broken/`{}`/`[]` receipt beside a valid one, corrupt/partial
+#   metadata, and legacy metadata without `status`
 ```
 
 A measurement run refuses a directory that already holds receipts (`--force` is

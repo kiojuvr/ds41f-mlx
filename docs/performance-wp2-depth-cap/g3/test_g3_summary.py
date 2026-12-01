@@ -190,8 +190,47 @@ class SummaryTest(unittest.TestCase):
         (raw / '8k.json').write_text(json.dumps(make_receipt(prompt=8182, target=8192)))
         result = g3.summarise(
             {'2k': make_meta('2k'), '8k': make_meta('8k')}, raw)
-        g3.attach_identity(result, raw)  # must not raise
+        g3.attach_identity(result)  # must not raise
         self.assertEqual(result['identity'], 'test-identity')
+
+    def test_non_dict_receipt_is_isolated(self):
+        # `{}` used to reach `.get('rows')` only here; attach_identity then mixed
+        # the valid identity with None and raised.  Both must stay isolated.
+        result = self.summarise(
+            {'2k': make_receipt(), '128k': {}},
+            {'2k': make_meta('2k'), '128k': make_meta('128k')})
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        broken = self.context(result, '128k')
+        self.assertFalse(broken['eligible'])
+        self.assertIn('receipt fields missing or invalid (rows)', broken['reason'])
+        g3.attach_identity(result)  # must not raise
+        self.assertEqual(result['identity'], 'test-identity')
+
+    def test_list_receipt_is_isolated(self):
+        # A JSON list has no `.get`, so this used to raise AttributeError even
+        # though the sibling context was valid.
+        result = self.summarise(
+            {'2k': make_receipt(), '128k': []},
+            {'2k': make_meta('2k'), '128k': make_meta('128k')})
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        broken = self.context(result, '128k')
+        self.assertFalse(broken['eligible'])
+        self.assertIn('top level is not an object', broken['reason'])
+        g3.attach_identity(result)
+        self.assertEqual(result['identity'], 'test-identity')
+
+    def test_zero_time_is_ineligible(self):
+        broken = make_receipt(prompt=132864, target=131072)
+        for row in broken['rows']:
+            if row['arm'] == 'adaptive':
+                row['decode_ms_per_token'] = 0.0
+        result = self.summarise(
+            {'2k': make_receipt(), '128k': broken},
+            {'2k': make_meta('2k'), '128k': make_meta('128k')})
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        ctx = self.context(result, '128k')
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('must be > 0', ctx['reason'])
 
     def test_malformed_arms_applied_is_ineligible(self):
         # A malformed `arms_applied` entry must fail the check, not raise.

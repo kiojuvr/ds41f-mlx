@@ -26,9 +26,11 @@ imports its hardened helpers (`measure`, metadata, receipt validation) from
 - Checks before any number is used: the run finished with exit 0 and no timeout;
   the arm specifications are 3-draft adaptive and 4-draft fixed; 3 repeats and 3
   runs per arm; the receipt targeted the label's prompt length and generated 128
-  tokens in every row; every row has `verify_captures == verify_cycles > 0` and
-  `cached_tokens = prompt_tokens − 2`; one canonical sequence across arms and
-  repeats. Both contexts pass.
+  tokens in every row; every row has `verify_captures == verify_cycles > 0`,
+  `cached_tokens = prompt_tokens − 2` and finite numeric fields with
+  `decode_ms_per_token > 0`; one canonical sequence across arms and repeats.
+  Both contexts pass. A malformed or non-object receipt (`{}`, `[]`) excludes
+  only its own context, and the identity is taken from parsed receipts only.
 - The 8K/32K values in the discussion are WP-1's, measured in its own process and
   procedure; this report does not re-run them. Absolute ms/token moves ~1 %
   between processes, so only within-process deltas are compared.
@@ -100,7 +102,8 @@ python3 run_fixed.py
 python3 run_fixed.py --summarise-only --raw-dir ../../../artifacts/wp2-fixed4 --out results.json
 #   rebuilds the tracked summary from the recorded receipts
 python3 test_fixed_summary.py
-#   8 cases: arm flags/widths, sequences, failed/running runs, malformed receipts
+#   11 cases: arm flags/widths, sequences, failed/running runs, malformed/
+#   non-object receipts, zero time, and a null mean_rows beside a valid context
 ```
 
 `run_fixed.py` reuses the G3 runner's hardened helpers: fresh output directory by
