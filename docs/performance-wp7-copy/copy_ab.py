@@ -27,6 +27,69 @@ SYSTEM = 'You repeat code exactly. Output only the code, no prose.'
 WARM = 'Reply with the single word: ready.'
 
 
+def summarise(rows):
+    """Pair off/on by label; only both-200 arms produce a performance number.
+
+    Error rows stay in the output. A pair whose either side failed is counted as
+    failed and never paired with a different pair's arm.
+    """
+    import statistics
+    pairs = {}
+    for r in rows:
+        label = r.get('label', '')
+        if '-off' not in label and '-on' not in label:
+            continue
+        index, side = label.rsplit('-', 1)
+        pairs.setdefault(index, {})[side] = r
+
+    paired, failed = [], []
+    for index in sorted(pairs):
+        sides = pairs[index]
+        off, on = sides.get('off'), sides.get('on')
+        if off is None or on is None:
+            failed.append(dict(pair=index, reason='incomplete', off=bool(off), on=bool(on)))
+            continue
+        if off.get('status') != 200 or on.get('status') != 200:
+            failed.append(dict(pair=index, reason='http_error',
+                               off=off.get('status'), on=on.get('status')))
+            continue
+        ok = (off.get('copy_enabled') is False and on.get('copy_enabled') is True)
+        if not ok:
+            failed.append(dict(pair=index, reason='side_swap',
+                               off_copy=off.get('copy_enabled'), on_copy=on.get('copy_enabled')))
+            continue
+        paired.append(dict(
+            pair=index,
+            delta_pct=round(100.0 * (on['ms_per_token'] - off['ms_per_token'])
+                            / off['ms_per_token'], 3),
+            off_cached=off['cached_tokens'], on_cached=on['cached_tokens'],
+            off_rows=off['mean_verify_rows'], on_rows=on['mean_verify_rows'],
+            same_cache_condition=off['cached_tokens'] == on['cached_tokens']))
+
+    eligible = [p for p in paired if p['same_cache_condition']]
+    off_rows = [pairs[i]['off'] for i in sorted(pairs) if pairs[i].get('off') and
+                pairs[i]['off'].get('status') == 200]
+    on_rows = [pairs[i]['on'] for i in sorted(pairs) if pairs[i].get('on') and
+               pairs[i]['on'].get('status') == 200]
+    return dict(
+        off_ms_per_token=round(statistics.median(r['ms_per_token'] for r in off_rows), 3)
+        if off_rows else None,
+        on_ms_per_token=round(statistics.median(r['ms_per_token'] for r in on_rows), 3)
+        if on_rows else None,
+        median_paired_delta_pct=round(statistics.median(p['delta_pct'] for p in paired), 3)
+        if paired else None,
+        pairs_total=len(pairs), pairs_measured=len(paired), pairs_failed=len(failed),
+        failed=failed,
+        pairs_eligible=len(eligible),
+        median_delta_eligible_pct=(round(statistics.median(p['delta_pct'] for p in eligible), 3)
+                                   if eligible else None),
+        paired=paired,
+        canonical_identical=(len({tuple(r['canonical']) for r in off_rows + on_rows
+                                  if 'canonical' in r}) == 1)
+        if any('canonical' in r for r in off_rows + on_rows) else None,
+        cached_tokens_by_arm={r['label']: r.get('cached_tokens') for r in rows})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--output', required=True)
@@ -112,27 +175,7 @@ def main() -> int:
             receipt['rows'].append(run(f'p{pair}-on', True))
             Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
 
-    off = [r for r in receipt['rows'] if not r['copy_enabled']]
-    on = [r for r in receipt['rows'] if r['copy_enabled']]
-    paired = [dict(pair=i, delta_pct=round(100.0 * (on[i]['ms_per_token'] - off[i]['ms_per_token'])
-                                           / off[i]['ms_per_token'], 3),
-                   off_cached=off[i]['cached_tokens'], on_cached=on[i]['cached_tokens'],
-                   off_rows=off[i]['mean_verify_rows'], on_rows=on[i]['mean_verify_rows'],
-                   same_cache_condition=(off[i]['cached_tokens'] == on[i]['cached_tokens']))
-              for i in range(min(len(off), len(on)))]
-    eligible = [p for p in paired if p['same_cache_condition']]
-    receipt['summary'] = dict(
-        off_ms_per_token=round(statistics.median(r['ms_per_token'] for r in off), 3),
-        on_ms_per_token=round(statistics.median(r['ms_per_token'] for r in on), 3),
-        median_paired_delta_pct=round(statistics.median(p['delta_pct'] for p in paired), 3),
-        pairs_total=len(paired), pairs_eligible=len(eligible),
-        median_delta_eligible_pct=(round(statistics.median(p['delta_pct'] for p in eligible), 3)
-                                   if eligible else None),
-        paired=paired,
-        off_canonical_stable=len({tuple(r['canonical']) for r in off}) == 1,
-        on_canonical_stable=len({tuple(r['canonical']) for r in on}) == 1,
-        off_on_identical=len({tuple(r['canonical']) for r in receipt['rows']}) == 1,
-        cached_tokens_by_arm={r['label']: r['cached_tokens'] for r in receipt['rows']})
+    receipt['summary'] = summarise(receipt['rows'])
     Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt['summary'], indent=1))
     return 0

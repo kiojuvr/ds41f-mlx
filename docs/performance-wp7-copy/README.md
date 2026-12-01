@@ -53,6 +53,12 @@ start from different cache states. Eligibility is now computed in the driver
 and their median is **−8.318 %** (the all-pairs median −8.567 % is kept in the
 data for completeness). The earlier −9.16 % is withdrawn.
 
+Pairing is a pure function (`summarise`) with regression tests
+(`test_copy_ab_summary.py`): a pair is measured only when both arms returned HTTP
+200 *and* the off arm really had copying disabled; a one-sided failure is counted
+in `pairs_failed` and never matched with another pair's arm, and the successful
+pairs are still summarised when one request fails.
+
 All six arms have 13 verify cycles, **mean verify width 4.0**, 2.923 accepted
 drafts per cycle and 4.077 canonical tokens per cycle, with the same canonical
 output — so the gain is **not** from fewer or narrower verify passes. That is the
