@@ -1,0 +1,326 @@
+{
+  "schema": "ds41f.wp2.g3.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "contexts": [
+    {
+      "label": "2k",
+      "target_tokens": 2048,
+      "gen_tokens": 128,
+      "repeats": 3,
+      "prompt_tokens": 2040,
+      "cached_tokens": [
+        2038
+      ],
+      "arms": {
+        "adaptive": {
+          "runs": 3,
+          "ms_per_token_median": 38.77,
+          "tokens_per_s_median": 25.793,
+          "mean_rows": 3.069,
+          "settled_per_chain": 2.207,
+          "cycles": 58.0,
+          "pass_ms_mean": 75.358,
+          "submit_share_mean": 0.3863,
+          "accepts_mean": 68.0,
+          "rejects_mean": 29.0
+        },
+        "cap4": {
+          "runs": 3,
+          "ms_per_token_median": 39.648,
+          "tokens_per_s_median": 25.222,
+          "mean_rows": 3.19,
+          "settled_per_chain": 2.207,
+          "cycles": 58.0,
+          "pass_ms_mean": 76.591,
+          "submit_share_mean": 0.3847,
+          "accepts_mean": 68.0,
+          "rejects_mean": 31.0
+        }
+      },
+      "delta_ms_per_token_pct": 2.265,
+      "canonical_identical_across_arms": true,
+      "canonical_identical_within_arm": {
+        "adaptive": true,
+        "cap4": true
+      },
+      "checks": {
+        "both_arms_present": true,
+        "expected_runs": true,
+        "both_arms_adaptive": true,
+        "captures_match_cycles": true,
+        "cache_condition_uniform": true,
+        "same_generated_count": true,
+        "canonical_identical_across_arms": true,
+        "within_arm_stable": true
+      },
+      "eligible": true,
+      "reason": null,
+      "peak_rss_mb": 19090.0,
+      "wall_s": 183.9,
+      "raw": {
+        "file": "artifacts/wp2-g3/2k.json",
+        "sha256": "f78b3e59a92bfee9ce4c426ec2412d01e510cb60778d5691479c2ef57ca34d06"
+      },
+      "delta_ms_per_token_abs": 0.878,
+      "arms_applied": {
+        "adaptive": {
+          "requested": 3,
+          "fixed": false
+        },
+        "cap4": {
+          "requested": 4,
+          "fixed": false
+        }
+      },
+      "canonical_lengths": [
+        128
+      ]
+    },
+    {
+      "label": "8k",
+      "target_tokens": 8192,
+      "gen_tokens": 128,
+      "repeats": 3,
+      "prompt_tokens": 8182,
+      "cached_tokens": [
+        8180
+      ],
+      "arms": {
+        "adaptive": {
+          "runs": 3,
+          "ms_per_token_median": 36.02,
+          "tokens_per_s_median": 27.762,
+          "mean_rows": 3.36,
+          "settled_per_chain": 2.56,
+          "cycles": 50.0,
+          "pass_ms_mean": 80.027,
+          "submit_share_mean": 0.3842,
+          "accepts_mean": 76.0,
+          "rejects_mean": 24.0
+        },
+        "cap4": {
+          "runs": 3,
+          "ms_per_token_median": 34.38,
+          "tokens_per_s_median": 29.087,
+          "mean_rows": 3.778,
+          "settled_per_chain": 2.844,
+          "cycles": 45.0,
+          "pass_ms_mean": 84.393,
+          "submit_share_mean": 0.3792,
+          "accepts_mean": 81.0,
+          "rejects_mean": 22.0
+        }
+      },
+      "delta_ms_per_token_pct": -4.553,
+      "canonical_identical_across_arms": true,
+      "canonical_identical_within_arm": {
+        "adaptive": true,
+        "cap4": true
+      },
+      "checks": {
+        "both_arms_present": true,
+        "expected_runs": true,
+        "both_arms_adaptive": true,
+        "captures_match_cycles": true,
+        "cache_condition_uniform": true,
+        "same_generated_count": true,
+        "canonical_identical_across_arms": true,
+        "within_arm_stable": true
+      },
+      "eligible": true,
+      "reason": null,
+      "peak_rss_mb": 19669.3,
+      "wall_s": 193.5,
+      "raw": {
+        "file": "artifacts/wp2-g3/8k.json",
+        "sha256": "821f6f500dc1bc07c07d52c84df0a226273a63fbaf2da4e4623ab0bb3069d25a"
+      },
+      "delta_ms_per_token_abs": -1.64,
+      "arms_applied": {
+        "adaptive": {
+          "requested": 3,
+          "fixed": false
+        },
+        "cap4": {
+          "requested": 4,
+          "fixed": false
+        }
+      },
+      "canonical_lengths": [
+        128
+      ]
+    },
+    {
+      "label": "32k",
+      "target_tokens": 32768,
+      "gen_tokens": 128,
+      "repeats": 3,
+      "prompt_tokens": 32877,
+      "cached_tokens": [
+        32875
+      ],
+      "arms": {
+        "adaptive": {
+          "runs": 3,
+          "ms_per_token_median": 34.616,
+          "tokens_per_s_median": 28.888,
+          "mean_rows": 3.362,
+          "settled_per_chain": 2.723,
+          "cycles": 47.0,
+          "pass_ms_mean": 80.225,
+          "submit_share_mean": 0.3835,
+          "accepts_mean": 79.0,
+          "rejects_mean": 18.0
+        },
+        "cap4": {
+          "runs": 3,
+          "ms_per_token_median": 35.121,
+          "tokens_per_s_median": 28.473,
+          "mean_rows": 3.652,
+          "settled_per_chain": 2.783,
+          "cycles": 46.0,
+          "pass_ms_mean": 82.942,
+          "submit_share_mean": 0.3798,
+          "accepts_mean": 80.0,
+          "rejects_mean": 20.0
+        }
+      },
+      "delta_ms_per_token_pct": 1.459,
+      "canonical_identical_across_arms": true,
+      "canonical_identical_within_arm": {
+        "adaptive": true,
+        "cap4": true
+      },
+      "checks": {
+        "both_arms_present": true,
+        "expected_runs": true,
+        "both_arms_adaptive": true,
+        "captures_match_cycles": true,
+        "cache_condition_uniform": true,
+        "same_generated_count": true,
+        "canonical_identical_across_arms": true,
+        "within_arm_stable": true
+      },
+      "eligible": true,
+      "reason": null,
+      "peak_rss_mb": 31506.5,
+      "wall_s": 223.4,
+      "raw": {
+        "file": "artifacts/wp2-g3/32k.json",
+        "sha256": "1921f48672a0de442fa0ab981bb4eab512586dbaa4a36872335c1d5806105158"
+      },
+      "delta_ms_per_token_abs": 0.505,
+      "arms_applied": {
+        "adaptive": {
+          "requested": 3,
+          "fixed": false
+        },
+        "cap4": {
+          "requested": 4,
+          "fixed": false
+        }
+      },
+      "canonical_lengths": [
+        128
+      ]
+    },
+    {
+      "label": "128k",
+      "target_tokens": 131072,
+      "gen_tokens": 128,
+      "repeats": 3,
+      "prompt_tokens": 132864,
+      "cached_tokens": [
+        132862
+      ],
+      "arms": {
+        "adaptive": {
+          "runs": 3,
+          "ms_per_token_median": 41.664,
+          "tokens_per_s_median": 24.002,
+          "mean_rows": 3.107,
+          "settled_per_chain": 2.286,
+          "cycles": 56.0,
+          "pass_ms_mean": 76.941,
+          "submit_share_mean": 0.3813,
+          "accepts_mean": 70.0,
+          "rejects_mean": 26.0
+        },
+        "cap4": {
+          "runs": 3,
+          "ms_per_token_median": 44.038,
+          "tokens_per_s_median": 22.708,
+          "mean_rows": 3.186,
+          "settled_per_chain": 2.169,
+          "cycles": 59.0,
+          "pass_ms_mean": 77.612,
+          "submit_share_mean": 0.3816,
+          "accepts_mean": 67.0,
+          "rejects_mean": 30.0
+        }
+      },
+      "delta_ms_per_token_pct": 5.698,
+      "canonical_identical_across_arms": true,
+      "canonical_identical_within_arm": {
+        "adaptive": true,
+        "cap4": true
+      },
+      "checks": {
+        "both_arms_present": true,
+        "expected_runs": true,
+        "both_arms_adaptive": true,
+        "captures_match_cycles": true,
+        "cache_condition_uniform": true,
+        "same_generated_count": true,
+        "canonical_identical_across_arms": true,
+        "within_arm_stable": true
+      },
+      "eligible": true,
+      "reason": null,
+      "peak_rss_mb": 56461.8,
+      "wall_s": 365.0,
+      "raw": {
+        "file": "artifacts/wp2-g3/128k.json",
+        "sha256": "a666b4d0301106dc275891ff42ef981317dfcd256d62187ab6a550edc2cc7a4d"
+      },
+      "delta_ms_per_token_abs": 2.374,
+      "arms_applied": {
+        "adaptive": {
+          "requested": 3,
+          "fixed": false
+        },
+        "cap4": {
+          "requested": 4,
+          "fixed": false
+        }
+      },
+      "canonical_lengths": [
+        128
+      ]
+    }
+  ],
+  "method": "one process per context, WP-1 driver, arms adaptive,cap4, 3 repeats, 128 greedy tokens, temperature 0; the driver builds the prompt from the same corpus and its warm-up publishes the paired frontier every measured row restores",
+  "aggregation": "ms/token, tok/s: median over the 3 repeats; rows, settled/pass, pass ms, submit share, accepts/rejects: mean over the 3 repeats; delta: median cap4 versus median cap3",
+  "outcome": {
+    "cap4_faster_on": [
+      "8k"
+    ],
+    "cap4_slower_on": [
+      "2k",
+      "32k",
+      "128k"
+    ],
+    "rule": "cap4_faster_on lists contexts where the cap-4 arm had a lower median decode_s per token than cap 3 on the same prompt while both arms produced the same canonical sequence"
+  },
+  "validity": {
+    "eligible_contexts": [
+      "2k",
+      "8k",
+      "32k",
+      "128k"
+    ],
+    "ineligible_contexts": [],
+    "rule": "a context is eligible only if both arms are adaptive (fixed=false), every measured row has verify_captures == verify_cycles > 0, one cache condition, and the canonical sequence is identical across arms"
+  },
+  "scope": "canonical output identity and decode_s per settled token only. Slot/ring state at the common frontier is NOT compared here, and continuation turns are not tested. Peak RSS is per context process, not a cap-4 versus cap-3 memory delta."
+}
