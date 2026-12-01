@@ -4,11 +4,12 @@ Run with plain Python:
 
     python3 test_g3_summary.py
 
-The cases pin the two review findings: a failed or timed-out *run* is
-ineligible even when a complete receipt from an earlier attempt is on disk, and
-eligibility checks the experiment (requested caps 3/4, three repeats, three runs
-per arm, `cached_tokens = prompt_tokens - 2`) rather than only the receipt's own
-self-consistency.
+The cases pin the review findings: a failed, timed-out or still-running *run* is
+ineligible even when a complete receipt from an earlier attempt is on disk; a
+receipt truncated by a timeout sinks only its own context; eligibility checks the
+experiment itself (requested caps 3/4, three repeats, three runs per arm, the
+label's prompt length, 128 generated tokens in every row, `cached_tokens =
+prompt_tokens - 2`) rather than only the receipt's own self-consistency.
 """
 import importlib.util
 import json
@@ -22,39 +23,44 @@ g3 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(g3)
 
 PROMPT = 2040
+TARGET = 2048  # the '2k' label's target
 
 
-def make_row(arm: str, index: int, ms: float, cached: int) -> dict:
+def make_row(arm: str, index: int, ms: float, cached: int, gen: int) -> dict:
     cycles = 10
-    return dict(label=f'{arm}-{index}', arm=arm, generated=16,
+    return dict(label=f'{arm}-{index}', arm=arm, generated=gen,
                 cached_tokens=cached, decode_ms_per_token=ms,
                 decode_tokens_per_s=round(1000.0 / ms, 3), mean_rows=3.0,
                 settled_per_chain=2.0, verify_chains=cycles,
                 backbone_per_chain_ms=70.0, submit_share_of_pass=0.4,
-                verify_captures=cycles, canonical_generated=list(range(16)),
+                verify_captures=cycles, canonical_generated=list(range(gen)),
                 stats=dict(accepts=8, rejects=1))
 
 
-def make_receipt(*, repeats: int = 3, requested: tuple = (3, 4),
-                 cached: int | None = None, runs_per_arm: int | None = None) -> dict:
-    cached = PROMPT - 2 if cached is None else cached
+def make_receipt(*, prompt: int = PROMPT, target: int = TARGET,
+                 repeats: int = 3, requested: tuple = (3, 4),
+                 cached: int | None = None, runs_per_arm: int | None = None,
+                 gen: int = g3.G3_GENERATION) -> dict:
+    cached = prompt - 2 if cached is None else cached
     runs = repeats if runs_per_arm is None else runs_per_arm
     rows = []
     for arm, cap, ms in (('adaptive', requested[0], 38.0),
                          ('cap4', requested[1], 39.0)):
         for i in range(runs):
-            rows.append(make_row(arm, i + 1, ms, cached))
-    return dict(schema='ds41f.wp1.decode-step.v1', prompt_tokens=PROMPT,
-                generation=16, repeats=repeats, arms=['adaptive', 'cap4'],
+            rows.append(make_row(arm, i + 1, ms, cached, gen))
+    return dict(schema='ds41f.wp1.decode-step.v1', identity='test-identity',
+                prompt_tokens=prompt, target_prompt_tokens=target,
+                generation=gen, repeats=repeats, arms=['adaptive', 'cap4'],
                 arms_applied={'adaptive': dict(requested=requested[0], fixed=False),
                               'cap4': dict(requested=requested[1], fixed=False)},
                 rows=rows)
 
 
-def make_meta(label: str = '2k', exit_code: int = 0, timed_out: bool = False) -> dict:
+def make_meta(label: str = '2k', exit_code: int | None = 0,
+              timed_out: bool = False, status: str = 'finished') -> dict:
     # `summarise` receives {label: context-meta}, the shape `load_meta` returns.
-    return dict(label=label, exit_code=exit_code, timed_out=timed_out,
-                wall_s=1.0, peak_rss_mb=100.0, python='test')
+    return dict(label=label, status=status, exit_code=exit_code,
+                timed_out=timed_out, wall_s=1.0, peak_rss_mb=100.0, python='test')
 
 
 def meta_file(meta: dict) -> dict:
@@ -67,7 +73,8 @@ class SummaryTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         raw = Path(tmp.name)
         for label, receipt in receipts.items():
-            (raw / f'{label}.json').write_text(json.dumps(receipt))
+            text = receipt if isinstance(receipt, str) else json.dumps(receipt)
+            (raw / f'{label}.json').write_text(text)
         return g3.summarise(metas, raw)
 
     def context(self, result: dict, label: str = '2k') -> dict:
@@ -91,6 +98,30 @@ class SummaryTest(unittest.TestCase):
     def test_timed_out_run_is_ineligible(self):
         ctx = self.context(self.summarise({'2k': make_receipt()},
                                           {'2k': make_meta(timed_out=True)}))
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('run_succeeded', ctx['reason'])
+
+    def test_running_run_is_ineligible(self):
+        # Persisted before the child starts; an interrupted rerun leaves this.
+        ctx = self.context(self.summarise(
+            {'2k': make_receipt()},
+            {'2k': make_meta(status='running', exit_code=None)}))
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('run_succeeded', ctx['reason'])
+        self.assertEqual(ctx['run']['status'], 'running')
+
+    def test_pending_meta_blocks_a_previous_success(self):
+        # Exactly the interrupted --force rerun: the old receipt is complete and
+        # the pre-launch metadata says `running`.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        meta = g3.pending_meta('2k', TARGET, raw)
+        (raw / 'run-meta.json').write_text(json.dumps(meta_file(meta)))
+        result = g3.summarise(g3.load_meta(raw), raw)
+        ctx = self.context(result)
+        self.assertEqual(ctx['run']['status'], 'running')
         self.assertFalse(ctx['eligible'])
         self.assertIn('run_succeeded', ctx['reason'])
 
@@ -118,19 +149,60 @@ class SummaryTest(unittest.TestCase):
         self.assertFalse(ctx['eligible'])
         self.assertIn('cache_edge', ctx['reason'])
 
+    def test_short_generation_is_ineligible(self):
+        ctx = self.context(self.summarise(
+            {'2k': make_receipt(gen=16)}, {'2k': make_meta()}))
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('procedure_generation', ctx['reason'])
+        self.assertIn('generated_length', ctx['reason'])
+
+    def test_wrong_target_prompt_is_ineligible(self):
+        ctx = self.context(self.summarise(
+            {'2k': make_receipt(target=8192)}, {'2k': make_meta()}))
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('target_prompt', ctx['reason'])
+
     def test_one_failed_context_does_not_poison_another(self):
         result = self.summarise(
-            {'2k': make_receipt(), '8k': make_receipt()},
+            {'2k': make_receipt(), '8k': make_receipt(prompt=8182, target=8192)},
             {'2k': make_meta('2k'), '8k': make_meta('8k', exit_code=2)})
         self.assertTrue(self.context(result, '2k')['eligible'])
         self.assertFalse(self.context(result, '8k')['eligible'])
         self.assertIn('8k', result['validity']['ineligible_contexts'])
+
+    def test_broken_receipt_is_isolated(self):
+        # A timeout can leave the driver's JSON half written.
+        result = self.summarise(
+            {'2k': '{"rows": [', '8k': make_receipt(prompt=8182, target=8192)},
+            {'2k': make_meta('2k'), '8k': make_meta('8k')})
+        broken = self.context(result, '2k')
+        self.assertFalse(broken['eligible'])
+        self.assertIn('receipt unreadable', broken['reason'])
+        self.assertTrue(self.context(result, '8k')['eligible'])
+
+    def test_attach_identity_skips_a_broken_receipt(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text('{"rows": [')
+        (raw / '8k.json').write_text(json.dumps(make_receipt(prompt=8182, target=8192)))
+        result = g3.summarise(
+            {'2k': make_meta('2k'), '8k': make_meta('8k')}, raw)
+        g3.attach_identity(result, raw)  # must not raise
+        self.assertEqual(result['identity'], 'test-identity')
 
     def test_missing_receipt_is_ineligible_without_crashing(self):
         result = self.summarise({}, {'2k': make_meta()})
         ctx = self.context(result)
         self.assertFalse(ctx['eligible'])
         self.assertIn('no raw receipt', ctx['reason'])
+
+    def test_legacy_meta_without_status_is_finished(self):
+        # The first recorded run wrote metadata without `status`; it is accepted.
+        legacy = make_meta()
+        legacy.pop('status')
+        ctx = self.context(self.summarise({'2k': make_receipt()}, {'2k': legacy}))
+        self.assertTrue(ctx['eligible'], ctx['reason'])
 
     def test_run_meta_is_read_back_from_disk(self):
         tmp = tempfile.TemporaryDirectory()

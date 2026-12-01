@@ -25,14 +25,17 @@ Evidence: `results.json` (derived from the raw receipts by
 - Measured with `/Volumes/SDXC-512/ds41f-1017/bin/python -I`, the installed
   payload the Runtime runs (WP-1 README).
 - Checks before any number is used, all derived from the receipt plus the run
-  metadata: the run exited 0 and did not time out; both arms are present and adaptive
-  (`fixed: false`) with the **requested caps 3 and 4**; the procedure ran 3
-  repeats and each arm has exactly 3 runs; every measured row has
-  `verify_captures == verify_cycles > 0` and `cached_tokens = prompt_tokens − 2`;
-  one generated length; and one canonical sequence across arms and repeats. All
-  four contexts pass every check. A failed or timed-out run is ineligible even if a
-  complete receipt from an earlier attempt is still on disk, and one failed
-  context does not affect the others.
+  metadata: the metadata records a **finished** run that exited 0 and did not time
+  out (a `running` entry means an interrupted rerun); both arms are present and
+  adaptive (`fixed: false`) with the **requested caps 3 and 4**; the procedure ran
+  3 repeats and each arm has exactly 3 runs; the receipt **targeted the label's
+  prompt length** and generated **128 tokens in every row and canonical list**;
+  every measured row has `verify_captures == verify_cycles > 0` and
+  `cached_tokens = prompt_tokens − 2`; and one canonical sequence across arms and
+  repeats. All four contexts pass every check. A failed, timed-out or still-running
+  run is ineligible even if a complete receipt from an earlier attempt is still on
+  disk; an unreadable (half-written) receipt sinks only its own context; and one
+  failed context does not affect the others.
 - Peak RSS is sampled from the context process every 1.5 s. It is a
   **per-context process peak**, not a cap-4-versus-cap-3 memory delta.
 
@@ -125,15 +128,17 @@ python3 run_g3.py --summarise-only --raw-dir ../../../artifacts/wp2-g3 --out res
 #   only done when --out names one
 
 python3 test_g3_summary.py
-#   10 cases: failed/timed-out runs, wrong caps, short repeats, off-edge cache,
-#   and one failed context beside a valid one
+#   17 cases: failed/timed-out/running runs, an interrupted --force rerun,
+#   wrong caps, short repeats, short generation, wrong target, off-edge cache,
+#   a broken receipt beside a valid one, and legacy metadata without `status`
 ```
 
 A measurement run refuses a directory that already holds receipts (`--force` is
-the explicit override), records each context's exit code, timeout flag, wall time
-and peak RSS in `<raw-dir>/run-meta.json` after every context, and derives every
-table value from the raw receipts through the same `summarise()` — no number is
-typed in by hand.
+the explicit override), writes a `running` entry to `<raw-dir>/run-meta.json`
+**before** each child starts and replaces it with the exit code, timeout flag,
+wall time and peak RSS when the context finishes, and derives every table value
+from the raw receipts through the same `summarise()` — no number is typed in by
+hand.
 
 ## Raw evidence hashes
 

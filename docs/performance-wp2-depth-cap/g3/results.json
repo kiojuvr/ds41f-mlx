@@ -54,19 +54,23 @@
         "captures_match_cycles": true,
         "cache_condition_uniform": true,
         "cache_edge": true,
-        "same_generated_count": true,
+        "procedure_generation": true,
+        "generated_length": true,
+        "target_prompt": true,
         "canonical_identical_across_arms": true,
         "within_arm_stable": true
       },
       "eligible": true,
       "reason": null,
       "run": {
+        "status": "finished",
         "exit_code": 0,
         "timed_out": false,
         "wall_s": 183.9,
         "peak_rss_mb": 19090.0,
         "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
-        "log": "artifacts/wp2-g3/2k.log"
+        "log": "artifacts/wp2-g3/2k.log",
+        "started_at": null
       },
       "raw": {
         "file": "artifacts/wp2-g3/2k.json",
@@ -138,19 +142,23 @@
         "captures_match_cycles": true,
         "cache_condition_uniform": true,
         "cache_edge": true,
-        "same_generated_count": true,
+        "procedure_generation": true,
+        "generated_length": true,
+        "target_prompt": true,
         "canonical_identical_across_arms": true,
         "within_arm_stable": true
       },
       "eligible": true,
       "reason": null,
       "run": {
+        "status": "finished",
         "exit_code": 0,
         "timed_out": false,
         "wall_s": 193.5,
         "peak_rss_mb": 19669.3,
         "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
-        "log": "artifacts/wp2-g3/8k.log"
+        "log": "artifacts/wp2-g3/8k.log",
+        "started_at": null
       },
       "raw": {
         "file": "artifacts/wp2-g3/8k.json",
@@ -222,19 +230,23 @@
         "captures_match_cycles": true,
         "cache_condition_uniform": true,
         "cache_edge": true,
-        "same_generated_count": true,
+        "procedure_generation": true,
+        "generated_length": true,
+        "target_prompt": true,
         "canonical_identical_across_arms": true,
         "within_arm_stable": true
       },
       "eligible": true,
       "reason": null,
       "run": {
+        "status": "finished",
         "exit_code": 0,
         "timed_out": false,
         "wall_s": 223.4,
         "peak_rss_mb": 31506.5,
         "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
-        "log": "artifacts/wp2-g3/32k.log"
+        "log": "artifacts/wp2-g3/32k.log",
+        "started_at": null
       },
       "raw": {
         "file": "artifacts/wp2-g3/32k.json",
@@ -306,19 +318,23 @@
         "captures_match_cycles": true,
         "cache_condition_uniform": true,
         "cache_edge": true,
-        "same_generated_count": true,
+        "procedure_generation": true,
+        "generated_length": true,
+        "target_prompt": true,
         "canonical_identical_across_arms": true,
         "within_arm_stable": true
       },
       "eligible": true,
       "reason": null,
       "run": {
+        "status": "finished",
         "exit_code": 0,
         "timed_out": false,
         "wall_s": 365.0,
         "peak_rss_mb": 56461.8,
         "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
-        "log": "artifacts/wp2-g3/128k.log"
+        "log": "artifacts/wp2-g3/128k.log",
+        "started_at": null
       },
       "raw": {
         "file": "artifacts/wp2-g3/128k.json",
@@ -360,7 +376,7 @@
       "128k"
     ],
     "ineligible_contexts": [],
-    "rule": "a context is eligible only when its run metadata records exit 0 and no timeout, the receipt and both arms carry the requested caps (3 and 4), the procedure ran 3 repeats and 3 runs per arm, every measured row has verify_captures == verify_cycles > 0 and cached_tokens == prompt_tokens - 2, and the canonical sequence is identical across arms and repeats"
+    "rule": "a context is eligible only when its run metadata records a finished run with exit 0 and no timeout, the receipt and both arms carry the requested caps (3 and 4), the procedure ran 3 repeats with 3 runs per arm, the receipt targeted the label's prompt length and generated 128 tokens in every row and canonical list, every measured row has verify_captures == verify_cycles > 0 and cached_tokens == prompt_tokens - 2, and the canonical sequence is identical across arms and repeats"
   },
   "scope": "canonical output identity and decode_s per settled token only. Slot/ring state at the common frontier is NOT compared here, and continuation turns are not tested. Peak RSS is per context process, not a cap-4 versus cap-3 memory delta."
 }

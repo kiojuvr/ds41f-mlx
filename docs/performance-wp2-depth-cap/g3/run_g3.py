@@ -47,6 +47,7 @@ CONTEXTS = [('2k', 2048), ('8k', 8192), ('32k', 32768), ('128k', 131072)]
 ARMS = ['adaptive', 'cap4']
 CAP_OF_ARM = {'adaptive': 3, 'cap4': 4}
 G3_REPEATS = 3
+G3_GENERATION = 128
 
 
 def sha256(path: Path) -> str:
@@ -78,6 +79,18 @@ def rss_mb(pid: int) -> float | None:
 def default_run_dir() -> Path:
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     return RUNS_ROOT / stamp
+
+
+def pending_meta(label: str, target: int, raw_dir: Path) -> dict:
+    """Persisted *before* the child process starts.  An interrupted rerun must
+    not leave the previous success record in place, so the summary treats a
+    `running` entry as ineligible."""
+    out = raw_dir / f'{label}.json'
+    log = raw_dir / f'{label}.log'
+    return dict(label=label, target_tokens=target, output=display_path(out),
+                log=display_path(log), status='running', exit_code=None,
+                timed_out=False, wall_s=None, peak_rss_mb=None, python=PYTHON,
+                started_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
 
 
 def measure(label: str, target: int, raw_dir: Path, timeout_s: float) -> dict:
@@ -112,9 +125,10 @@ def measure(label: str, target: int, raw_dir: Path, timeout_s: float) -> dict:
         proc.wait()
     wall = round(time.perf_counter() - t0, 1)
     meta = dict(label=label, target_tokens=target, output=display_path(out),
-                log=display_path(log), exit_code=proc.returncode,
+                log=display_path(log), status='finished', exit_code=proc.returncode,
                 timed_out=timed_out, timeout_s=timeout_s, wall_s=wall,
                 peak_rss_mb=round(peak, 1) if peak else None, python=PYTHON,
+                finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 command=[c.replace(str(REPO), '.') for c in cmd])
     print(f'{label}: exit={proc.returncode} timed_out={timed_out} wall={wall}s '
           f'peak_rss={meta["peak_rss_mb"]}MB', file=sys.stderr, flush=True)
@@ -142,10 +156,16 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
     for label, target in CONTEXTS:
         raw_path = raw_dir / f'{label}.json'
         meta = metas.get(label) or {}
-        run = dict(exit_code=meta.get('exit_code'),
+        # Metadata written before `status` existed belongs to a runner that only
+        # wrote it after the child returned, so a missing status means finished.
+        status = meta.get('status', 'finished')
+        run_ok = (bool(meta) and status == 'finished'
+                  and meta.get('exit_code') == 0 and not meta.get('timed_out'))
+        run = dict(status=status, exit_code=meta.get('exit_code'),
                    timed_out=bool(meta.get('timed_out')),
                    wall_s=meta.get('wall_s'), peak_rss_mb=meta.get('peak_rss_mb'),
-                   python=meta.get('python'), log=meta.get('log'))
+                   python=meta.get('python'), log=meta.get('log'),
+                   started_at=meta.get('started_at'))
         context = dict(label=label, target_tokens=target, gen_tokens=None,
                        repeats=None, prompt_tokens=None, cached_tokens=None,
                        arms={}, delta_ms_per_token_pct=None,
@@ -159,7 +179,14 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             context['reason'] = 'no raw receipt (run failed or was not executed)'
             contexts.append(context)
             continue
-        raw = json.loads(raw_path.read_text())
+        try:
+            raw = json.loads(raw_path.read_text())
+        except (OSError, ValueError) as exc:
+            # A receipt truncated by a timeout must sink only its own context.
+            context['reason'] = f'receipt unreadable ({type(exc).__name__})'
+            context['checks'] = dict(run_succeeded=run_ok, receipt_readable=False)
+            contexts.append(context)
+            continue
         rows = [r for r in raw['rows'] if r['label'] != 'warmup']
         measured = [r for r in rows if not r['label'].startswith('warmup')]
         prompt_tokens = raw.get('prompt_tokens')
@@ -217,8 +244,7 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
         checks = dict(
             # A failed or timed-out run is ineligible even when a complete
             # receipt from an earlier attempt is still on disk.
-            run_succeeded=(bool(meta) and meta.get('exit_code') == 0
-                           and not meta.get('timed_out')),
+            run_succeeded=run_ok,
             both_arms_present=set(by_arm) == set(ARMS),
             procedure_repeats=raw.get('repeats') == G3_REPEATS,
             expected_runs=all(len(by_arm.get(a, [])) == G3_REPEATS for a in ARMS),
@@ -232,7 +258,12 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             cache_condition_uniform=len({r.get('cached_tokens') for r in measured}) == 1,
             cache_edge=isinstance(prompt_tokens, int) and all(
                 r.get('cached_tokens') == prompt_tokens - 2 for r in measured),
-            same_generated_count=len({r['generated'] for r in measured}) == 1,
+            procedure_generation=raw.get('generation') == G3_GENERATION,
+            generated_length=all(
+                r.get('generated') == G3_GENERATION
+                and len(r.get('canonical_generated') or []) == G3_GENERATION
+                for r in measured),
+            target_prompt=raw.get('target_prompt_tokens') == target,
             canonical_identical_across_arms=context['canonical_identical_across_arms'],
             within_arm_stable=all(within.values()) and len(within) == len(ARMS),
         )
@@ -268,10 +299,12 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
         validity=dict(
             eligible_contexts=[c['label'] for c in eligible],
             ineligible_contexts=[c['label'] for c in contexts if not c['eligible']],
-            rule=('a context is eligible only when its run metadata records exit 0 '
-                  'and no timeout, the receipt and both arms carry the requested caps '
-                  '(3 and 4), the procedure ran 3 repeats and 3 runs per arm, every '
-                  'measured row has verify_captures == verify_cycles > 0 and '
+            rule=('a context is eligible only when its run metadata records a '
+                  'finished run with exit 0 and no timeout, the receipt and both arms '
+                  'carry the requested caps (3 and 4), the procedure ran 3 repeats '
+                  'with 3 runs per arm, the receipt targeted the label\'s prompt '
+                  'length and generated 128 tokens in every row and canonical list, '
+                  'every measured row has verify_captures == verify_cycles > 0 and '
                   'cached_tokens == prompt_tokens - 2, and the canonical sequence is '
                   'identical across arms and repeats'),
         ),
@@ -286,8 +319,11 @@ def attach_identity(result: dict, raw_dir: Path) -> None:
     identities = set()
     for context in result['contexts']:
         path = raw_dir / f"{context['label']}.json"
-        if path.exists():
-            identities.add(json.loads(path.read_text()).get('identity'))
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue  # an unreadable receipt was already excluded by summarise
+        identities.add(payload.get('identity'))
     if len(identities) == 1:
         result['identity'] = identities.pop()
     elif identities:
@@ -349,6 +385,10 @@ def main() -> int:
         print(f'run directory: {display_path(raw_dir)}', file=sys.stderr, flush=True)
         metas: dict[str, dict] = {}
         for label, target in selected:
+            # Persist "running" before the child exists: an interrupted --force
+            # rerun must not leave the previous success record in place.
+            metas[label] = pending_meta(label, target, raw_dir)
+            write_meta(raw_dir, metas)
             metas[label] = measure(label, target, raw_dir, args.context_timeout)
             write_meta(raw_dir, metas)
 
