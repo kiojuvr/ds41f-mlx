@@ -1,0 +1,92 @@
+{
+ "schema": "ds41f.wp4.slot-diff.v1",
+ "frontier_tokens": 8318,
+ "slots_total": 283,
+ "slots_differing": 21,
+ "by_kind_slot": {
+  "target:1": 18,
+  "ring:0": 1,
+  "ring:1": 1,
+  "ring:2": 1
+ },
+ "target_layers": [
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39
+ ],
+ "ring_indices": [
+  0,
+  1,
+  2
+ ],
+ "identical_examples": [
+  {
+   "kind": "target",
+   "layer": 0,
+   "slot": 0
+  },
+  {
+   "kind": "target",
+   "layer": 20,
+   "slot": 1
+  }
+ ],
+ "conclusion": "The forced cone differs from the ordinary path in exactly 21 of 283 slots: slot 1 of target layers 22-39 (a 128x528 buffer, i.e. the decoder-tail capture) and all three draft rings. Every encoder slot and layers 20-21 are bit-identical, so the difference is confined to the decoder-tail state that DSpark consumes, not scattered noise. Whether it is ULP-level or structural needs a magnitude dump of those slots.",
+ "raw_evidence": {
+  "cone-8320-forced.json": {
+   "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",
+   "bytes": 41453
+  },
+  "cone-8320-ordinary.json": {
+   "sha256": "3c69e88ee3cc2968f320e52f884b08de5dae041fda692d3438b254e0f83e2973",
+   "bytes": 41676
+  },
+  "cone-run.json": {
+   "sha256": "79c3d9456ac6a4a9c92eabd5b9098a843fe0387205b6ccc783a38899b3868f14",
+   "bytes": 53319
+  },
+  "cone_run.py": {
+   "sha256": "f948e65ef14c75925bbcf1585c5381267b499462c2e9df07297db926d4abf91a",
+   "bytes": 10507
+  },
+  "rep-ordinary-1.json": {
+   "sha256": "0370c894daacce2edcaf7ab2573f2c463498abd70257329f17a8f2454e3baffe",
+   "bytes": 41449
+  },
+  "rep-ordinary-2.json": {
+   "sha256": "144ae38b7f04b11af8211ac72a005e34ffb04ee46fb5412e439240bf99485f80",
+   "bytes": 41450
+  },
+  "seg-cone.json": {
+   "sha256": "c08d8b80f6d566ba4b5a727b5e289d4511ab4106d63c77f4990ef6ee425b48fc",
+   "bytes": 46140
+  },
+  "seg-ordinary.json": {
+   "sha256": "a7403f0a5c9035fa2f45eaf8c853bb25a51187d9a7daf263216539534b7bb6c5",
+   "bytes": 46137
+  },
+  "seg-slots-cone.json": {
+   "sha256": "6d63b22788770ad593d2730085b404f1f00d5eeb995626e75e20bfc0c7cc325d",
+   "bytes": 59266
+  },
+  "seg-slots-ordinary.json": {
+   "sha256": "662c6c8503d4ad4bcb9d1795f1548470835a1e7a7827e019125df7eda2c7ec78",
+   "bytes": 59263
+  }
+ }
+}

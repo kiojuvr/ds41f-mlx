@@ -134,6 +134,29 @@ tap-observed append path, not of the tile geometry.
   is 1.34× faster and decodes the same two tokens, but its cache state does not match the
   ordinary path. **The cone is not exact.**
 
+## Step 3 — per-slot localisation of the state difference (2026-12-01)
+
+Both arms were run again with the same fixed nonce, dumping a bit-exact hash of every
+layer/slot/ring of the published checkpoint (`slot-diff.json`, `seg-slots-*.json`).
+
+**21 of 283 slots differ**, and they are not scattered:
+
+| Location | Count | What it is |
+| --- | ---: | --- |
+| target layers **22–39, slot 1** | 18 | 128 × 528 buffer — the decoder-tail capture DSpark reads |
+| draft **rings 0, 1, 2** | 3 | the ring state derived from that capture |
+
+Every encoder slot (layers 0–19, all seven slots), all of layers 20–21, and every other
+decoder slot are **bit-identical**. So the cone reproduces the cache exactly except for
+the decoder-tail capture and the ring state that consumes it — i.e. precisely the state
+the next verify cycle's draft proposal depends on. That is the opposite of "scattered
+rounding noise", and it is why the identical two decoded tokens are not enough: the run
+stops with a different DSpark state, so the *next* turn could diverge.
+
+Whether the difference is ULP-level (different accumulation in the cone's local-window
+kernels) or structural is still open; it needs a magnitude dump of the 21 slots, not just
+their hashes.
+
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint
 ("no optimization may weaken checkpoint numerics / Target-Draft state consistency") rules
