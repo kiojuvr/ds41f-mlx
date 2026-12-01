@@ -1061,8 +1061,13 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   target attention 128-row **local KV window**, `cache[1]`, not a tap) and the three DSpark
   rings (built from hidden-state taps). Every encoder slot and all layers 20–21 are
   bit-identical. Two separate state paths differ; the measurements do not say one produced
-  the other. Next: a magnitude dump keeping those paths apart, to tell a ULP-level kernel
-  difference from a structural one.
+  the other.
+  (5) **Behaviour check:** with 64 greedy tokens on the same input, the two arms produce
+  **identical output** (16.43 s vs 21.03 s, −21.9 %) despite the differing checkpoints.
+  Acceptance is Target-verified, so a different draft-ring state changes which drafts are
+  proposed, not what is accepted; the window difference stayed inert for 64 steps. This is
+  behavioural equivalence on one prompt, not byte identity — the remaining risk is a later
+  turn's acceptance efficiency, not the text.
 - **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,
   `block_runner`, the tap-tail reservation in `production_mtp`.
 - **Upstream references:** DwarfStar `565db43`/`773247a`/`ae40c5c`; the

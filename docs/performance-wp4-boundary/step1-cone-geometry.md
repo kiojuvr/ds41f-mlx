@@ -165,6 +165,28 @@ To re-derive this: `cone_run.py --dump-slots` writes per-position hashes, and
 slot sets differ). Write every run record and dump into a fresh temporary directory —
 `slot-diff.json` has the exact commands — so the tracked evidence is not overwritten.
 
+## Step 4 — does the state difference change behaviour? (2026-12-01)
+
+The per-slot difference says the cone's state is not byte-identical. That is not the same
+as a behavioural difference, so the same fixed-nonce probe was run with **64 greedy
+tokens** on both paths (`gen64.json`):
+
+| Arm (8,320 prompt, cold, same input) | Request wall | Canonical tokens | Checkpoint |
+| --- | ---: | ---: | --- |
+| ordinary | 21.03 s | 64 | `a286dc1f…` |
+| forced cone on the 8,190-row bulk | **16.43 s (−21.9 %)** | **64, identical** | `eb025e74…` |
+
+So the 21-slot difference did **not** change a single accepted token in 64 steps on this
+prompt. That is consistent with how verification works: acceptance is judged against the
+Target, so a different draft-ring state changes *which drafts are proposed* without
+changing *what is accepted*; and the differing local KV window did not move a token here
+either. It is behavioural equivalence on one prompt for 64 tokens — **not** byte identity,
+and not a proof for other prompts or longer runs.
+
+What remains unfalsified is narrower than "the cone is wrong": the state that the next
+turn's draft proposal reads is different, so a later turn could differ in acceptance
+efficiency, and the window difference would have to stay inert for every prompt shape.
+
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint
 ("no optimization may weaken checkpoint numerics / Target-Draft state consistency") rules
