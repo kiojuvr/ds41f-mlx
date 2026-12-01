@@ -34,11 +34,12 @@ across arms. So the policy change is output-preserving on this workload.
   fixed depth-4 arm suggested. Adaptive cap 4 takes only 0.42 more rows per pass
   than cap 3 (3.78 vs 3.36) but settles 0.28 more tokens, and its pass grows by
   4.4 ms — so it is a genuine tokens-per-pass gain, not a free one.
-- That places it between scheduling (−5.25 %) and fixed depth 4 (−6.97 %, a
-  *different policy* rather than an upper bound), and far below the copy elimination
-  (−8.3 % on eligible turns) and the prefill boundary (26.7 % cold). Under the
-  elimination-first ordering it stays a cheap, safe, second-order item — but it is now
-  **measured rather than assumed**.
+- It is a **smaller** observation than submission scheduling (−5.25 %) and the fixed
+  depth-4 arm (−6.97 %), and far below copy elimination (−8.3 % on eligible turns) and
+  the prefill boundary (26.7 % cold). Those are separate experiments under different
+  conditions — different arms, prompts and repeats — so they are *not* a head-to-head
+  ranking; each is just its own measured value. Under the elimination-first ordering this
+  stays a cheap, safe, second-order item — but it is now **measured rather than assumed**.
 
 ## What this does not establish
 
