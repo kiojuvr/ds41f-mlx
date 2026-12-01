@@ -1,0 +1,92 @@
+# E11 acceptance matrix — paired async_eval scheduling at 2K / 8K / 32K / 128K
+
+**Measured 2026-12-01.** E11 is the pipeline change: evaluate the lazy graph every
+8 layers so graph submission/encode overlaps the GPU wait instead of preceding it.
+It changes scheduling only, so its gate is that the token stream is unchanged
+while `decode_s` per token falls. This run applies the same paired comparison at
+the four serving contexts: **all 12 pairs are eligible and the change is
+−4.98 % to −5.82 % per token**, with an identical canonical sequence and verify
+cycle count in every pair.
+
+Evidence: `results.json` (derived from the raw receipts by
+`run_e11.py --summarise-only`), the WP-1 driver
+`../performance-wp1-decode-step/wp1_depth_sweep.py` (paired mode, unchanged), and
+the raw receipts `artifacts/wp-e11/{2k,8k,32k,128k}.json` (untracked; hashes in
+`results.json`).
+
+## Method
+
+- One fresh process per context; one warm-up request publishes the paired
+  frontier, then **3 pairs** of (no intervention, `async_eval` every 8 layers).
+  Within a pair both arms restore the same frontier and decode the same 64 greedy
+  tokens at temperature 0.
+- The intervention is the driver's `make_async_installer(8)`: it wraps
+  `Block.__call__` and calls `mx.async_eval` on the block output every 8 layers,
+  counting attempts and failures. Every on arm attempted 145–170 evals with **0
+  failures**.
+- Eligibility of a pair: both arms present; the on arm attempted the
+  intervention and had no failure; both arms report the same `cached_tokens`;
+  the canonical sequence and the verify-cycle count match across the pair. All
+  12 pairs pass, and the run metadata shows exit 0 with no timeout.
+- Metric: delta per pair = `(on − off) / off` on `decode_ms_per_token`
+  (medians over repeats inside the driver); the context value is the median of
+  its three pair deltas. Cycles and widths are explanation metrics.
+
+## Result
+
+| Context | Prompt tokens | off ms/token | on ms/token | Δ median | Pairs eligible | Cycles off/on | Rows off/on | Outside-capture off→on |
+| --- | ---: | ---: | ---: | ---: | :---: | :---: | :---: | ---: |
+| 2K | 2,040 | 39.961 | 37.632 | **−5.823 %** | 3/3 | 30 / 30 | 2.967 / 2.967 | 45.18 → 10.81 ms |
+| 8K | 8,182 | 36.414 | 34.508 | **−5.174 %** | 3/3 | 25 / 25 | 3.360 / 3.360 | 49.34 → 11.98 ms |
+| 32K | 32,877 | 39.946 | 37.639 | **−5.671 %** | 3/3 | 28 / 28 | 3.179 / 3.179 | 47.78 → 11.41 ms |
+| 128K | 132,864 | 42.825 | 40.608 | **−4.976 %** | 3/3 | 28 / 28 | 3.143 / 3.143 | 47.84 → 11.32 ms |
+
+Per-pair deltas (median → context value):
+
+| Context | pair 0 | pair 1 | pair 2 | median |
+| --- | ---: | ---: | ---: | ---: |
+| 2K | −5.563 | −5.823 | −5.828 | **−5.823** |
+| 8K | −5.874 | −5.174 | −5.160 | **−5.174** |
+| 32K | −6.082 | −5.645 | −5.671 | **−5.671** |
+| 128K | −4.976 | −5.526 | −4.750 | **−4.976** |
+
+- The earlier single-context paired run at 8K (64 tokens, different prompt)
+  measured −5.25 %; this matrix reproduces **−5.17 %** at 8K and shows the effect
+  is not context-specific (−5.0 % to −5.8 %).
+- The mechanism is visible in the split: the intervention moves the wait from
+  outside the capture (≈47–49 ms → ≈11–12 ms) into the pass, and the pass total
+  (`backbone_ms` per chain) falls 73.5→69.0 / 79.9→74.9 / 77.6→72.5 / 78.0→73.5 ms.
+  The WP-3 phase split explains why the wait exists: 61.7 % of the capture is
+  the model's own engram-boundary `mx.async_eval`, so scheduling changes *when*
+  the encode happens.
+
+## Gate status
+
+- **Canonical tokens: identical in 12/12 pairs at all four contexts.**
+- **Verify-cycle count and rows/pass: identical in 12/12 pairs**, so the change
+  is not buying time by settling fewer tokens.
+- **Slot/ring state at the common frontier is NOT compared.** The change is
+  scheduling-only, which lowers the expected numerical risk (the op graph is
+  unchanged), but the runtime's depth experiments show that an apparently
+  benign scheduling change can still coincide with a state difference, so this
+  remains an open acceptance item before shipping.
+
+## What it does not establish
+
+- Slot/ring identity and continuation turns from the changed checkpoint.
+- Other prompts or a generation longer than 64 tokens; only the four code-corpus
+  prompts at temperature 0 were run.
+- The absolute gain on a real agent turn: the per-token effect is measured on
+  64-token generations, and the first cycle/turn costs are not included.
+
+## Reproduction
+
+```sh
+cd docs/performance-e11-pipeline
+python3 run_e11.py            # fresh artifacts/wp-e11-runs/<UTC>/ directory, ~13 min
+python3 run_e11.py --summarise-only --raw-dir ../../artifacts/wp-e11 --out results.json
+python3 test_e11_summary.py   # 6 summary cases, no model
+```
+
+One model instance at a time. The tracked summary is derived from the raw
+receipts; `sha256` of each receipt is in `results.json`.

@@ -1,0 +1,339 @@
+{
+  "schema": "ds41f.e11.paired-async.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "contexts": [
+    {
+      "label": "2k",
+      "target_tokens": 2048,
+      "prompt_tokens": 2040,
+      "pairs": [
+        {
+          "pair": 0,
+          "off_ms": 39.778,
+          "on_ms": 37.565,
+          "delta_pct": -5.563,
+          "async_attempts": 170,
+          "async_failures": 0,
+          "off_cached": 2038,
+          "on_cached": 2038,
+          "off_cycles": 30,
+          "on_cycles": 30,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 1,
+          "off_ms": 39.981,
+          "on_ms": 37.653,
+          "delta_pct": -5.823,
+          "async_attempts": 170,
+          "async_failures": 0,
+          "off_cached": 2038,
+          "on_cached": 2038,
+          "off_cycles": 30,
+          "on_cycles": 30,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 2,
+          "off_ms": 39.961,
+          "on_ms": 37.632,
+          "delta_pct": -5.828,
+          "async_attempts": 170,
+          "async_failures": 0,
+          "off_cached": 2038,
+          "on_cached": 2038,
+          "off_cycles": 30,
+          "on_cycles": 30,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        }
+      ],
+      "pairs_measured": 3,
+      "pairs_eligible": 3,
+      "delta_median_pct": -5.823,
+      "canonical_identical": true,
+      "checks": {
+        "run_succeeded": true,
+        "three_pairs": true,
+        "all_pairs_eligible": true,
+        "intervention_attempted": true,
+        "intervention_clean": true,
+        "canonical_identical": true,
+        "cycles_match": true
+      },
+      "eligible": true,
+      "reason": null,
+      "run": {
+        "status": "finished",
+        "exit_code": 0,
+        "timed_out": false,
+        "wall_s": 165.9,
+        "peak_rss_mb": 19086.1,
+        "log": "artifacts/wp-e11-runs/20261201T131912Z/2k.log"
+      },
+      "raw": {
+        "file": "artifacts/wp-e11/2k.json",
+        "sha256": "890f1f323532abe803cc979879ccf28d03c92f58073160265292d31d81bb0f3f"
+      },
+      "generation": 64
+    },
+    {
+      "label": "8k",
+      "target_tokens": 8192,
+      "prompt_tokens": 8182,
+      "pairs": [
+        {
+          "pair": 0,
+          "off_ms": 36.481,
+          "on_ms": 34.338,
+          "delta_pct": -5.874,
+          "async_attempts": 145,
+          "async_failures": 0,
+          "off_cached": 8180,
+          "on_cached": 8180,
+          "off_cycles": 25,
+          "on_cycles": 25,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 1,
+          "off_ms": 36.391,
+          "on_ms": 34.508,
+          "delta_pct": -5.174,
+          "async_attempts": 145,
+          "async_failures": 0,
+          "off_cached": 8180,
+          "on_cached": 8180,
+          "off_cycles": 25,
+          "on_cycles": 25,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 2,
+          "off_ms": 36.414,
+          "on_ms": 34.535,
+          "delta_pct": -5.16,
+          "async_attempts": 145,
+          "async_failures": 0,
+          "off_cached": 8180,
+          "on_cached": 8180,
+          "off_cycles": 25,
+          "on_cycles": 25,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        }
+      ],
+      "pairs_measured": 3,
+      "pairs_eligible": 3,
+      "delta_median_pct": -5.174,
+      "canonical_identical": true,
+      "checks": {
+        "run_succeeded": true,
+        "three_pairs": true,
+        "all_pairs_eligible": true,
+        "intervention_attempted": true,
+        "intervention_clean": true,
+        "canonical_identical": true,
+        "cycles_match": true
+      },
+      "eligible": true,
+      "reason": null,
+      "run": {
+        "status": "finished",
+        "exit_code": 0,
+        "timed_out": false,
+        "wall_s": 178.2,
+        "peak_rss_mb": 19597.1,
+        "log": "artifacts/wp-e11-runs/20261201T131912Z/8k.log"
+      },
+      "raw": {
+        "file": "artifacts/wp-e11/8k.json",
+        "sha256": "ca330ab3d75d4613d151788929c48489049bf2eb91c1258f31b72c7ef0620ddf"
+      },
+      "generation": 64
+    },
+    {
+      "label": "32k",
+      "target_tokens": 32768,
+      "prompt_tokens": 32877,
+      "pairs": [
+        {
+          "pair": 0,
+          "off_ms": 40.038,
+          "on_ms": 37.603,
+          "delta_pct": -6.082,
+          "async_attempts": 160,
+          "async_failures": 0,
+          "off_cached": 32875,
+          "on_cached": 32875,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 1,
+          "off_ms": 39.946,
+          "on_ms": 37.691,
+          "delta_pct": -5.645,
+          "async_attempts": 160,
+          "async_failures": 0,
+          "off_cached": 32875,
+          "on_cached": 32875,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 2,
+          "off_ms": 39.902,
+          "on_ms": 37.639,
+          "delta_pct": -5.671,
+          "async_attempts": 160,
+          "async_failures": 0,
+          "off_cached": 32875,
+          "on_cached": 32875,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        }
+      ],
+      "pairs_measured": 3,
+      "pairs_eligible": 3,
+      "delta_median_pct": -5.671,
+      "canonical_identical": true,
+      "checks": {
+        "run_succeeded": true,
+        "three_pairs": true,
+        "all_pairs_eligible": true,
+        "intervention_attempted": true,
+        "intervention_clean": true,
+        "canonical_identical": true,
+        "cycles_match": true
+      },
+      "eligible": true,
+      "reason": null,
+      "run": {
+        "status": "finished",
+        "exit_code": 0,
+        "timed_out": false,
+        "wall_s": 208.4,
+        "peak_rss_mb": 31528.8,
+        "log": "artifacts/wp-e11-runs/20261201T131912Z/32k.log"
+      },
+      "raw": {
+        "file": "artifacts/wp-e11/32k.json",
+        "sha256": "96ae8c708962baf69d4b89b7fc27b933fb0d659f4e0bf094c845e50a0c2e12d2"
+      },
+      "generation": 64
+    },
+    {
+      "label": "128k",
+      "target_tokens": 131072,
+      "prompt_tokens": 132864,
+      "pairs": [
+        {
+          "pair": 0,
+          "off_ms": 42.825,
+          "on_ms": 40.694,
+          "delta_pct": -4.976,
+          "async_attempts": 160,
+          "async_failures": 0,
+          "off_cached": 132862,
+          "on_cached": 132862,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 1,
+          "off_ms": 42.903,
+          "on_ms": 40.532,
+          "delta_pct": -5.526,
+          "async_attempts": 160,
+          "async_failures": 0,
+          "off_cached": 132862,
+          "on_cached": 132862,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        },
+        {
+          "pair": 2,
+          "off_ms": 42.633,
+          "on_ms": 40.608,
+          "delta_pct": -4.75,
+          "async_attempts": 160,
+          "async_failures": 0,
+          "off_cached": 132862,
+          "on_cached": 132862,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "eligible": true,
+          "reason": null
+        }
+      ],
+      "pairs_measured": 3,
+      "pairs_eligible": 3,
+      "delta_median_pct": -4.976,
+      "canonical_identical": true,
+      "checks": {
+        "run_succeeded": true,
+        "three_pairs": true,
+        "all_pairs_eligible": true,
+        "intervention_attempted": true,
+        "intervention_clean": true,
+        "canonical_identical": true,
+        "cycles_match": true
+      },
+      "eligible": true,
+      "reason": null,
+      "run": {
+        "status": "finished",
+        "exit_code": 0,
+        "timed_out": false,
+        "wall_s": 340.8,
+        "peak_rss_mb": 56389.8,
+        "log": "artifacts/wp-e11-runs/20261201T131912Z/128k.log"
+      },
+      "raw": {
+        "file": "artifacts/wp-e11/128k.json",
+        "sha256": "84a97e0924d02e1d376f8c30194dcf40233a3050a801a8c5074f884bbf6b698a"
+      },
+      "generation": 64
+    }
+  ],
+  "method": "WP-1 driver paired mode: one process per context, one warm-up request, then 3 pairs of (no intervention, async_eval every 8 layers), 64 greedy tokens, temperature 0; within a pair both arms restore the same paired frontier",
+  "aggregation": "delta per pair = (on_off - off) / off on decode_ms_per_token; context value = median of the eligible pairs; cycles and widths are explanation metrics",
+  "validity": {
+    "eligible_contexts": [
+      "2k",
+      "8k",
+      "32k",
+      "128k"
+    ],
+    "ineligible_contexts": [],
+    "rule": "a context is eligible only when its run metadata records exit 0 and no timeout, all 3 pairs are present, every on arm attempted async_eval and had 0 failures, both arms of each pair report the same cached_tokens, and the canonical sequence and verify-cycle count match across the pair"
+  },
+  "scope": "decode_ms_per_token and canonical token identity only. Slot/ring state at the common frontier is NOT compared; continuation turns and other prompts are not tested. The change is scheduling-only, which lowers the expected numerical risk but does not prove identity."
+}
