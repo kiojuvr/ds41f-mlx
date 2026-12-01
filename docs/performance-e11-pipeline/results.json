@@ -59,10 +59,15 @@
       "canonical_identical": true,
       "checks": {
         "run_succeeded": true,
+        "target_prompt": true,
+        "generation_64": true,
+        "interval_8": true,
         "three_pairs": true,
         "all_pairs_eligible": true,
         "intervention_attempted": true,
         "intervention_clean": true,
+        "cache_boundary": true,
+        "verify_cycles": true,
         "canonical_identical": true,
         "cycles_match": true
       },
@@ -80,7 +85,10 @@
         "file": "artifacts/wp-e11/2k.json",
         "sha256": "890f1f323532abe803cc979879ccf28d03c92f58073160265292d31d81bb0f3f"
       },
-      "generation": 64
+      "generation": 64,
+      "intervention": {
+        "interval_layers": 8
+      }
     },
     {
       "label": "8k",
@@ -139,10 +147,15 @@
       "canonical_identical": true,
       "checks": {
         "run_succeeded": true,
+        "target_prompt": true,
+        "generation_64": true,
+        "interval_8": true,
         "three_pairs": true,
         "all_pairs_eligible": true,
         "intervention_attempted": true,
         "intervention_clean": true,
+        "cache_boundary": true,
+        "verify_cycles": true,
         "canonical_identical": true,
         "cycles_match": true
       },
@@ -160,7 +173,10 @@
         "file": "artifacts/wp-e11/8k.json",
         "sha256": "ca330ab3d75d4613d151788929c48489049bf2eb91c1258f31b72c7ef0620ddf"
       },
-      "generation": 64
+      "generation": 64,
+      "intervention": {
+        "interval_layers": 8
+      }
     },
     {
       "label": "32k",
@@ -219,10 +235,15 @@
       "canonical_identical": true,
       "checks": {
         "run_succeeded": true,
+        "target_prompt": true,
+        "generation_64": true,
+        "interval_8": true,
         "three_pairs": true,
         "all_pairs_eligible": true,
         "intervention_attempted": true,
         "intervention_clean": true,
+        "cache_boundary": true,
+        "verify_cycles": true,
         "canonical_identical": true,
         "cycles_match": true
       },
@@ -240,7 +261,10 @@
         "file": "artifacts/wp-e11/32k.json",
         "sha256": "96ae8c708962baf69d4b89b7fc27b933fb0d659f4e0bf094c845e50a0c2e12d2"
       },
-      "generation": 64
+      "generation": 64,
+      "intervention": {
+        "interval_layers": 8
+      }
     },
     {
       "label": "128k",
@@ -299,10 +323,15 @@
       "canonical_identical": true,
       "checks": {
         "run_succeeded": true,
+        "target_prompt": true,
+        "generation_64": true,
+        "interval_8": true,
         "three_pairs": true,
         "all_pairs_eligible": true,
         "intervention_attempted": true,
         "intervention_clean": true,
+        "cache_boundary": true,
+        "verify_cycles": true,
         "canonical_identical": true,
         "cycles_match": true
       },
@@ -320,7 +349,10 @@
         "file": "artifacts/wp-e11/128k.json",
         "sha256": "84a97e0924d02e1d376f8c30194dcf40233a3050a801a8c5074f884bbf6b698a"
       },
-      "generation": 64
+      "generation": 64,
+      "intervention": {
+        "interval_layers": 8
+      }
     }
   ],
   "method": "WP-1 driver paired mode: one process per context, one warm-up request, then 3 pairs of (no intervention, async_eval every 8 layers), 64 greedy tokens, temperature 0; within a pair both arms restore the same paired frontier",

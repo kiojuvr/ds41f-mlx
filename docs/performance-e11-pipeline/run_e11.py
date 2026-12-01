@@ -21,6 +21,7 @@ import argparse
 import datetime
 import importlib.util
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -125,17 +126,29 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             context['reason'] = 'receipt fields missing or invalid (rows)'
             contexts.append(context)
             continue
-        context['prompt_tokens'] = raw.get('prompt_tokens')
+        prompt_tokens = raw.get('prompt_tokens')
+        context['prompt_tokens'] = prompt_tokens
         context['generation'] = raw.get('generation')
-        rows = [r for r in raw['rows'] if str(r.get('label', '')) != 'warmup']
+        paired = raw.get('paired_async')
+        paired = paired if isinstance(paired, dict) else {}
+        pairs_meta = paired.get('pairs')
+        pairs_meta = pairs_meta if isinstance(pairs_meta, list) else []
+        context['intervention'] = dict(interval_layers=paired.get('interval_layers'))
+        rows = [r for r in raw['rows']
+                if isinstance(r, dict) and isinstance(r.get('label'), str)
+                and r['label'] != 'warmup']
         by_label = {r['label']: r for r in rows}
-        paired = raw.get('paired_async') or {}
-        pairs_meta = paired.get('pairs') or []
+
+        def number(value):
+            return (not isinstance(value, bool) and isinstance(value, (int, float))
+                    and math.isfinite(value))
+
         pair_records = []
         for index in range(PAIRS):
             off = by_label.get(f'pair{index}-off')
             on = by_label.get(f'pair{index}-on')
             info = pairs_meta[index] if index < len(pairs_meta) else {}
+            info = info if isinstance(info, dict) else {}
             record = dict(pair=index, off_ms=None, on_ms=None, delta_pct=None,
                           async_attempts=info.get('async_attempts'),
                           async_failures=info.get('async_failures'),
@@ -148,24 +161,34 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                 record['reason'] = 'missing arm'
                 pair_records.append(record)
                 continue
+            # The intervention metadata must be explicit: a missing failure
+            # count is not "zero failures".
             if not isinstance(info.get('async_attempts'), int) or info['async_attempts'] <= 0:
                 record['reason'] = 'intervention not attempted'
-            elif info.get('async_failures'):
-                record['reason'] = 'intervention failed'
-            elif off.get('cached_tokens') != on.get('cached_tokens'):
-                record['reason'] = 'cache mismatch'
+            elif not isinstance(info.get('async_failures'), int) or info['async_failures'] != 0:
+                record['reason'] = 'intervention failed or unrecorded'
+            elif not (isinstance(prompt_tokens, int)
+                      and off.get('cached_tokens') == prompt_tokens - 2
+                      and on.get('cached_tokens') == prompt_tokens - 2):
+                record['reason'] = 'cache boundary mismatch'
+            elif not all(number(r.get('decode_ms_per_token'))
+                         and r['decode_ms_per_token'] > 0 for r in (off, on)):
+                record['reason'] = 'non-positive time'
+            elif not all(isinstance(r.get('verify_chains'), int) and r['verify_chains'] > 0
+                         and r.get('verify_captures') == r['verify_chains']
+                         for r in (off, on)):
+                record['reason'] = 'no verify cycles'
             else:
                 off_seq = tuple(off.get('canonical_generated') or [])
                 on_seq = tuple(on.get('canonical_generated') or [])
                 record['canonical_identical'] = (bool(off_seq) and off_seq == on_seq)
-                record['off_ms'] = off.get('decode_ms_per_token')
-                record['on_ms'] = on.get('decode_ms_per_token')
-                if record['off_ms'] and record['on_ms']:
-                    record['delta_pct'] = round(
-                        100.0 * (record['on_ms'] - record['off_ms']) / record['off_ms'], 3)
+                record['off_ms'] = off['decode_ms_per_token']
+                record['on_ms'] = on['decode_ms_per_token']
+                record['delta_pct'] = round(
+                    100.0 * (record['on_ms'] - record['off_ms']) / record['off_ms'], 3)
                 if not record['canonical_identical']:
                     record['reason'] = 'canonical mismatch'
-                elif off.get('verify_chains') != on.get('verify_chains'):
+                elif off['verify_chains'] != on['verify_chains']:
                     record['reason'] = 'cycle mismatch'
                 else:
                     record['eligible'] = True
@@ -179,15 +202,29 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                 p['delta_pct'] for p in eligible), 3)
         context['canonical_identical'] = (
             bool(eligible) and all(p['canonical_identical'] for p in eligible))
+        all_rows = [r for p in pair_records for r in (by_label.get(f"pair{p['pair']}-off"),
+                                                     by_label.get(f"pair{p['pair']}-on"))
+                    if r is not None]
         checks = dict(
             run_succeeded=run_ok,
+            target_prompt=raw.get('target_prompt_tokens') == target,
+            generation_64=raw.get('generation') == GENERATION,
+            interval_8=paired.get('interval_layers') == INTERVAL,
             three_pairs=(len(pair_records) == PAIRS
                          and all(p['reason'] != 'missing arm' for p in pair_records)),
             all_pairs_eligible=len(eligible) == PAIRS,
             intervention_attempted=all(
                 isinstance(p['async_attempts'], int) and p['async_attempts'] > 0
                 for p in pair_records),
-            intervention_clean=all(not p['async_failures'] for p in pair_records),
+            intervention_clean=all(
+                isinstance(p['async_failures'], int) and p['async_failures'] == 0
+                for p in pair_records),
+            cache_boundary=bool(all_rows) and all(
+                isinstance(prompt_tokens, int)
+                and r.get('cached_tokens') == prompt_tokens - 2 for r in all_rows),
+            verify_cycles=bool(all_rows) and all(
+                isinstance(r.get('verify_chains'), int) and r['verify_chains'] > 0
+                and r.get('verify_captures') == r['verify_chains'] for r in all_rows),
             canonical_identical=context['canonical_identical'],
             cycles_match=all(p['off_cycles'] == p['on_cycles'] for p in eligible),
         )

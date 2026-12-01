@@ -53,12 +53,18 @@ Per-pair deltas (median → context value):
 - The earlier single-context paired run at 8K (64 tokens, different prompt)
   measured −5.25 %; this matrix reproduces **−5.17 %** at 8K and shows the effect
   is not context-specific (−5.0 % to −5.8 %).
-- The mechanism is visible in the split: the intervention moves the wait from
-  outside the capture (≈47–49 ms → ≈11–12 ms) into the pass, and the pass total
-  (`backbone_ms` per chain) falls 73.5→69.0 / 79.9→74.9 / 77.6→72.5 / 78.0→73.5 ms.
-  The WP-3 phase split explains why the wait exists: 61.7 % of the capture is
-  the model's own engram-boundary `mx.async_eval`, so scheduling changes *when*
-  the encode happens.
+- **Measured:** the outside-capture wall time falls from ≈47–49 ms to ≈11–12 ms
+  and the pass total (`backbone_ms` per chain) falls 73.5→69.0 / 79.9→74.9 /
+  77.6→72.5 / 78.0→73.5 ms, while the token stream is unchanged.
+- **Hypothesis, not measured here:** the reduction is consistent with
+  submission/encode work moving under the GPU wait. WP-3 measured that, *without*
+  the intervention, 61.7 % of the 30.4 ms capture is the model's engram-boundary
+  `mx.async_eval` — but the off/on phase split of this intervention was not
+  measured, and the outside-capture region also contains the
+  acceptance/normalisation graph and the synchronising host read, so the ~5 %
+  cannot be attributed to GPU wait alone and Engram is not established as the
+  cause. The next measurement is the same phase split with the intervention
+  enabled.
 
 ## Gate status
 

@@ -136,7 +136,7 @@ the call runs on the chain thread. Three uniquely labelled requests, 150 cycles.
 - **Scheduling is the remaining host-side lever.** Moving submission under the GPU
   wait is what the paired `async_eval` experiment measures (−5.25 % per token at
   8K, E11); the phase split explains why that works: the capture already contains
-  21 ms of eval/encode, so changing *when* it happens shifts the split rather than
+  18.8 ms of eval/encode, so changing *when* it happens shifts the split rather than
   removing work.
 
 ## What step 0 means
