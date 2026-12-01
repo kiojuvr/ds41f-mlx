@@ -10,7 +10,9 @@ bound on the host half.
 Result: **it cannot by itself.** The 13 wrapped language sites plus the 5 native
 fast symbols cost **2.86 ms per verify cycle (9.4 % of the capture)**, the
 largest single site is **0.74 ms (2.4 %)**, and **20.06 ms (65.9 %) of the
-capture is outside the 40 layer calls altogether** and is not attributed.
+capture is outside the 40 layer calls** — step 1 shows that almost all of it is
+the model's **engram-boundary `mx.async_eval`** (5 calls/cycle, **20.87 ms,
+68.7 %**), not per-layer Python bookkeeping.
 
 Evidence: `dispatch-time.json` (compact), raw receipt
 `artifacts/wp3-dispatch/dispatch-time.json` (untracked; hash in the compact
@@ -70,7 +72,57 @@ time; calls are per cycle.
   `combine_sorted_experts`, and four of the five `fast` symbols) never appear in
   the receipt, so their time is zero by absence, not by measurement.
 
-## What it means for WP-3
+## Step 1 — the model-forward phases
+
+Same scope rule (timed only inside the verify capture), three uniquely labelled
+requests, 150 cycles. Cumulative phases (`backbone_impl`, `forward`, `Block`)
+contain the smaller ones, so they are not summed.
+
+| Phase | Calls/cycle | ms/cycle | Share of capture |
+| --- | ---: | ---: | ---: |
+| `_call_backbone_impl` (cumulative) | 1.00 | 30.398 | 100.0 % |
+| `_forward` (cumulative) | 1.00 | 30.345 | 99.8 % |
+| **Block** (cumulative) | 40.00 | **10.282** | **33.8 %** |
+| **`mx.async_eval` (outside Block)** | 5.00 | **20.870** | **68.7 %** |
+| QuantizedProjection inside Block | 88.00 | 0.692 | 2.3 % |
+| engram hash | 1.48 | 0.466 | 1.5 % |
+| Engram call | 2.00 | 0.329 | 1.1 % |
+| QuantizedProjection outside Block | 18.00 | 0.182 | 0.6 % |
+| cache extract | 40.00 | 0.100 | 0.3 % |
+| `mx.quantized_matmul` inside Block | 144.00 | 0.078 | 0.3 % |
+| `mx.mean` outside Block | 7.00 | 0.019 | 0.1 % |
+| `make_mask`, `mx.repeat`, `mx.broadcast_to` | ≤2 each | 0.010 | 0.0 % |
+
+- **The dominant term is `mx.async_eval` at the engram-layer boundaries** (5 calls
+  per cycle, 4.2 ms each). In the decode loop the model calls it before and after
+  each engram layer, which encodes/launches the lazy graph accumulated up to that
+  point. The 40 `Block` frames are 10.3 ms; the counted sites are 2.86 ms.
+- **Caveats.** The phase sum (Block + async_eval + the small phases) is ~31.9 ms
+  against a 30.3 ms `_forward`, i.e. **~1.6 ms of wrapper overhead over ~600
+  wrapped calls per cycle** — the shares are coarse to that order. And the
+  async_eval wall time mixes host graph encoding with any GPU backpressure; a
+  host timer cannot separate them.
+- **Control failed by design.** Setting `language_model._engram_prefetch = None`
+  (the switch that also disables the engram `async_eval` calls) is rejected at the
+  request boundary with `HTTP 503 P7 requires model-owned
+  language_model._engram_prefetch donor`. The async_eval cannot be removed by a
+  local diagnostic setting.
+
+## What step 1 means for WP-3
+
+- **The counted-site path is closed.** Its ceiling is 2.86 ms/pass; the
+  dominant 20.87 ms is eval/encode at engram boundaries, which is model-owned and
+  guarded by P7.
+- **A host-submission fusion cannot reach the +19 % bound** without reducing the
+  number of kernels (kernel work, outside the roadmap's non-goals) or changing the
+  P7/async strategy (a runtime change, not a diagnostic).
+- **Scheduling is the remaining host-side lever.** Moving submission under the GPU
+  wait is what the paired `async_eval` experiment measures (−5.25 % per token at
+  8K, E11); the phase split explains why that works: the capture already contains
+  21 ms of eval/encode, so changing *when* it happens shifts the split rather than
+  removing work.
+
+## What step 0 means
 
 - **The counted-site plan is bounded at ~2.9 ms/pass.** Even if every wrapped
   site vanished, the capture would shrink from 30.5 ms to ~27.6 ms (9.4 % of the
@@ -80,11 +132,10 @@ time; calls are per cycle.
   **15 ms** of the 30 ms, and 27.6 ms of it is outside the counted sites.
 - **The host build is dominated by unattributed work**: 20.06 ms outside the
   layer calls plus 7.54 ms of unwrapped work inside them (90.6 % of the capture).
-- **Revised step 1:** attribute that 90 % before choosing a mechanism — wrap the
-  model-forward boundary and the capture entry to split the 20.06 ms, and time
-  the unwrapped per-layer calls (the quantised matmul/attention prep) for the
-  7.54 ms. A candidate that only touches the counted sites is not worth
-  prototyping yet.
+- **Step 1 attributed that 90 %:** the 20.06 ms outside the layer calls is the
+  model's engram-boundary `mx.async_eval` (20.87 ms, 5 calls/cycle), and the
+  Block interior is 0.69 ms of projections plus Python frame overhead — see
+  below.
 
 ## What this does not establish
 
@@ -92,7 +143,8 @@ time; calls are per cycle.
   call that triggers an internal synchronisation would include GPU wait, so the
   2.86 ms is an upper bound on pure Python submission cost, not a kernel-time
   decomposition.
-- **The 20.06 ms decomposition.** The report names its location, not its cause.
+- **The async_eval split.** The 20.87 ms mixes host graph encoding with any GPU
+  backpressure; a host timer cannot separate them.
 - **Other prompts or policies.** One 8,182-token prompt, adaptive cap 3, 128
   tokens; site counts are prompt-dependent (expert and index routing change).
 - **Absolute timing without overhead.** Each wrapped call adds one
@@ -103,11 +155,22 @@ time; calls are per cycle.
 
 ```sh
 cd docs/performance-wp1-decode-step
-DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017 \
-  /Volumes/SDXC-512/ds41f-1017/bin/python -I wp1_depth_sweep.py \
-  --output ../../artifacts/wp3-dispatch/dispatch-time.json \
+export DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017
+PY=/Volumes/SDXC-512/ds41f-1017/bin/python
+
+# step 0 — per-site split (three timed requests)
+$PY -I wp1_depth_sweep.py --output ../../artifacts/wp3-dispatch/dispatch-time.json \
   --target-tokens 8192 --generation 128 --repeats 0 --arms adaptive --time-dispatches
+
+# step 1 — model-forward phase split
+$PY -I wp1_depth_sweep.py --output ../../artifacts/wp3-dispatch/phase-time.json \
+  --target-tokens 8192 --generation 128 --repeats 0 --arms adaptive --time-phases
+
+# control attempt (rejected at the request boundary by the P7 donor requirement)
+$PY -I wp1_depth_sweep.py --output /tmp/no-prefetch.json \
+  --target-tokens 8192 --generation 128 --repeats 0 --arms adaptive \
+  --time-phases --no-engram-prefetch
 ```
 
-One model instance at a time. The tracked summary is derived from the raw
-receipt; `sha256` of the receipt is in `dispatch-time.json`.
+One model instance at a time. The tracked summaries are derived from the raw
+receipts; `sha256` of each receipt is in the corresponding JSON.

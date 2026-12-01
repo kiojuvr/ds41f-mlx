@@ -45,6 +45,10 @@ def main() -> int:
     ap.add_argument('--count-dispatches', action='store_true')
     ap.add_argument('--time-dispatches', action='store_true',
                     help='also time each counted site (3 passes) and report ms per verify cycle')
+    ap.add_argument('--time-phases', action='store_true',
+                    help='time the model-forward phases (3 passes) and report ms per verify cycle')
+    ap.add_argument('--no-engram-prefetch', action='store_true',
+                    help='disable the engram prefetch context and its async_eval calls (diagnostic)')
     ap.add_argument('--debug-depth', action='store_true')
     # The paired mode measures "no intervention vs intervention", so the
     # always-on option must not be combinable with it: otherwise both sides of
@@ -322,6 +326,13 @@ def main() -> int:
             # One cold request publishes the paired checkpoint; every measured
             # arm then restores the same frontier and decodes the same workload.
             run('warmup', 'adaptive')
+            if args.no_engram_prefetch:
+                # Diagnostic: None disables both the prefetch context and the
+                # engram-boundary async_eval calls in the model forward.
+                object.__setattr__(backend._model.language_model,
+                                   '_engram_prefetch', None)
+                receipt['engram_prefetch_disabled'] = True
+                print('engram prefetch disabled for the measured requests', flush=True)
             if args.paired_async_every > 0:
                 # Paired design: same process, same prompt, same generation
                 # length, intervention toggled between consecutive requests.
@@ -362,6 +373,8 @@ def main() -> int:
             if args.count_dispatches or args.time_dispatches:
                 receipt['dispatch'] = count_dispatches(
                     backend, client, request, run, time_sites=args.time_dispatches)
+            if args.time_phases:
+                receipt['phases'] = time_phases(backend, client, request, run)
 
             # Determinism: compare SEQUENCES (tuples), not the token ids inside
             # them.  `set().union(*tuples)` would union token ids and report a
@@ -447,6 +460,134 @@ def main() -> int:
     save()
     print('wrote', args.output, flush=True)
     return 0
+
+
+def time_phases(backend, client, request, run, passes=3) -> dict:
+    """Time the model-forward phases inside the verify capture.
+
+    Same scope rule as `count_dispatches --time-dispatches`: a phase is timed
+    only while counting is active inside `_run_verify_cycle_chain`, so the
+    numerator and the inside-capture denominator cover the same region.  The
+    four Block-internal phases (`quantized_matmul`, `mean`) are split by whether
+    a Block frame is current, so the outside-Block sum is not double-counted.
+    """
+    import mlx.core as mx
+    import mlx.nn as nn
+    from unittest.mock import patch
+    import omlx.patches.mlx_lm_mtp.batch_generator as bg
+    from omlx.patches.deepseek_v41 import language as lang
+    from omlx.patches.deepseek_v41.cache import DeepseekV41Cache
+    from omlx.patches.deepseek_v41.engram import Engram, NgramHash
+    from omlx.patches.deepseek_v41.quantization import QuantizedProjection
+    from mlx_lm.models import cache as mlx_cache
+
+    timings: dict[str, float] = {}
+    calls: dict[str, int] = {}
+    state = {'layer': None, 'counting': False, 'passes': 0}
+
+    def bump(name: str) -> None:
+        calls[name] = calls.get(name, 0) + 1
+
+    def timed(name: str, original, split: bool = False):
+        def call(*a, **kw):
+            if not state['counting']:
+                return original(*a, **kw)
+            key = name
+            if split:
+                key = f'{name}__{"in_block" if state["layer"] is not None else "outside"}'
+            bump(key)
+            t0 = time.perf_counter()
+            try:
+                return original(*a, **kw)
+            finally:
+                timings[key] = timings.get(key, 0.0) + (time.perf_counter() - t0) * 1000.0
+        return call
+
+    lm = backend._model.language_model
+    layer_count = len(lm.layers)
+    block_calls = {'n': 0}
+
+    def block_wrapper(original):
+        def call(*a, **kw):
+            state['layer'] = block_calls['n'] % layer_count
+            block_calls['n'] += 1
+            if not state['counting']:
+                try:
+                    return original(*a, **kw)
+                finally:
+                    state['layer'] = None
+            bump('Block')
+            t0 = time.perf_counter()
+            try:
+                return original(*a, **kw)
+            finally:
+                timings['Block'] = timings.get('Block', 0.0) + (time.perf_counter() - t0) * 1000.0
+                state['layer'] = None
+        return call
+
+    original_chain = bg._run_verify_cycle_chain
+
+    def chain(gen_batch, mtp_state, **kw):
+        state['counting'] = True
+        state['passes'] += 1
+        try:
+            return original_chain(gen_batch, mtp_state, **kw)
+        finally:
+            state['counting'] = False
+
+    scopes = [patch.object(bg, '_run_verify_cycle_chain', chain),
+              patch.object(lang.Block, '__call__', block_wrapper(lang.Block.__call__))]
+    for name, owner, attr, split in (
+            ('backbone_impl', bg, '_call_backbone_impl', False),
+            ('forward', lang.LanguageModel, '_forward', False),
+            ('extract', DeepseekV41Cache, 'extract', False),
+            ('make_mask', mlx_cache.ArraysCache, 'make_mask', False),
+            ('engram_hash', NgramHash, '__call__', False),
+            ('quantized_matmul', mx, 'quantized_matmul', True),
+            ('mean', mx, 'mean', True),
+            ('repeat', mx, 'repeat', True),
+            ('broadcast_to', mx, 'broadcast_to', True),
+            ('projection', QuantizedProjection, '__call__', True),
+            ('engram', Engram, '__call__', False),
+            ('async_eval', mx, 'async_eval', True)):
+        original = getattr(owner, attr)
+        scopes.append(patch.object(owner, attr, timed(name, original, split)))
+    for scope in scopes:
+        scope.start()
+    rows = []
+    try:
+        for index in range(passes):
+            block_calls['n'] = 0
+            rows.append(run(f'phase-{index + 1}', 'adaptive'))
+    finally:
+        for scope in reversed(scopes):
+            scope.stop()
+
+    cycles = max(1, state['passes'])
+    inside = statistics.fmean(r['submit_ms_per_chain'] for r in rows)
+    per_phase = {name: dict(calls_per_cycle=round(calls.get(name, 0) / cycles, 2),
+                            ms_per_cycle=round(total / cycles, 3),
+                            share_of_inside=round(total / cycles / inside, 4) if inside else None)
+                 for name, total in sorted(timings.items(), key=lambda kv: -kv[1])}
+    outside = sum(total for name, total in timings.items()
+                  if name == 'extract' or name == 'make_mask' or name == 'engram_hash'
+                  or name.endswith('__outside'))
+    forward = timings.get('forward', 0.0)
+    residual = forward - timings.get('Block', 0.0) - outside
+    return dict(
+        scope=('perf_counter around the model-forward phases while counting is active inside '
+               '_run_verify_cycle_chain; forward/backbone_impl are cumulative and contain '
+               'Block, so phases must not be summed blindly'),
+        passes=cycles,
+        inside_capture_ms_per_cycle=round(inside, 3),
+        forward_ms_per_cycle=round(forward / cycles, 3),
+        block_ms_per_cycle=round(timings.get('Block', 0.0) / cycles, 3),
+        outside_block_attributed_ms_per_cycle=round(outside / cycles, 3),
+        forward_residual_ms_per_cycle=round(residual / cycles, 3),
+        by_phase=per_phase,
+        overhead_note=('each wrapped call adds one perf_counter pair (~0.1 us); the inside-'
+                       'capture time is measured in the same run'),
+    )
 
 
 def count_dispatches(backend, client, request, run, time_sites=False) -> dict:

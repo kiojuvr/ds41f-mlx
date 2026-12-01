@@ -188,8 +188,8 @@ DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-10
   --repeats 3 --arms adaptive,1,2,3,4,5
 ```
 Add `--count-dispatches` for the counting pass, `--time-dispatches` for the per-site
-timing used by WP-3 step 0 (three timed requests, same verify scope), and use the paired
-form for an intervention comparison:
+timing (three timed requests, same verify scope), `--time-phases` for the model-forward phase
+split (WP-3 step 1), and use the paired form for an intervention comparison:
 
 ```sh
 python -I wp1_depth_sweep.py --output /tmp/paired.json --target-tokens 8192 \

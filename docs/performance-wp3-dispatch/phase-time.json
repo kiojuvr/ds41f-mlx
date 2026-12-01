@@ -1,0 +1,111 @@
+{
+  "schema": "ds41f.wp3.phase-time.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "prompt_tokens": 8182,
+  "generation": 128,
+  "passes": 150,
+  "inside_capture_ms_per_cycle": 30.402,
+  "forward_ms_per_cycle": 30.345,
+  "block_ms_per_cycle": 10.282,
+  "async_eval_ms_per_cycle": 20.87,
+  "outside_block_attributed_ms_per_cycle": 21.662,
+  "forward_residual_ms_per_cycle": -1.598,
+  "by_phase": {
+    "backbone_impl": {
+      "calls_per_cycle": 1.0,
+      "ms_per_cycle": 30.398,
+      "share_of_inside": 0.9999
+    },
+    "forward": {
+      "calls_per_cycle": 1.0,
+      "ms_per_cycle": 30.345,
+      "share_of_inside": 0.9982
+    },
+    "async_eval__outside": {
+      "calls_per_cycle": 5.0,
+      "ms_per_cycle": 20.87,
+      "share_of_inside": 0.6865
+    },
+    "Block": {
+      "calls_per_cycle": 40.0,
+      "ms_per_cycle": 10.282,
+      "share_of_inside": 0.3382
+    },
+    "projection__in_block": {
+      "calls_per_cycle": 88.0,
+      "ms_per_cycle": 0.692,
+      "share_of_inside": 0.0228
+    },
+    "engram_hash": {
+      "calls_per_cycle": 1.48,
+      "ms_per_cycle": 0.466,
+      "share_of_inside": 0.0153
+    },
+    "engram": {
+      "calls_per_cycle": 2.0,
+      "ms_per_cycle": 0.329,
+      "share_of_inside": 0.0108
+    },
+    "projection__outside": {
+      "calls_per_cycle": 18.0,
+      "ms_per_cycle": 0.182,
+      "share_of_inside": 0.006
+    },
+    "extract": {
+      "calls_per_cycle": 40.0,
+      "ms_per_cycle": 0.1,
+      "share_of_inside": 0.0033
+    },
+    "quantized_matmul__in_block": {
+      "calls_per_cycle": 144.0,
+      "ms_per_cycle": 0.078,
+      "share_of_inside": 0.0026
+    },
+    "mean__outside": {
+      "calls_per_cycle": 7.0,
+      "ms_per_cycle": 0.019,
+      "share_of_inside": 0.0006
+    },
+    "quantized_matmul__outside": {
+      "calls_per_cycle": 22.54,
+      "ms_per_cycle": 0.016,
+      "share_of_inside": 0.0005
+    },
+    "repeat__outside": {
+      "calls_per_cycle": 2.0,
+      "ms_per_cycle": 0.005,
+      "share_of_inside": 0.0002
+    },
+    "make_mask": {
+      "calls_per_cycle": 1.0,
+      "ms_per_cycle": 0.003,
+      "share_of_inside": 0.0001
+    },
+    "broadcast_to__outside": {
+      "calls_per_cycle": 2.0,
+      "ms_per_cycle": 0.002,
+      "share_of_inside": 0.0001
+    }
+  },
+  "phase_overhead_note": "the phase sums (Block + async_eval + the small phases) exceed forward_ms_per_cycle by ~1.6 ms, i.e. the wrapper overhead over ~600 calls/cycle; shares carry that uncertainty",
+  "dispatch_run": {
+    "inside_capture_ms_per_cycle": 30.46,
+    "block_ms_per_cycle": 10.399,
+    "counted_leaf_ms_per_cycle": 2.863,
+    "raw": {
+      "file": "artifacts/wp3-dispatch/dispatch-time.json",
+      "sha256": "da1fe91d383c7f2b176a259a9091cc55ea4840d2964ec9054a3e5d46347e4e37"
+    }
+  },
+  "control_attempt": {
+    "action": "set language_model._engram_prefetch = None before the measured requests",
+    "result": "HTTP 503 \"P7 requires model-owned language_model._engram_prefetch donor\"",
+    "implication": "the engram-boundary async_eval cannot be skipped in-profile; the phase is model-owned, so its 20.9 ms cannot be removed by a diagnostic setting"
+  },
+  "method": "WP-1 driver --time-phases: perf_counter around the model forward, Block, the engram hash/Engram calls, cache extract/make_mask, QuantizedProjection, mx.quantized_matmul, mx.mean/repeat/broadcast_to and mx.async_eval, enabled only while counting is active inside _run_verify_cycle_chain; three uniquely labelled requests, 150 verify cycles, 8,182-token prompt",
+  "scope": "host wall time around lazy graph-building calls, not GPU time. Block is part of forward and async_eval is called outside Block, so phases are nested and must not be summed blindly; the async_eval time may include host encoding and/or GPU backpressure and the two are not separable with this instrument.",
+  "raw": {
+    "file": "artifacts/wp3-dispatch/phase-time.json",
+    "sha256": "ec8fe21427102fe10b4fac0374b0d0867920c4fd79a90f5c442ec2d2dddbefa3"
+  }
+}
