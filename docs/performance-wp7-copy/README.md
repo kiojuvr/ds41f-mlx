@@ -72,6 +72,28 @@ inside the verify pass itself. Localising it needs per-region timers, which were
 not collected. (The earlier "settled/cycle 2.923" was accepted drafts, not settled
 tokens; both are now reported separately.)
 
+## Where the saving is (step 1b)
+
+Same comparison with region timers (`copy_regions.py`, `copy-regions.json`;
+means over the two off and two on arms):
+
+| Region | Copy off | Copy on | Δ |
+| --- | ---: | ---: | ---: |
+| ms/token (decode) | 23.80 | **21.66** | −2.14 |
+| verify capture (graph build) | 410.6 ms | 404.2 ms | −6.3 (≈ no change) |
+| whole verify chain | 1087.0 ms | 1055.1 ms | −31.9 |
+| native drafting | 43.4 ms | 17.5 ms | **−25.9** |
+| copy lookup | 0.1 ms | 0.7 ms | +0.6 |
+| inside `decode_s`, outside the chain | 174.2 ms | 92.8 ms | **−81.4** |
+
+So the earlier statement that the gain is "inside the pass" was **wrong in the other
+direction**: the verify capture is unchanged (410.6 → 404.2 ms, within noise of the
+2-arm means). The 106 ms saved per 53 tokens comes from two places — **26 ms less
+native drafting** (copying replaces the drafter) and **81 ms less per-token work
+outside the verify chain**. "Outside the chain" is `decode_s·1000 − chain_ms`, i.e.
+`next_token`'s per-token work, settlement, rollback and host reads; it is not
+further decomposed, so it is a location, not yet a cause.
+
 ## What it does not establish
 
 - **What "current width" means for a fill change.** The installed

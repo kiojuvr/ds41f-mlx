@@ -1,0 +1,144 @@
+{
+ "schema": "ds41f.wp7.regions.v1",
+ "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+ "max_tokens": 192,
+ "warmup": {
+  "status": 200,
+  "wall_s": 95.577
+ },
+ "rows": [
+  {
+   "label": "p0-off",
+   "copy_enabled": false,
+   "status": 200,
+   "cached_tokens": 0,
+   "generated": 53,
+   "ms_per_token": 23.934,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "chain_ms_total": 1093.207,
+   "verify_submit_ms_total": 417.468,
+   "native_draft_ms_total": 43.381,
+   "native_calls": 14,
+   "copy_lookup_ms_total": 0.146,
+   "copy_calls": 13,
+   "residency_ms": 175.275,
+   "copy_proposed": 0,
+   "copy_accepted": 0
+  },
+  {
+   "label": "p0-on",
+   "copy_enabled": true,
+   "status": 200,
+   "cached_tokens": 79,
+   "generated": 53,
+   "ms_per_token": 21.665,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "chain_ms_total": 1055.381,
+   "verify_submit_ms_total": 404.673,
+   "native_draft_ms_total": 17.645,
+   "native_calls": 14,
+   "copy_lookup_ms_total": 0.703,
+   "copy_calls": 13,
+   "residency_ms": 92.86,
+   "copy_proposed": 30,
+   "copy_accepted": 29
+  },
+  {
+   "label": "p1-off",
+   "copy_enabled": false,
+   "status": 200,
+   "cached_tokens": 79,
+   "generated": 53,
+   "ms_per_token": 23.657,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "chain_ms_total": 1080.712,
+   "verify_submit_ms_total": 403.64,
+   "native_draft_ms_total": 43.341,
+   "native_calls": 14,
+   "copy_lookup_ms_total": 0.137,
+   "copy_calls": 13,
+   "residency_ms": 173.131,
+   "copy_proposed": 0,
+   "copy_accepted": 0
+  },
+  {
+   "label": "p1-on",
+   "copy_enabled": true,
+   "status": 200,
+   "cached_tokens": 79,
+   "generated": 53,
+   "ms_per_token": 21.65,
+   "verify_cycles": 13,
+   "mean_verify_rows": 4.0,
+   "chain_ms_total": 1054.77,
+   "verify_submit_ms_total": 403.741,
+   "native_draft_ms_total": 17.311,
+   "native_calls": 14,
+   "copy_lookup_ms_total": 0.691,
+   "copy_calls": 13,
+   "residency_ms": 92.682,
+   "copy_proposed": 30,
+   "copy_accepted": 29
+  }
+ ],
+ "deltas": {
+  "ms_per_token": {
+   "off": 23.8,
+   "on": 21.66
+  },
+  "verify_submit_ms": {
+   "off": 410.55,
+   "on": 404.21
+  },
+  "chain_ms": {
+   "off": 1086.96,
+   "on": 1055.08
+  },
+  "native_draft_ms": {
+   "off": 43.36,
+   "on": 17.48
+  },
+  "copy_lookup_ms": {
+   "off": 0.14,
+   "on": 0.7
+  },
+  "residency_ms": {
+   "off": 174.2,
+   "on": 92.77
+  }
+ },
+ "note": "verify capture time is unchanged (403.6 vs 403.7 ms), so the saving is not in the pass: native drafting falls 43.3 -> 17.3 ms and the time inside decode_s outside the verify chain falls 173.1 -> 92.7 ms. Residency is decode_s*1000 - chain_ms; it covers per-token next(), settlement, rollback and the host reads, and is not further decomposed.",
+ "raw_evidence": {
+  "copy-ab.json": {
+   "sha256": "4ee6e1815747b34053319666532f1029d89bd165ae8764917dcfd2c2846a811e",
+   "bytes": 9552
+  },
+  "copy-regions.json": {
+   "sha256": "89daff4514e6a842459afcfa486381ce9a4c75543ae8b8c56e5f8cf7f61ffbed",
+   "bytes": 5477
+  },
+  "copy.json": {
+   "sha256": "46cec0607f58bd730f927c1f30b4ae64dbe131d30be117e4b9f9b26a4005da25",
+   "bytes": 2667
+  },
+  "copy_ab.py": {
+   "sha256": "6b599965002c46efe9a6b21381e31d1a5b95f233548d9930b8116d0aa26a595b",
+   "bytes": 8806
+  },
+  "copy_regions.py": {
+   "sha256": "92e5a0d5a3b84487b8097aa488c93edfe5d94f0a50582811247e117287a2aabb",
+   "bytes": 6800
+  },
+  "test_copy_ab_summary.py": {
+   "sha256": "26281bcada94f8a5039953acd95375e3384096e800beb127284b72234e7ec9fe",
+   "bytes": 3506
+  },
+  "wp7_copy.py": {
+   "sha256": "5ebaf37a23ed2a81a67de36c436344fe712164bd420277103d146a721a3148d6",
+   "bytes": 4655
+  }
+ }
+}
