@@ -1,11 +1,18 @@
 {
- "schema": "ds41f.wp4.cone-ab.v1",
- "design": "4,000-token prompt, two cold repeats per condition, each repeat a distinct nonce so every request prefills from scratch; prefill_proxy = request_wall - decode_s; all emitted plans recorded. current = shipped path; reserved-* = the 128-row DSpark tail is reserved so the 3,870-row bulk is tap-free; reserved-cone also forces the bulk to FINAL_ENCODER_DECODER.",
- "conditions": {
-  "current": {
-   "runs": 2,
-   "plans": [
-    [
+ "schema": "ds41f.wp4.cone-ab.v2",
+ "design": "4,000-token prompt, 2 cold repeats per condition (distinct nonces), prefill = wall - decode_s, all plans recorded, and every row carries the sha256 of its prepared token ids so conditions are compared only on identical inputs",
+ "matched_inputs": 2,
+ "per_input": [
+  {
+   "input_sha256": "3dcc3728cf5a3d691613b4b7a3e20d0e90cc849713a7256392fd62ca45140d46",
+   "prompt_tokens": 4000,
+   "prefill_s": {
+    "current": 9.643,
+    "reserved-ordinary": 9.849,
+    "reserved-cone": 9.472
+   },
+   "plans": {
+    "current": [
      {
       "C": 0,
       "T": 3998,
@@ -27,69 +34,7 @@
       ]
      }
     ],
-    [
-     {
-      "C": 0,
-      "T": 3998,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       3998
-      ]
-     },
-     {
-      "C": 3998,
-      "T": 3999,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       1
-      ]
-     }
-    ]
-   ],
-   "prefill_proxy_s": [
-    9.617,
-    8.744
-   ],
-   "prefill_median_s": 9.181,
-   "wall_s": [
-    10.023,
-    9.095
-   ],
-   "cached": [
-    0,
-    0
-   ],
-   "canonical": [
-    [
-     5,
-     88338,
-     907,
-     28,
-     64285,
-     1492,
-     54721,
-     24557
-    ],
-    [
-     5,
-     88338,
-     907,
-     47514,
-     2136,
-     10997,
-     28949,
-     58987
-    ]
-   ]
-  },
-  "reserved-ordinary": {
-   "runs": 2,
-   "plans": [
-    [
+    "reserved-ordinary": [
      {
       "C": 0,
       "T": 3870,
@@ -121,111 +66,7 @@
       ]
      }
     ],
-    [
-     {
-      "C": 0,
-      "T": 3870,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       3870
-      ]
-     },
-     {
-      "C": 3870,
-      "T": 3998,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       128
-      ]
-     },
-     {
-      "C": 3998,
-      "T": 3999,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       1
-      ]
-     }
-    ]
-   ],
-   "prefill_proxy_s": [
-    9.858,
-    8.987
-   ],
-   "prefill_median_s": 9.422,
-   "wall_s": [
-    10.271,
-    9.337
-   ],
-   "cached": [
-    0,
-    0
-   ],
-   "canonical": [
-    [
-     5,
-     88338,
-     907,
-     47514,
-     2136,
-     10997,
-     28949,
-     58987
-    ],
-    [
-     5,
-     88338,
-     907,
-     47514,
-     2136,
-     10997,
-     28949,
-     58987
-    ]
-   ]
-  },
-  "reserved-cone": {
-   "runs": 2,
-   "plans": [
-    [
-     {
-      "C": 0,
-      "T": 3870,
-      "modes": [
-       "FINAL_ENCODER_DECODER"
-      ],
-      "counts": [
-       3870
-      ]
-     },
-     {
-      "C": 3870,
-      "T": 3998,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       128
-      ]
-     },
-     {
-      "C": 3998,
-      "T": 3999,
-      "modes": [
-       "ORDINARY_COMPLETE_RANGE"
-      ],
-      "counts": [
-       1
-      ]
-     }
-    ],
-    [
+    "reserved-cone": [
      {
       "C": 0,
       "T": 3870,
@@ -257,64 +98,146 @@
       ]
      }
     ]
-   ],
-   "prefill_proxy_s": [
-    9.415,
-    8.45
-   ],
-   "prefill_median_s": 8.932,
-   "wall_s": [
-    9.815,
-    8.922
-   ],
-   "cached": [
-    0,
-    0
-   ],
-   "canonical": [
-    [
+   },
+   "current_vs_reserved_ordinary": {
+    "identical": false,
+    "positions": [
+     3,
+     4,
      5,
-     88338,
-     907,
-     47514,
-     2136,
-     10997,
-     28949,
-     58987
-    ],
-    [
-     5,
-     88338,
-     907,
-     28036,
-     2136,
-     47514,
-     305,
-     5010
+     6,
+     7
     ]
-   ]
+   },
+   "reserved_ordinary_vs_cone": {
+    "identical": true,
+    "positions": []
+   },
+   "generated": 8
+  },
+  {
+   "input_sha256": "ed96baba62f21082542693901c373dc9f5a10206c57ecdd5883308f0bf38f660",
+   "prompt_tokens": 4000,
+   "prefill_s": {
+    "current": 8.762,
+    "reserved-ordinary": 9.044,
+    "reserved-cone": 8.407
+   },
+   "plans": {
+    "current": [
+     {
+      "C": 0,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       3998
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ],
+    "reserved-ordinary": [
+     {
+      "C": 0,
+      "T": 3870,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       3870
+      ]
+     },
+     {
+      "C": 3870,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       128
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ],
+    "reserved-cone": [
+     {
+      "C": 0,
+      "T": 3870,
+      "modes": [
+       "FINAL_ENCODER_DECODER"
+      ],
+      "counts": [
+       3870
+      ]
+     },
+     {
+      "C": 3870,
+      "T": 3998,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       128
+      ]
+     },
+     {
+      "C": 3998,
+      "T": 3999,
+      "modes": [
+       "ORDINARY_COMPLETE_RANGE"
+      ],
+      "counts": [
+       1
+      ]
+     }
+    ]
+   },
+   "current_vs_reserved_ordinary": {
+    "identical": true,
+    "positions": []
+   },
+   "reserved_ordinary_vs_cone": {
+    "identical": false,
+    "positions": [
+     3,
+     5,
+     6,
+     7
+    ]
+   },
+   "generated": 8
   }
+ ],
+ "medians": {
+  "current": 9.203,
+  "reserved_ordinary": 9.447,
+  "reserved_cone": 8.939
  },
- "comparisons": {
-  "tail_reservation_vs_current_pct": 2.62,
-  "cone_vs_reserved_ordinary_median_pct": -5.2,
-  "cone_vs_current_pct": -2.71,
-  "per_repeat_cone_vs_ordinary_pct": [
-   -4.49,
-   -5.98
-  ],
-  "output_identical_by_repeat": {
-   "current_vs_reserved-ordinary": [
-    false,
-    true
-   ],
-   "reserved-ordinary_vs_reserved-cone": [
-    true,
-    false
-   ]
-  }
+ "deltas": {
+  "tail_reservation_vs_current_pct": 2.65,
+  "cone_vs_reserved_ordinary_pct": -5.38,
+  "cone_vs_current_pct": -2.87
  },
- "conclusion": "The cone does run at 3,870 rows on a tap-free bulk and is faster than the identical structure without it (-4.5 % and -6.0 % by repeat, -5.2 % median), but the tail reservation that makes it possible costs about +2.6 %, so the net versus the shipped path is about -2.7 %. Output is not preserved reliably: on repeat 0 the tail split alone changed the token stream, and on repeat 1 the cone did, each at position 3 of an 8-token generation. With two repeats per condition and an approximate clock (wall minus decode) this fixes the direction, not a reliable magnitude.",
+ "conclusion": "With inputs verified identical by hash, the cone is -5.38 % against the same tail-split structure, and the reservation itself costs +2.65 %, so net versus the shipped path is -2.87 %. Output is not preserved: on one input the tail split changes positions 3-7 (5 positions) and on the other the cone changes positions 3,5,6,7 (4 positions); neither is a single-token difference, and both diverge only from the fourth generated token.",
  "raw_evidence": {
   "4k-tail-cone.json": {
    "sha256": "06ac06f2d48be5f5f2c9d04d7126f5f3329176a9564e274f00284482eb630f58",
@@ -335,6 +258,18 @@
   "ab-reserved-ordinary.json": {
    "sha256": "88848a663b52fbd57f09e06421038719a271a26d5fa79d80cf0da3688dc44c9c",
    "bytes": 3400
+  },
+  "ab2-current.json": {
+   "sha256": "bdcd6cd7d4ded17d0fd8889d5b17ff7bfd06eded8448628978b348c4f0ffdbb2",
+   "bytes": 2903
+  },
+  "ab2-reserved-cone.json": {
+   "sha256": "5db05bad838e9502e296625deb253311a409f883c56c6c386b01b739566ee45e",
+   "bytes": 3576
+  },
+  "ab2-reserved-ordinary.json": {
+   "sha256": "6a733f1721ff1b2de5e8fba510a3358a87c557c599f642be9414dcdf5f5a71a7",
+   "bytes": 3594
   },
   "cone-8320-forced.json": {
    "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",

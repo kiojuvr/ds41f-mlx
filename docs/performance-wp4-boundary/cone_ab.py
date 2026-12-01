@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import hashlib
 import statistics
 import time
 from pathlib import Path
@@ -125,6 +126,11 @@ def main() -> int:
         for i in range(args.repeats):
             plan_log.clear()
             request = exact(f'{args.nonce}{i}-')
+            prepared = prepare_request('chat_completions', json.dumps(request).encode(),
+                                       tokenizer=tokenizer, recipe_path=cfg.recipe_path,
+                                       checkpoint=cfg.checkpoint_path, ordinary=True)
+            input_sha = hashlib.sha256(
+                json.dumps(list(map(int, prepared.token_ids))).encode()).hexdigest()
             t0 = time.perf_counter()
             response = client.post('/v1/chat/completions', json=request)
             wall = time.perf_counter() - t0
@@ -137,6 +143,7 @@ def main() -> int:
             body = response.json()
             receipt['rows'].append(dict(
                 label=f'r{i}', status=200, prompt_tokens=body['usage']['prompt_tokens'],
+                input_sha256=input_sha,
                 cached_tokens=trace.get('cached_tokens'),
                 generated=len(trace.get('canonical_generated') or ()),
                 canonical=list(trace.get('canonical_generated') or ()),
@@ -156,7 +163,9 @@ def main() -> int:
         request_wall_s=[r['request_wall_s'] for r in ok],
         prompt_tokens=[r['prompt_tokens'] for r in ok],
         cached=[r['cached_tokens'] for r in ok],
-        canonical_identical=len({tuple(r['canonical']) for r in ok}) == 1 if ok else None,
+        # Repeats use different nonces, so within-condition equality is not a
+        # meaningful check; cross-condition comparison needs compare_conditions.py.
+        canonical_identical_within_condition=None,
         plan_shapes=[[(p['C'], p['T'], p['modes'], p['counts']) for p in r['plans']] for r in ok])
     Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt['summary'], indent=1))

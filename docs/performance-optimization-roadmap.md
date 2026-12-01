@@ -1075,11 +1075,12 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   turn restored from this checkpoint, are **unverified for both output equality and
   acceptance efficiency**.
   (6) **The Tap blocker is avoidable; the 4K gain is small and the numerics do not hold**
-  ([three-condition run](performance-wp4-boundary/tail4k.json)): reserving the 128-row tail
-  makes the bulk tap-free, and the 3,870-row cone beats the *same* structure without it by
-  **−5.2 % median** (−4.5 %/−6.0 % per repeat), but the reservation itself costs **+2.6 %**,
-  so net versus the shipped path is **−2.7 %** — not the −25 % seen at 8,190 rows. Output
-  is not preserved: each change flipped one token on one of two prompts. The tile-native
+  ([three-condition run](performance-wp4-boundary/tail4k.json), inputs matched by token-id
+  hash): reserving the 128-row tail makes the bulk tap-free, and the 3,870-row cone beats the
+  *same* structure without it by **−5.38 % median**, but the reservation itself costs
+  **+2.65 %**, so net versus the shipped path is **−2.87 %** — not the −25 % seen at 8,190
+  rows. Output is not preserved: on one input the tail split changes positions 3–7, on the
+  other the cone changes positions 3, 5, 6, 7; both diverge from the fourth token. The tile-native
   path is not admitted in this profile, so why the 8,190-row cone is fast remains a
   code-level question.
 - **Affected components:** `p6_append.P6AppendPlanner`, `_segment_commands`,

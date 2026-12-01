@@ -203,25 +203,30 @@ decode_s`, every emitted plan recorded).
 
 | Condition | Plans emitted | Prefill median (s) | vs current |
 | --- | --- | ---: | ---: |
-| current (shipped) | 3,998 ordinary + 1 ordinary | 9.181 | — |
-| reserved-ordinary | 3,870 ordinary + 128 ordinary + 1 ordinary | 9.422 | **+2.62 %** |
-| reserved-cone | **3,870 cone** + 128 ordinary + 1 ordinary | 8.932 | **−2.71 %** |
+| current (shipped) | 3,998 ordinary + 1 ordinary | 9.203 | — |
+| reserved-ordinary | 3,870 ordinary + 128 ordinary + 1 ordinary | 9.447 | **+2.65 %** |
+| reserved-cone | **3,870 cone** + 128 ordinary + 1 ordinary | 8.939 | **−2.87 %** |
+
+Every row carries the sha256 of its prepared token ids, and **both inputs matched across all
+three conditions**, so these are like-for-like comparisons (`compare_conditions.py`).
 
 So:
 - the cone really does run at 3,870 rows on a tap-free bulk, and it beats the same
-  structure without it by **−4.49 % / −5.98 % by repeat (−5.2 % median)**;
-- but reserving the tail costs **+2.6 %** on its own, so the net versus the shipped path is
-  about **−2.7 %**, not the −25 % the 8,190-row run showed.
+  structure without it by **−5.38 % median**;
+- but reserving the tail costs **+2.65 %** on its own, so the net versus the shipped path is
+  about **−2.87 %**, not the −25 % the 8,190-row run showed.
 
-**Output is not preserved reliably.** With generation 8 and two prompts:
+**Output is not preserved.** With generation 8 and the two matched inputs:
 
-| Comparison | repeat 0 | repeat 1 |
+| Matched input | current vs reserved-ordinary | reserved-ordinary vs reserved-cone |
 | --- | --- | --- |
-| current vs reserved-ordinary | differs (position 3) | same |
-| reserved-ordinary vs reserved-cone | same | differs (position 3) |
+| `3dcc3728…` | **differs** at positions 3, 4, 5, 6, 7 | same |
+| `ed96baba…` | same | **differs** at positions 3, 5, 6, 7 |
 
-Each change flips one token on one of the two prompts, so neither the tail split nor the
-cone is output-preserving here — the opposite of the 8,320 case, where 64 tokens matched.
+Neither change is a single-token difference: each alters 4–5 positions of an 8-token
+generation, and both diverge only from the **fourth** generated token. So the tail split
+changes the stream on one prompt and the cone changes it on the other — the opposite of the
+8,320 case, where 64 tokens matched.
 
 What this means for WP-4: the Tap wrapper is avoidable by structure, and the 3,870-row
 cone is measurably (if modestly) faster on an equal structure; but the tail reservation
