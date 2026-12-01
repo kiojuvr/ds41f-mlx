@@ -21,6 +21,8 @@ row counts explain the result; they do not decide it.
 import argparse
 import json
 import statistics
+import sys
+import threading
 import time
 from unittest.mock import patch
 from pathlib import Path
@@ -465,14 +467,15 @@ def main() -> int:
 def time_phases(backend, client, request, run, passes=3) -> dict:
     """Time the model-forward phases inside the verify capture.
 
-    Same scope rule as `count_dispatches --time-dispatches`: a phase is timed
-    only while counting is active inside `_run_verify_cycle_chain`, so the
-    numerator and the inside-capture denominator cover the same region.  The
-    four Block-internal phases (`quantized_matmul`, `mean`) are split by whether
-    a Block frame is current, so the outside-Block sum is not double-counted.
+    The counting flag is raised only around `_call_backbone_captured` calls made
+    from `_run_verify_cycle_chain` -- the exact region the inside-capture
+    denominator measures.  (An earlier version raised it for the whole chain,
+    which also timed calls outside the capture.)  `mx.async_eval` is keyed by
+    caller and thread because it is called from more than one place and may run
+    on a prefetch thread, whose wall time overlaps the main thread instead of
+    nesting inside it.
     """
     import mlx.core as mx
-    import mlx.nn as nn
     from unittest.mock import patch
     import omlx.patches.mlx_lm_mtp.batch_generator as bg
     from omlx.patches.deepseek_v41 import language as lang
@@ -483,17 +486,23 @@ def time_phases(backend, client, request, run, passes=3) -> dict:
 
     timings: dict[str, float] = {}
     calls: dict[str, int] = {}
-    state = {'layer': None, 'counting': False, 'passes': 0}
+    state = {'layer': None, 'counting': False, 'in_chain': False,
+             'chain_thread': None, 'captures': 0, 'chains': 0}
 
     def bump(name: str) -> None:
         calls[name] = calls.get(name, 0) + 1
 
-    def timed(name: str, original, split: bool = False):
+    def timed(name: str, original, split: bool = False, caller: bool = False):
         def call(*a, **kw):
             if not state['counting']:
                 return original(*a, **kw)
             key = name
-            if split:
+            if caller:
+                frame = sys._getframe(1)
+                thread = ('chain' if threading.get_ident() == state['chain_thread']
+                          else 'other')
+                key = f'{name}@{frame.f_code.co_name}:{frame.f_lineno}@{thread}'
+            elif split:
                 key = f'{name}__{"in_block" if state["layer"] is not None else "outside"}'
             bump(key)
             t0 = time.perf_counter()
@@ -528,14 +537,28 @@ def time_phases(backend, client, request, run, passes=3) -> dict:
     original_chain = bg._run_verify_cycle_chain
 
     def chain(gen_batch, mtp_state, **kw):
-        state['counting'] = True
-        state['passes'] += 1
+        state['in_chain'] = True
+        state['chain_thread'] = threading.get_ident()
+        state['chains'] += 1
         try:
             return original_chain(gen_batch, mtp_state, **kw)
+        finally:
+            state['in_chain'] = False
+
+    original_capture = bg._call_backbone_captured
+
+    def capture_scope(model, inputs, cache, **kw):
+        if not state['in_chain']:
+            return original_capture(model, inputs, cache, **kw)
+        state['counting'] = True
+        state['captures'] += 1
+        try:
+            return original_capture(model, inputs, cache, **kw)
         finally:
             state['counting'] = False
 
     scopes = [patch.object(bg, '_run_verify_cycle_chain', chain),
+              patch.object(bg, '_call_backbone_captured', capture_scope),
               patch.object(lang.Block, '__call__', block_wrapper(lang.Block.__call__))]
     for name, owner, attr, split in (
             ('backbone_impl', bg, '_call_backbone_impl', False),
@@ -551,7 +574,8 @@ def time_phases(backend, client, request, run, passes=3) -> dict:
             ('engram', Engram, '__call__', False),
             ('async_eval', mx, 'async_eval', True)):
         original = getattr(owner, attr)
-        scopes.append(patch.object(owner, attr, timed(name, original, split)))
+        scopes.append(patch.object(owner, attr,
+                                   timed(name, original, split, caller=(name == 'async_eval'))))
     for scope in scopes:
         scope.start()
     rows = []
@@ -563,30 +587,51 @@ def time_phases(backend, client, request, run, passes=3) -> dict:
         for scope in reversed(scopes):
             scope.stop()
 
-    cycles = max(1, state['passes'])
+    cycles = max(1, state['captures'])
     inside = statistics.fmean(r['submit_ms_per_chain'] for r in rows)
     per_phase = {name: dict(calls_per_cycle=round(calls.get(name, 0) / cycles, 2),
                             ms_per_cycle=round(total / cycles, 3),
                             share_of_inside=round(total / cycles / inside, 4) if inside else None)
                  for name, total in sorted(timings.items(), key=lambda kv: -kv[1])}
-    outside = sum(total for name, total in timings.items()
-                  if name == 'extract' or name == 'make_mask' or name == 'engram_hash'
-                  or name.endswith('__outside'))
+
+    async_chain = sum(total for name, total in timings.items()
+                      if name.startswith('async_eval@') and name.endswith('@chain'))
+    async_other = sum(total for name, total in timings.items()
+                      if name.startswith('async_eval@') and name.endswith('@other'))
+    # Disjoint, main-thread terms only.  `__outside` means "outside a Block
+    # frame", not "disjoint from the other phases" -- a projection outside Block
+    # contains quantized_matmul outside Block, so those are not added.
+    exclusive = ('extract', 'make_mask', 'engram_hash', 'engram',
+                 'repeat__outside', 'broadcast_to__outside', 'mean__outside')
+    outside_exclusive = sum(timings.get(name, 0.0) for name in exclusive
+                            if not name.startswith('async_eval'))
     forward = timings.get('forward', 0.0)
-    residual = forward - timings.get('Block', 0.0) - outside
+    residual = forward - timings.get('Block', 0.0) - async_chain - outside_exclusive
+    over = (timings.get('Block', 0.0) + async_chain + outside_exclusive - forward) / cycles
     return dict(
-        scope=('perf_counter around the model-forward phases while counting is active inside '
-               '_run_verify_cycle_chain; forward/backbone_impl are cumulative and contain '
-               'Block, so phases must not be summed blindly'),
+        scope=('perf_counter around the model-forward phases while counting is active only '
+               'inside _call_backbone_captured calls made from _run_verify_cycle_chain (the '
+               'same region as the inside-capture denominator); forward/backbone_impl are '
+               'cumulative and contain Block; mx.async_eval is keyed by caller:line@thread'),
+        chains=state['chains'],
+        captures=state['captures'],
         passes=cycles,
         inside_capture_ms_per_cycle=round(inside, 3),
         forward_ms_per_cycle=round(forward / cycles, 3),
         block_ms_per_cycle=round(timings.get('Block', 0.0) / cycles, 3),
-        outside_block_attributed_ms_per_cycle=round(outside / cycles, 3),
+        async_eval_chain_ms_per_cycle=round(async_chain / cycles, 3),
+        async_eval_other_ms_per_cycle=round(async_other / cycles, 3),
+        outside_exclusive_ms_per_cycle=round(outside_exclusive / cycles, 3),
         forward_residual_ms_per_cycle=round(residual / cycles, 3),
+        residual_interpretable=(residual >= 0),
+        residual_note=('Block + chain-thread async_eval + the disjoint outside phases exceed '
+                       '_forward by %.3f ms/cycle; a negative residual means the phases '
+                       'overlap or the timer sees a region the denominator does not, so it '
+                       'must not be read as overhead' % over) if residual < 0 else
+                      'residual = _forward - Block - chain-thread async_eval - disjoint outside',
         by_phase=per_phase,
-        overhead_note=('each wrapped call adds one perf_counter pair (~0.1 us); the inside-'
-                       'capture time is measured in the same run'),
+        overhead_note=('each wrapped call adds one perf_counter pair (~0.1-2 us depending on '
+                       'nesting); the inside-capture time is measured in the same run'),
     )
 
 
