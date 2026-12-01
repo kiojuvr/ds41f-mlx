@@ -3,85 +3,86 @@
   "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
   "prompt_tokens": 8182,
   "generation": 128,
-  "baseline_decode_ms_per_token": 35.566,
+  "baseline_decode_ms_per_token": 35.744,
   "passes": 150,
   "stats_cycles_match": true,
-  "inside_capture_ms_per_cycle": 30.278,
-  "block_ms_per_cycle": 11.029,
-  "counted_leaf_ms_per_cycle": 3.033,
-  "outside_block_ms_per_cycle": 19.249,
+  "inside_capture_ms_per_cycle": 30.46,
+  "block_ms_per_cycle": 10.399,
+  "counted_leaf_ms_per_cycle": 2.863,
+  "outside_block_ms_per_cycle": 20.061,
+  "block_interior_unwrapped_ms_per_cycle": 7.536,
   "by_site": [
     {
       "site": "Block",
       "calls_per_cycle": 40.0,
-      "ms_per_cycle": 11.029,
-      "share_of_inside": 0.3642
+      "ms_per_cycle": 10.399,
+      "share_of_inside": 0.3414
     },
     {
       "site": "packed_sparse_attention",
       "calls_per_cycle": 40.0,
-      "ms_per_cycle": 0.789,
-      "share_of_inside": 0.0261
+      "ms_per_cycle": 0.743,
+      "share_of_inside": 0.0244
     },
     {
       "site": "quantize_swiglu_activation",
       "calls_per_cycle": 86.0,
-      "ms_per_cycle": 0.458,
-      "share_of_inside": 0.0151
+      "ms_per_cycle": 0.431,
+      "share_of_inside": 0.0142
     },
     {
       "site": "fused_hc_pre_norm",
       "calls_per_cycle": 80.0,
-      "ms_per_cycle": 0.395,
-      "share_of_inside": 0.013
-    },
-    {
-      "site": "pack_activation",
-      "calls_per_cycle": 48.0,
-      "ms_per_cycle": 0.356,
-      "share_of_inside": 0.0117
+      "ms_per_cycle": 0.372,
+      "share_of_inside": 0.0122
     },
     {
       "site": "quantize_activation",
       "calls_per_cycle": 91.0,
-      "ms_per_cycle": 0.355,
-      "share_of_inside": 0.0117
+      "ms_per_cycle": 0.34,
+      "share_of_inside": 0.0111
+    },
+    {
+      "site": "pack_activation",
+      "calls_per_cycle": 48.0,
+      "ms_per_cycle": 0.336,
+      "share_of_inside": 0.011
     },
     {
       "site": "fused_hc_post",
       "calls_per_cycle": 86.0,
-      "ms_per_cycle": 0.293,
-      "share_of_inside": 0.0097
+      "ms_per_cycle": 0.273,
+      "share_of_inside": 0.009
     },
     {
       "site": "packed_index_topk",
       "calls_per_cycle": 4.0,
-      "ms_per_cycle": 0.282,
-      "share_of_inside": 0.0093
+      "ms_per_cycle": 0.27,
+      "share_of_inside": 0.0089
     },
     {
       "site": "deepseek_v41_grouped_expert",
       "calls_per_cycle": 43.0,
-      "ms_per_cycle": 0.061,
-      "share_of_inside": 0.002
+      "ms_per_cycle": 0.058,
+      "share_of_inside": 0.0019
     },
     {
       "site": "packed_index_scores",
       "calls_per_cycle": 4.0,
-      "ms_per_cycle": 0.037,
-      "share_of_inside": 0.0012
+      "ms_per_cycle": 0.034,
+      "share_of_inside": 0.0011
     },
     {
       "site": "project_logits",
       "calls_per_cycle": 1.0,
-      "ms_per_cycle": 0.007,
+      "ms_per_cycle": 0.006,
       "share_of_inside": 0.0002
     }
   ],
-  "method": "WP-1 driver --time-dispatches: perf_counter around the 13 wrapped language call sites, the 5 native fast symbols and Block.__call__, enabled only inside _run_verify_cycle_chain; three timed requests (150 verify cycles) on the same 8,182-token prompt; inside-capture time measured in the same run",
-  "scope": "host wall time around lazy graph-building calls, not GPU time. Block contains the leaf sites, so Block and the leaf sum must not be added. The 19.25 ms outside the 40 Block calls is not attributed further.",
+  "method": "WP-1 driver --time-dispatches: perf_counter around the 13 wrapped language call sites, the 5 native fast symbols and Block.__call__, enabled only while counting is active inside _run_verify_cycle_chain (the same scope as the denominator); three uniquely labelled timed requests (150 verify cycles) on the same 8,182-token prompt; inside-capture time measured in the same run",
+  "scope": "host wall time around lazy graph-building calls, not GPU time. Block contains the leaf sites, so Block and the leaf sum must not be added. The 20.06 ms outside the 40 Block calls is not attributed further.",
   "raw": {
     "file": "artifacts/wp3-dispatch/dispatch-time.json",
-    "sha256": "552c68f47e703d0526c1a37aee7c065cdabcbad51f05eaf14020f11df3edd01a"
+    "sha256": "da1fe91d383c7f2b176a259a9091cc55ea4840d2964ec9054a3e5d46347e4e37"
   }
 }

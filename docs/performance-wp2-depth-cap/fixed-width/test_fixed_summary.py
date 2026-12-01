@@ -147,6 +147,36 @@ class FixedSummaryTest(unittest.TestCase):
         fx.attach_identity(result)
         self.assertEqual(result['identity'], 'test-identity')
 
+    def test_nested_canonical_token_is_ineligible(self):
+        broken = make_receipt(prompt=132864, target=131072)
+        for row in broken['rows']:
+            row['canonical_generated'] = [0] * 127 + [[1]]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        (raw / '128k.json').write_text(json.dumps(broken))
+        result = fx.summarise({'2k': make_meta('2k'), '128k': make_meta('128k')}, raw)
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        ctx = self.context(result, '128k')
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('not token ids', ctx['reason'])
+
+    def test_tiny_median_is_computed_from_the_unrounded_value(self):
+        broken = make_receipt(prompt=132864, target=131072)
+        for row in broken['rows']:
+            row['decode_ms_per_token'] = 0.0004 if row['arm'] == 'adaptive' else 0.0008
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        (raw / '128k.json').write_text(json.dumps(broken))
+        result = fx.summarise({'2k': make_meta('2k'), '128k': make_meta('128k')}, raw)
+        ctx = self.context(result, '128k')
+        self.assertTrue(ctx['eligible'], ctx['reason'])
+        self.assertEqual(ctx['arms']['adaptive']['ms_per_token_median'], 0.0)
+        self.assertAlmostEqual(ctx['delta_ms_per_token_pct'], 100.0, places=3)
+
     def test_zero_time_is_ineligible(self):
         broken = make_receipt(prompt=132864, target=131072)
         for row in broken['rows']:

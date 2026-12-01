@@ -202,8 +202,11 @@ def receipt_problem(measured: list[dict], arms: list[str] | None = None) -> str 
         # whole summary before eligibility is decided.
         if row['decode_ms_per_token'] <= 0:
             return f'{label}: decode_ms_per_token={row["decode_ms_per_token"]!r} (must be > 0)'
-        if not isinstance(row.get('canonical_generated'), list):
-            return f'{label}: canonical_generated missing'
+        canonical = row.get('canonical_generated')
+        if not isinstance(canonical, list) or any(
+                isinstance(token, bool) or not isinstance(token, int)
+                for token in canonical):
+            return f'{label}: canonical_generated missing or not token ids'
         stats = row.get('stats')
         if not isinstance(stats, dict) or any(
                 isinstance(stats.get(k), bool)
@@ -280,14 +283,15 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
         for row in measured:
             by_arm.setdefault(row['arm'], []).append(row)
 
+        medians: dict[str, float] = {}
         for arm in ARMS:
             runs = by_arm.get(arm, [])
             if not runs:
                 continue
+            medians[arm] = statistics.median(r['decode_ms_per_token'] for r in runs)
             context['arms'][arm] = dict(
                 runs=len(runs),
-                ms_per_token_median=round(statistics.median(
-                    r['decode_ms_per_token'] for r in runs), 3),
+                ms_per_token_median=round(medians[arm], 3),
                 tokens_per_s_median=round(statistics.median(
                     r['decode_tokens_per_s'] for r in runs), 3),
                 mean_rows=round(statistics.fmean(r['mean_rows'] for r in runs), 3),
@@ -304,9 +308,10 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                     r['stats']['rejects'] for r in runs), 2),
             )
 
-        if 'adaptive' in context['arms'] and 'cap4' in context['arms']:
-            a = context['arms']['adaptive']['ms_per_token_median']
-            c = context['arms']['cap4']['ms_per_token_median']
+        if all(arm in medians for arm in ARMS):
+            # Use the unrounded medians: a 0.0001 ms median rounds to 0.000 in
+            # the table, and dividing by that rounded value would abort.
+            a, c = medians['adaptive'], medians['cap4']
             context['delta_ms_per_token_pct'] = round(100.0 * (c - a) / a, 3)
             context['delta_ms_per_token_abs'] = round(c - a, 3)
 

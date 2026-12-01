@@ -104,14 +104,15 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
         by_arm: dict[str, list[dict]] = {}
         for row in measured:
             by_arm.setdefault(row['arm'], []).append(row)
+        medians: dict[str, float] = {}
         for arm in ARMS:
             runs = by_arm.get(arm, [])
             if not runs:
                 continue
+            medians[arm] = statistics.median(r['decode_ms_per_token'] for r in runs)
             context['arms'][arm] = dict(
                 runs=len(runs),
-                ms_per_token_median=round(statistics.median(
-                    r['decode_ms_per_token'] for r in runs), 3),
+                ms_per_token_median=round(medians[arm], 3),
                 tokens_per_s_median=round(statistics.median(
                     r['decode_tokens_per_s'] for r in runs), 3),
                 mean_rows=round(statistics.fmean(r['mean_rows'] for r in runs), 3),
@@ -127,9 +128,9 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                 rejects_mean=round(statistics.fmean(
                     r['stats']['rejects'] for r in runs), 2),
             )
-        if all(arm in context['arms'] for arm in ARMS):
-            a = context['arms']['adaptive']['ms_per_token_median']
-            b = context['arms']['4']['ms_per_token_median']
+        if all(arm in medians for arm in ARMS):
+            # Unrounded medians: the table may round a tiny median to 0.000.
+            a, b = medians['adaptive'], medians['4']
             context['delta_ms_per_token_pct'] = round(100.0 * (b - a) / a, 3)
             context['delta_ms_per_token_abs'] = round(b - a, 3)
 

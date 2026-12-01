@@ -359,6 +359,10 @@ def main() -> int:
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)
 
+            if args.count_dispatches or args.time_dispatches:
+                receipt['dispatch'] = count_dispatches(
+                    backend, client, request, run, time_sites=args.time_dispatches)
+
             # Determinism: compare SEQUENCES (tuples), not the token ids inside
             # them.  `set().union(*tuples)` would union token ids and report a
             # difference even when every arm returns the same 128-token list.
@@ -376,10 +380,6 @@ def main() -> int:
                 set().union(*by_arm.values())) if by_arm else 0
             receipt['canonical_tokens_identical_across_arms'] = (
                 receipt['canonical_distinct_sequences_across_arms'] == 1)
-
-            if args.count_dispatches or args.time_dispatches:
-                receipt['dispatch'] = count_dispatches(
-                    backend, client, request, run, time_sites=args.time_dispatches)
 
             # Verify-scope check and explicit marginal costs: the per-row
             # numbers must come from the same rows the tables are built from.
@@ -490,6 +490,11 @@ def count_dispatches(backend, client, request, run, time_sites=False) -> dict:
 
     def counting(original, name):
         def call(*a, **kw):
+            # The numerator must cover the same region as the denominator: only
+            # verify-forward calls are timed (the initialisation/terminal
+            # forwards also traverse these symbols).
+            if not state['counting']:
+                return original(*a, **kw)
             bump(name)
             if not time_sites:
                 return original(*a, **kw)
@@ -509,16 +514,14 @@ def count_dispatches(backend, client, request, run, time_sites=False) -> dict:
             state['layer'] = block_calls['n'] % layer_count
             bump('Block')
             block_calls['n'] += 1
-            if not time_sites:
-                try:
-                    return original(*a, **kw)
-                finally:
-                    state['layer'] = None
-            t0 = time.perf_counter()
+            timed = time_sites and state['counting']
+            t0 = time.perf_counter() if timed else 0.0
             try:
                 return original(*a, **kw)
             finally:
-                timings['Block'] = timings.get('Block', 0.0) + (time.perf_counter() - t0) * 1000.0
+                if timed:
+                    timings['Block'] = (timings.get('Block', 0.0)
+                                        + (time.perf_counter() - t0) * 1000.0)
                 state['layer'] = None
         return call
 
@@ -550,9 +553,9 @@ def count_dispatches(backend, client, request, run, time_sites=False) -> dict:
         # Timing perturbs the pass, so sample three requests; counting alone
         # keeps its original single-pass behaviour.
         timing_rows = []
-        for _ in range(3 if time_sites else 1):
+        for index in range(3 if time_sites else 1):
             block_calls['n'] = 0
-            timing_rows.append(run('dispatch-count', 'adaptive'))
+            timing_rows.append(run(f'dispatch-count-{index + 1}', 'adaptive'))
         row = timing_rows[-1]
     finally:
         for scope in reversed(scopes):
