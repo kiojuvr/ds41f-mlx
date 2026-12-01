@@ -39,9 +39,10 @@ the older record is not rewritten.
    recovers ≈5 % and depth tuning 3.5–7 %, against an *estimated* 41 % from prefill
    row-layer elimination (§1.2b). Depths 1–4 reproduce the adaptive policy's greedy output
    exactly; among those, **fixed depth 4 is 7.0 % faster per token at 8K and 3.5 %
-   faster at 32K**. That is an upper bound for raising the *adaptive* cap, which
-   is the actual candidate and is not yet measured. Depth 5 changes the output
-   and is slower at 32K. See §5.2.
+   faster at 32K**, and the *adaptive* cap-4 policy — the actual candidate — was
+   measured at **−4.42 % at 8K with identical output** ([WP-2 step
+   0](performance-wp2-depth-cap/README.md)). The fixed arm is a different policy, not an
+   upper bound. Depth 5 changes the output and is slower at 32K. See §5.2.
 2. **Cold prefill dominates time to first token, and its cost is work volume.**
    `prefill_handoff_s` is **98.6–99.9 % of cold TTFT** (2,287 prompt tokens:
    5.73 s; 31,032: 43.10 s; 184,988: 261 s). Throughput is 403.7 / 426.3 tok/s at
@@ -695,7 +696,8 @@ inference — and stating the conditional for each row:
 | Cold prefill (99.7 % of TTFT) | 1.3× | 43.50 s → 33.5 s (−23 %) | – |
 | The sub-8,322 all-ordinary path (40 → ~23 row-layers/token), 4K–8.3K only | **1.36× on prefill (measured at the boundary)** | 19.49 s → **~14.3 s at 8,308 (−26.7 %)** applying the measured step; ~1.3–1.4× at 4K is an extrapolation; no estimate for 2K (detach offset negative) | – |
 | The verify pass (85.8 % of `decode_s` at 32K, 79.7 % at 200K) | 1.5× | – | 26.85 → 37.6 tok/s (+40 %) at 32K; 22.69 → 30.9 (+36 %) at 200K |
-| Fixed depth 4 instead of the adaptive policy (upper bound for a cap change) | 6.97 % / 3.48 % less time per token at 8K / 32K | – | +7.5 % tok/s at 8K, +3.6 % at 32K (measured fixed arm, not Amdahl) |
+| Fixed depth 4 instead of the adaptive policy (a different policy, not an upper bound) | 6.97 % / 3.48 % less time per token at 8K / 32K | – | +7.5 % tok/s at 8K, +3.6 % at 32K (measured fixed arm, not Amdahl) |
+| Adaptive cap 3 → 4 (the policy actually proposed) | 4.42 % less time per token at 8K (measured) | – | +4.6 % tok/s at 8K; other contexts unverified |
 | The whole verify pass | 1.5× | – | +40 % at 32K as above — an upper bound that requires the host and GPU halves both to fall |
 | Draft cost (3.4 % share) | 2× | – | +1.7 % |
 | Rollback/trim (0.38 % share) | 2× | – | +0.2 % |
@@ -916,7 +918,8 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   read; not pure GPU wait), context-flat; an extra verify row costs 12.25 ms and
   buys 0.36–0.48 settled tokens; **fixed depths 1–4 reproduce the adaptive
   policy's 128-token output exactly, and fixed depth 4 is 6.97 % (8K) / 3.48 %
-  (32K) faster — an upper bound for an adaptive cap change, not its effect**;
+  (32K) faster — a different policy, not an upper bound; the adaptive cap-4 policy is
+  measured separately at −4.42 % (8K)**;
   the production depth cap is 3 (`n_mtp_layers`), not 5; depth 5 changes the
   output and is 23 % slower at 32K; 523 production entry points per verify cycle
   (13.07 per layer) are counted inside the capture call, with
@@ -995,8 +998,10 @@ scheduling (≈5 %) and depth/threshold tuning (3.5–7 %).
   canonical token lists **and** slot/ring state against the current policy at temperature 0;
   rollback and continuation tests unchanged; no memory regression. If any context shows a
   text difference, treat it as the depth-5 case and stop.
-- **Benchmark procedure:** the WP-1 driver, arms `adaptive,4`, 3 repeats per
-  context.
+- **Benchmark procedure:** the WP-1 driver, arms **`adaptive,cap4`** (both must show
+  `fixed: false` in the receipt's `arms_applied`), 3 repeats per context; `cap4` sets
+  `_omlx_mtp_depth = 4` with the controller still adaptive. The `4` arm is the *fixed*
+  policy and is only a comparison.
 - **Rollback:** restore `configure_mtp(True, n_mtp_layers)` / the controller cap.
 - **Non-goals:** depth 5; changing acceptance semantics, sampling, or numerics.
 
