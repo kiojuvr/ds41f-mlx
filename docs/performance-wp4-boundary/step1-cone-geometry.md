@@ -208,7 +208,10 @@ decode_s`, every emitted plan recorded).
 | reserved-cone | **3,870 cone** + 128 ordinary + 1 ordinary | 8.939 | **−2.87 %** |
 
 Every row carries the sha256 of its prepared token ids, and **both inputs matched across all
-three conditions**, so these are like-for-like comparisons (`compare_conditions.py`).
+three conditions**, so these are like-for-like comparisons (`compare_conditions.py`). That
+tool also refuses a file whose recorded condition is not the one its argument claims, and
+compares the whole output sequence rather than `zip`-truncating it, so an arm that stopped
+early counts as a difference (`test_compare_conditions.py`).
 
 So:
 - the cone really does run at 3,870 rows on a tap-free bulk, and it beats the same
