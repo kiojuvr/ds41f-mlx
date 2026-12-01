@@ -596,10 +596,14 @@ def time_phases(backend, client, request, run, passes=3) -> dict:
                             share_of_inside=round(total / cycles / inside, 4) if inside else None)
                  for name, total in sorted(timings.items(), key=lambda kv: -kv[1])}
 
+    # Chain-thread calls only: a prefetch-thread eval overlaps the main thread
+    # and must not be subtracted from _forward.
     async_model = sum(total for name, total in timings.items()
-                      if name.startswith('async_eval@') and name.endswith('__outside'))
+                      if name.startswith('async_eval@') and '@chain__outside' in name)
     async_in_block = sum(total for name, total in timings.items()
-                         if name.startswith('async_eval@') and name.endswith('__in_block'))
+                         if name.startswith('async_eval@') and '@chain__in_block' in name)
+    async_other = sum(total for name, total in timings.items()
+                      if name.startswith('async_eval@') and '@other__' in name)
     # Disjoint, main-thread terms only.  `__outside` means "outside a Block
     # frame", not "disjoint from the other phases" -- a projection outside Block
     # contains quantized_matmul outside Block, so those are not added.
@@ -623,17 +627,19 @@ def time_phases(backend, client, request, run, passes=3) -> dict:
         block_ms_per_cycle=round(timings.get('Block', 0.0) / cycles, 3),
         async_eval_model_ms_per_cycle=round(async_model / cycles, 3),
         async_eval_in_block_ms_per_cycle=round(async_in_block / cycles, 3),
+        async_eval_other_thread_ms_per_cycle=round(async_other / cycles, 3),
         block_exclusive_ms_per_cycle=round(
             (timings.get('Block', 0.0) - async_in_block) / cycles, 3),
         outside_exclusive_ms_per_cycle=round(outside_exclusive / cycles, 3),
         forward_residual_ms_per_cycle=round(residual / cycles, 3),
         residual_interpretable=(residual >= 0),
-        residual_note=('Block + model-side async_eval + the disjoint outside phases exceed '
-                       '_forward by %.3f ms/cycle; a negative residual means the phases '
-                       'overlap or the timer sees a region the denominator does not, so it '
-                       'must not be read as overhead' % over) if residual < 0 else
-                      'residual = _forward - Block - model-side async_eval - disjoint outside; '
-                      'async_eval inside a Block frame is a sub-term of Block',
+        residual_note=('Block + chain-thread model-side async_eval + the disjoint outside '
+                       'phases exceed _forward by %.3f ms/cycle; a negative residual means '
+                       'the phases overlap or the timer sees a region the denominator does '
+                       'not, so it must not be read as overhead' % over) if residual < 0 else
+                      'residual = _forward - Block - chain-thread model-side async_eval - '
+                      'disjoint outside; async_eval inside a Block frame is a sub-term of '
+                      'Block and other-thread async_eval is listed separately, not subtracted',
         by_phase=per_phase,
         overhead_note=('each wrapped call adds one perf_counter pair (~0.1-2 us depending on '
                        'nesting); the inside-capture time is measured in the same run'),

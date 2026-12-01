@@ -17,19 +17,21 @@ PROMPT = 2040
 TARGET = 2048
 
 
-def make_row(label, ms, cached, seq):
-    return dict(label=label, arm='adaptive', generated=64, cached_tokens=cached,
+def make_row(label, ms, cached, seq, generated=64):
+    return dict(label=label, arm='adaptive', generated=generated, cached_tokens=cached,
                 decode_ms_per_token=ms,
                 decode_tokens_per_s=(round(1000.0 / ms, 3) if ms else 0.0),
                 mean_rows=3.0, settled_per_chain=2.0, verify_chains=13,
                 backbone_per_chain_ms=70.0, submit_share_of_pass=0.4,
-                verify_captures=13, canonical_generated=list(seq),
+                verify_captures=13,
+                canonical_generated=(list(seq) if isinstance(seq, (list, tuple, range)) else seq),
                 stats=dict(accepts=8, rejects=1))
 
 
 def make_receipt(*, deltas=(0.8, 0.9, 1.0), attempts=8, failures=0,
                  seqs=None, cached=(PROMPT - 2, PROMPT - 2), target=TARGET,
-                 generation=64, interval=8, zero_time=False):
+                 generation=64, interval=8, zero_time=False, prompt=PROMPT,
+                 generated=64, canonical=None):
     rows = [make_row('warmup', 23.5, 0, range(64))]
     base = [23.0, 23.1, 23.2]
     pairs = []
@@ -39,12 +41,14 @@ def make_receipt(*, deltas=(0.8, 0.9, 1.0), attempts=8, failures=0,
         on = off - deltas[i]
         if zero_time:
             off = 0.0
-        rows.append(make_row(f'pair{i}-off', off, cached[0], range(64)))
-        rows.append(make_row(f'pair{i}-on', on, cached[1], seq))
+        rows.append(make_row(f'pair{i}-off', off, cached[0],
+                             list(range(generated)), generated))
+        rows.append(make_row(f'pair{i}-on', on, cached[1],
+                             seq if canonical is None else canonical, generated))
         pairs.append(dict(async_attempts=attempts, async_failures=failures,
                           valid=failures == 0 and attempts > 0))
     return dict(schema='ds41f.wp1.decode-step.v1', identity='test-identity',
-                prompt_tokens=PROMPT, target_prompt_tokens=target,
+                prompt_tokens=prompt, target_prompt_tokens=target,
                 generation=generation, repeats=0, arms=['adaptive'], rows=rows,
                 paired_async=dict(interval_layers=interval, pairs=pairs))
 
@@ -136,6 +140,35 @@ class E11SummaryTest(unittest.TestCase):
         context = self.ctx(self.summarise({'2k': receipt}, {'2k': make_meta()}))
         self.assertFalse(context['eligible'])
         self.assertEqual(context['pairs_eligible'], 0)
+
+    def test_short_generation_is_ineligible(self):
+        context = self.ctx(self.summarise({'2k': make_receipt(generated=1)},
+                                          {'2k': make_meta()}))
+        self.assertFalse(context['eligible'])
+        self.assertEqual(context['pairs_eligible'], 0)
+        self.assertIn('actual_generation', context['reason'])
+
+    def test_prompt_outside_tolerance_is_ineligible(self):
+        context = self.ctx(self.summarise(
+            {'2k': make_receipt(prompt=8192, cached=(8190, 8190))},
+            {'2k': make_meta()}))
+        self.assertFalse(context['eligible'])
+        self.assertIn('prompt_within_tolerance', context['reason'])
+
+    def test_non_list_tokens_are_invalid(self):
+        for bad in (1, 'abc'):
+            receipt = make_receipt(canonical=bad)
+            context = self.ctx(self.summarise({'2k': receipt}, {'2k': make_meta()}))
+            self.assertFalse(context['eligible'], bad)
+            self.assertEqual(context['pairs_eligible'], 0)
+            self.assertIn('token_lists', context['reason'])
+
+    def test_invalid_token_list_is_isolated(self):
+        broken = make_receipt(canonical=1)
+        result = self.summarise({'2k': make_receipt(), '8k': broken},
+                                {'2k': make_meta('2k'), '8k': make_meta('8k')})
+        self.assertTrue(self.ctx(result, '2k')['eligible'])
+        self.assertFalse(self.ctx(result, '8k')['eligible'])
 
     def test_missing_label_is_isolated(self):
         broken = make_receipt()

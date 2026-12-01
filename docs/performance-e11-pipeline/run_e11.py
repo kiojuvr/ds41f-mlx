@@ -139,6 +139,14 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                 and r['label'] != 'warmup']
         by_label = {r['label']: r for r in rows}
 
+        def token_list(row):
+            value = row.get('canonical_generated')
+            if not isinstance(value, list) or not value:
+                return None
+            if any(isinstance(t, bool) or not isinstance(t, int) for t in value):
+                return None
+            return tuple(value)
+
         def number(value):
             return (not isinstance(value, bool) and isinstance(value, (int, float))
                     and math.isfinite(value))
@@ -179,19 +187,28 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
                          for r in (off, on)):
                 record['reason'] = 'no verify cycles'
             else:
-                off_seq = tuple(off.get('canonical_generated') or [])
-                on_seq = tuple(on.get('canonical_generated') or [])
-                record['canonical_identical'] = (bool(off_seq) and off_seq == on_seq)
-                record['off_ms'] = off['decode_ms_per_token']
-                record['on_ms'] = on['decode_ms_per_token']
-                record['delta_pct'] = round(
-                    100.0 * (record['on_ms'] - record['off_ms']) / record['off_ms'], 3)
-                if not record['canonical_identical']:
-                    record['reason'] = 'canonical mismatch'
-                elif off['verify_chains'] != on['verify_chains']:
-                    record['reason'] = 'cycle mismatch'
+                off_seq = token_list(off)
+                on_seq = token_list(on)
+                record['off_generated'] = off.get('generated')
+                record['on_generated'] = on.get('generated')
+                if (off_seq is None or on_seq is None
+                        or len(off_seq) != off.get('generated')
+                        or len(on_seq) != on.get('generated')):
+                    record['reason'] = 'invalid token list'
+                elif off.get('generated') != GENERATION or on.get('generated') != GENERATION:
+                    record['reason'] = 'short generation'
                 else:
-                    record['eligible'] = True
+                    record['canonical_identical'] = off_seq == on_seq
+                    record['off_ms'] = off['decode_ms_per_token']
+                    record['on_ms'] = on['decode_ms_per_token']
+                    record['delta_pct'] = round(
+                        100.0 * (record['on_ms'] - record['off_ms']) / record['off_ms'], 3)
+                    if not record['canonical_identical']:
+                        record['reason'] = 'canonical mismatch'
+                    elif off['verify_chains'] != on['verify_chains']:
+                        record['reason'] = 'cycle mismatch'
+                    else:
+                        record['eligible'] = True
             pair_records.append(record)
         context['pairs'] = pair_records
         context['pairs_measured'] = sum(1 for p in pair_records if p['delta_pct'] is not None)
@@ -205,10 +222,18 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
         all_rows = [r for p in pair_records for r in (by_label.get(f"pair{p['pair']}-off"),
                                                      by_label.get(f"pair{p['pair']}-on"))
                     if r is not None]
+        tolerance = max(64, round(target * 0.02))
         checks = dict(
             run_succeeded=run_ok,
             target_prompt=raw.get('target_prompt_tokens') == target,
+            prompt_within_tolerance=(isinstance(prompt_tokens, int)
+                                     and abs(prompt_tokens - target) <= tolerance),
             generation_64=raw.get('generation') == GENERATION,
+            actual_generation=bool(all_rows) and all(
+                r.get('generated') == GENERATION for r in all_rows),
+            token_lists=bool(all_rows) and all(
+                token_list(r) is not None and len(token_list(r)) == r.get('generated')
+                for r in all_rows),
             interval_8=paired.get('interval_layers') == INTERVAL,
             three_pairs=(len(pair_records) == PAIRS
                          and all(p['reason'] != 'missing arm' for p in pair_records)),

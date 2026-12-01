@@ -56,9 +56,10 @@ Per-pair deltas (median → context value):
 - **Measured:** the outside-capture wall time falls from ≈47–49 ms to ≈11–12 ms
   and the pass total (`backbone_ms` per chain) falls 73.5→69.0 / 79.9→74.9 /
   77.6→72.5 / 78.0→73.5 ms, while the token stream is unchanged.
-- **Off/on phase split (mechanism check):** the same `--time-phases`
-  instrumentation on the same 8K prompt, once without and once with `async_eval`
-  every 8 layers (the paired installer). 150 captures per arm.
+- **Off/on phase split (separate-process comparison):** two separate processes,
+  one per arm, same 8,182-token prompt, `--time-phases`, 150 captures each; the on
+  arm runs with `--layer-async-every 8` from before its warm-up. This is a
+  mechanism check, not the within-process paired measurement above.
 
   | Phase (ms/cycle) | off | on |
   | --- | ---: | ---: |
@@ -71,15 +72,17 @@ Per-pair deltas (median → context value):
   | pass total (`backbone_ms`/chain) | 79.60 | 74.73 |
   | `decode_ms_per_token` | 35.77 | 33.81 |
 
-  **What it establishes:** the win is not "less Engram work". The intervention
-  *adds* 38.57 ms of evals inside the capture, the model's own engram eval
-  *falls* from 18.83 to 11.86 ms, the outside wait falls 49.11→11.97 ms, and the
-  pass total still falls 79.60→74.73 ms (−6.1 %; decode −5.5 % in this check).
-  That is consistent with the added evals overlapping/absorbing encode work the
-  path already pays, not with removing it.
-  **What it does not establish:** the host-graph-encoding versus GPU-backpressure
-  split inside those evals — a host timer cannot separate them — and this split
-  is one prompt, one process per arm, 128 tokens.
+  **What it shows:** the win is not "less Engram work". The intervention *adds*
+  38.57 ms of evals inside the capture, the model's own engram eval *falls* from
+  18.83 to 11.86 ms, the outside wait falls 49.11→11.97 ms, and the pass total
+  still falls 79.60→74.73 ms (−6.1 %; decode −5.5 % in this check). The direction
+  is consistent with the added evals absorbing/overlapping encode work the path
+  already pays, not with removing it.
+  **What it does not show:** GPU overlap (the host `perf_counter` cannot observe
+  GPU execution), the host-encoding versus GPU-backpressure split inside those
+  evals, or that the two separate processes are otherwise identical — the on arm
+  is active from warm-up, so compile/cache warmth differs. The speed claim rests
+  on the within-process paired matrix, not on this split.
 
 ## Gate status
 
