@@ -42,7 +42,7 @@ def summarise(rows):
         index, side = label.rsplit('-', 1)
         pairs.setdefault(index, {})[side] = r
 
-    paired, failed = [], []
+    paired, failed, complete = [], [], []
     for index in sorted(pairs):
         sides = pairs[index]
         off, on = sides.get('off'), sides.get('on')
@@ -58,6 +58,8 @@ def summarise(rows):
             failed.append(dict(pair=index, reason='side_swap',
                                off_copy=off.get('copy_enabled'), on_copy=on.get('copy_enabled')))
             continue
+        if 'canonical' in off and 'canonical' in on:
+            complete.append((off, on))
         paired.append(dict(
             pair=index,
             delta_pct=round(100.0 * (on['ms_per_token'] - off['ms_per_token'])
@@ -84,9 +86,11 @@ def summarise(rows):
         median_delta_eligible_pct=(round(statistics.median(p['delta_pct'] for p in eligible), 3)
                                    if eligible else None),
         paired=paired,
-        canonical_identical=(len({tuple(r['canonical']) for r in off_rows + on_rows
-                                  if 'canonical' in r}) == 1)
-        if any('canonical' in r for r in off_rows + on_rows) else None,
+        # Only pairs where BOTH arms succeeded and carry a canonical column can
+        # say anything about output equality; a surviving half is not evidence.
+        canonical_identical=(len({tuple(r['canonical']) for pair in complete
+                                  for r in pair}) == 1) if complete else None,
+        canonical_pairs_compared=len(complete),
         cached_tokens_by_arm={r['label']: r.get('cached_tokens') for r in rows})
 
 

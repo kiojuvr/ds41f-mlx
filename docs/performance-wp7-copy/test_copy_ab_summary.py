@@ -56,6 +56,19 @@ def case_incomplete_and_swap():
     assert s2['pairs_measured'] == 0 and s2['failed'][0]['reason'] == 'side_swap', s2
 
 
+def case_no_complete_pairs():
+    # One pair, off succeeds and on fails: there is no comparison, so output
+    # equality is unverified (None), not True from the surviving arm.
+    rows = [arm('p0-off', 24.0, 79), arm('p0-on', 0, 0, status=503, copy=True)]
+    s = summarise(rows)
+    assert s['pairs_measured'] == 0, s
+    assert s['canonical_identical'] is None, s
+    assert s['canonical_pairs_compared'] == 0, s
+    # A complete pair still reports equality.
+    ok = summarise([arm('p0-off', 24.0, 79), arm('p0-on', 21.7, 79, copy=True)])
+    assert ok['canonical_identical'] is True and ok['canonical_pairs_compared'] == 1, ok
+
+
 def case_all_fail():
     rows = [arm('p0-off', 0, 0, status=500), arm('p0-on', 0, 0, status=503, copy=True)]
     s = summarise(rows)

@@ -57,7 +57,11 @@ Pairing is a pure function (`summarise`) with regression tests
 (`test_copy_ab_summary.py`): a pair is measured only when both arms returned HTTP
 200 *and* the off arm really had copying disabled; a one-sided failure is counted
 in `pairs_failed` and never matched with another pair's arm, and the successful
-pairs are still summarised when one request fails.
+pairs are still summarised when one request fails. Output equality follows the
+same rule — it is computed only over pairs where **both** arms succeeded and
+carry a canonical column, and is `None` when no such pair exists, so "unverified"
+is distinguishable from "equal" (`canonical_pairs_compared` says how many pairs
+were compared).
 
 All six arms have 13 verify cycles, **mean verify width 4.0**, 2.923 accepted
 drafts per cycle and 4.077 canonical tokens per cycle, with the same canonical
