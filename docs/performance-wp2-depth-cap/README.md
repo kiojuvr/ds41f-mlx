@@ -51,6 +51,24 @@ while cycles rose by 3 — even though the output stayed identical. The differen
 must be in the proposals at the wider block, not in the target's choice. Full
 tables and the per-context checks are in [`g3/README.md`](g3/README.md).
 
+## Fixed width 4 — the other depth policy at the two extremes
+
+WP-1 measured a fixed width 4 at 8K/32K (−6.97 %/−3.48 % against cap 3). The
+complementary report ([fixed-width/README.md](fixed-width/README.md)) measures the
+two extremes with the same driver and the same identity check: **+2.68 % at 2K and
++9.50 % at 128K**, with identical 128-token output at both. So fixed 4 wins only
+at 8K/32K and loses at both ends, while the adaptive cap-4 policy wins only at 8K.
+
+| Context | 2K | 8K | 32K | 128K |
+| --- | ---: | ---: | ---: | ---: |
+| fixed 4 vs cap 3 | **+2.68 %** | **−6.97 %** | **−3.48 %** | **+9.50 %** |
+| adaptive cap 4 vs cap 3 | +2.27 % | −4.55 % | +1.46 % | +5.70 % |
+
+**No single width policy wins everywhere**, and cap 3 is the only one that is
+never much worse. The depth dimension is closed for policy purposes; the
+production cap 3 stays, and the 8K/32K fixed-width wins are a per-workload tuning
+fact, not a deployable policy.
+
 ## What it means for the roadmap
 
 - **Rejected as a blanket change.** A raise would be −4.55 % at 8K and +2.27 % /

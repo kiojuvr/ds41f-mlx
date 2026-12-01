@@ -1,0 +1,197 @@
+{
+  "schema": "ds41f.wp2.fixed-width.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "contexts": [
+    {
+      "label": "2k",
+      "target_tokens": 2048,
+      "prompt_tokens": 2040,
+      "arms": {
+        "adaptive": {
+          "runs": 3,
+          "ms_per_token_median": 38.754,
+          "tokens_per_s_median": 25.804,
+          "mean_rows": 3.069,
+          "settled_per_chain": 2.207,
+          "cycles": 58.0,
+          "pass_ms_mean": 75.374,
+          "submit_share_mean": 0.3857,
+          "accepts_mean": 68.0,
+          "rejects_mean": 29.0
+        },
+        "4": {
+          "runs": 3,
+          "ms_per_token_median": 39.792,
+          "tokens_per_s_median": 25.131,
+          "mean_rows": 5.0,
+          "settled_per_chain": 2.844,
+          "cycles": 45.0,
+          "pass_ms_mean": 97.794,
+          "submit_share_mean": 0.3662,
+          "accepts_mean": 81.0,
+          "rejects_mean": 37.0
+        }
+      },
+      "delta_ms_per_token_pct": 2.678,
+      "delta_ms_per_token_abs": 1.038,
+      "canonical_identical_across_arms": true,
+      "canonical_identical_within_arm": {
+        "adaptive": true,
+        "4": true
+      },
+      "checks": {
+        "run_succeeded": true,
+        "both_arms_present": true,
+        "procedure_repeats": true,
+        "expected_runs": true,
+        "arms_requested": true,
+        "arms_fixed": true,
+        "captures_match_cycles": true,
+        "cache_condition_uniform": true,
+        "cache_edge": true,
+        "procedure_generation": true,
+        "generated_length": true,
+        "target_prompt": true,
+        "canonical_identical_across_arms": true,
+        "within_arm_stable": true
+      },
+      "eligible": true,
+      "reason": null,
+      "run": {
+        "status": "finished",
+        "exit_code": 0,
+        "timed_out": false,
+        "wall_s": 185.6,
+        "peak_rss_mb": 19108.3,
+        "log": "artifacts/wp2-fixed4-runs/20261201T115510Z/2k.log"
+      },
+      "raw": {
+        "file": "artifacts/wp2-fixed4/2k.json",
+        "sha256": "ca8bc8999473b478e22beb9b4be18dd67b85ef92a29fe1983ff110d187cdf99b"
+      },
+      "gen_tokens": 128,
+      "repeats": 3,
+      "cached_tokens": [
+        2038
+      ],
+      "arms_applied": {
+        "adaptive": {
+          "requested": 3,
+          "fixed": false
+        },
+        "4": {
+          "requested": 4,
+          "fixed": true
+        }
+      },
+      "canonical_lengths": [
+        128
+      ]
+    },
+    {
+      "label": "128k",
+      "target_tokens": 131072,
+      "prompt_tokens": 132864,
+      "arms": {
+        "adaptive": {
+          "runs": 3,
+          "ms_per_token_median": 42.145,
+          "tokens_per_s_median": 23.727,
+          "mean_rows": 3.107,
+          "settled_per_chain": 2.286,
+          "cycles": 56.0,
+          "pass_ms_mean": 77.515,
+          "submit_share_mean": 0.3858,
+          "accepts_mean": 70.0,
+          "rejects_mean": 26.0
+        },
+        "4": {
+          "runs": 3,
+          "ms_per_token_median": 46.15,
+          "tokens_per_s_median": 21.669,
+          "mean_rows": 5.0,
+          "settled_per_chain": 2.723,
+          "cycles": 47.0,
+          "pass_ms_mean": 99.594,
+          "submit_share_mean": 0.3671,
+          "accepts_mean": 79.0,
+          "rejects_mean": 38.0
+        }
+      },
+      "delta_ms_per_token_pct": 9.503,
+      "delta_ms_per_token_abs": 4.005,
+      "canonical_identical_across_arms": true,
+      "canonical_identical_within_arm": {
+        "adaptive": true,
+        "4": true
+      },
+      "checks": {
+        "run_succeeded": true,
+        "both_arms_present": true,
+        "procedure_repeats": true,
+        "expected_runs": true,
+        "arms_requested": true,
+        "arms_fixed": true,
+        "captures_match_cycles": true,
+        "cache_condition_uniform": true,
+        "cache_edge": true,
+        "procedure_generation": true,
+        "generated_length": true,
+        "target_prompt": true,
+        "canonical_identical_across_arms": true,
+        "within_arm_stable": true
+      },
+      "eligible": true,
+      "reason": null,
+      "run": {
+        "status": "finished",
+        "exit_code": 0,
+        "timed_out": false,
+        "wall_s": 360.5,
+        "peak_rss_mb": 56455.9,
+        "log": "artifacts/wp2-fixed4-runs/20261201T115510Z/128k.log"
+      },
+      "raw": {
+        "file": "artifacts/wp2-fixed4/128k.json",
+        "sha256": "4ee9004a20938679d20c975f65c18ae606b03548c5e9e0514f7bcaa2004f6454"
+      },
+      "gen_tokens": 128,
+      "repeats": 3,
+      "cached_tokens": [
+        132862
+      ],
+      "arms_applied": {
+        "adaptive": {
+          "requested": 3,
+          "fixed": false
+        },
+        "4": {
+          "requested": 4,
+          "fixed": true
+        }
+      },
+      "canonical_lengths": [
+        128
+      ]
+    }
+  ],
+  "method": "one process per context, WP-1 driver, arms adaptive,4 (adaptive = cap 3 adaptive; 4 = fixed width 4), 3 repeats, 128 greedy tokens, temperature 0; the driver warm-up publishes the paired frontier every measured row restores",
+  "aggregation": "ms/token, tok/s: median over the 3 repeats; rows, settled/pass, pass ms, submit share, accepts/rejects: mean over the 3 repeats; delta: median fixed-4 versus median adaptive",
+  "outcome": {
+    "fixed4_faster_on": [],
+    "fixed4_slower_on": [
+      "2k",
+      "128k"
+    ],
+    "rule": "fixed4_faster_on lists contexts where the fixed-4 arm had a lower median decode_s per token than the adaptive cap-3 arm on the same prompt while both arms produced the same canonical sequence"
+  },
+  "validity": {
+    "eligible_contexts": [
+      "2k",
+      "128k"
+    ],
+    "ineligible_contexts": [],
+    "rule": "a context is eligible only when its run metadata records a finished run with exit 0 and no timeout, the two arms carry the requested widths and flags (adaptive = 3 drafts, not fixed; fixed = 4 drafts, fixed), the procedure ran 3 repeats with 3 runs per arm, the receipt targeted the label's prompt length and generated 128 tokens in every row and canonical list, every measured row has verify_captures == verify_cycles > 0 and cached_tokens == prompt_tokens - 2, and the canonical sequence is identical across arms and repeats"
+  },
+  "scope": "canonical output identity and decode_s per settled token only. Slot/ring state at the common frontier is NOT compared here, and continuation turns are not tested. Peak RSS is per context process."
+}

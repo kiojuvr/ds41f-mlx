@@ -99,28 +99,50 @@ synchronisation follow it and land in `chain_ms_total` / `residency_ms`. What th
 resides in (per-token `next()`, settlement, rollback, host reads) is still not decomposed,
 so that half is a location, not yet a cause.
 
+## The fill width is the verify width, not an independent knob
+
+The copy proposal is the verify block, at the width the chain was built with:
+
+- `_context_copy_drafts` (`batch_generator.py:4006-4028`, installed payload)
+  takes `depth = state.controller.cur` (or `state.depth` without a controller),
+  returns `[]` when `depth != state.depth`, and calls
+  `context_copy.propose(anchor, depth)` — and `propose` emits at most `depth`
+  tokens (`if end + 1 + depth > len(self.ids): continue`).
+- `state.depth` is stamped by `_resolve_mtp_chain_depth`, which clamps
+  `_omlx_mtp_depth` to `[1, 8]`; the native drafter separately caps its own
+  drafts at `dspark_block_size = 5`, and production stamps depth 3
+  (`n_mtp_layers`).
+
+So the fill cannot be widened without widening the verify block. The **installed
+0.7.0 payload has no wider path**: the chain depth clamps at 8 and the native
+drafter caps at the measured DSpark block of 5. Upstream `#5779` (same
+`batch_generator.py`, 0.7.3-dev per the roadmap's §6 assessment) declares a
+**16-row verify cap** precisely so a verbatim copy can fill 15 tokens, together
+with row-wise Engram projection and verify-block rounding — so the 15-token fill
+is an **upstream port**, not a local knob, and it changes verify geometry and
+numerics. The **−8.318 %** above is already the production-width copy path
+(`context_copy.ENABLED = True`), so the lever that remains today is
+**incidence**.
+
 ## What it does not establish
 
-- **What "current width" means for a fill change.** The installed
-  `_context_copy_drafts` passes `state.controller.cur` to `propose(...)`, **not**
-  `dspark_block_size`, and refuses to copy when `depth != state.depth`. So the
-  comparison basis is *the width the current policy actually proposed on that
-  pass*, and a wider-fill experiment must say which knob it turns: the copy
-  proposal width only, or the native controller too. The earlier text's
-  "current 5-token fill" was wrong about the production comparison condition.
-- **How much a wider fill would add** — unmeasured, and it is a numerical change
-  until proven (a different verify width can change target logits; depth 5 is the
-  counterexample).
+- **Whether a wider copy block would pay** — unmeasured, and it is a numerical
+  change until proven (a different verify width can change target logits; depth
+  5 is the counterexample). In the installed payload its ceiling is 8; 15 needs
+  the upstream 16-row verify port.
 - **The end-to-end gain on a real agent session**, where copied tokens are a
   fraction of a turn that also contains new text.
 - **The prompt/turn mix of the primary workload.** Three synthetic turns are a
   positive control, not a distribution.
 
-## Next (step 1, gated on this)
+## Next (step 1, revised by the width bound)
 
-Widen the copy fill to the upstream 15-token width and measure the same
-verbatim turn. Acceptance: on **copy-bearing turns only**, the canonical token
-sequence **and** the target/ring slot state must equal the current 5-token fill at
-temperature 0 — the depth-5 result shows acceptance alone does not imply that. A
-difference stops the change; a match turns this into the first measured
-pass-elimination win.
+Measure **incidence at the production width** on representative agentic turns
+(re-emitting a file, applying a rename, echoing a tool result): the counter path
+is already enabled, so a higher incidence is the only way this lever grows. The
+width change is no longer step 1: in the installed payload it would be a
+chain-depth change (≤ 8) on copy-bearing turns, and the 15-token version is an
+upstream port. Either is gated by canonical tokens **and** target/ring slot
+state on the turns where copies occur (depth 5 is the counterexample to
+acceptance alone implying identity). If incidence is high, that gate is the next
+decision; if it is low, the candidate is priced out.

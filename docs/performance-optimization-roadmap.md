@@ -36,13 +36,13 @@ the older record is not rewritten.
    synchronising host read and GPU execution, and is **not decomposed**. One extra verify
    row costs **12.25 ms**
    while buying 0.36–0.48 settled tokens. A paired experiment shows submission scheduling
-   recovers ≈5 %. Depth tuning is **context-dependent**: fixed depth 4 is 7.0 % faster per
-   token at 8K and 3.5 % at 32K, but the *adaptive* cap-4 policy is 4.55 % faster at 8K and
-   **slower at 2K (+2.27 %), 32K (+1.46 %) and 128K (+5.70 %)**, with an identical
-   128-token sequence at every length ([WP-2 G3](performance-wp2-depth-cap/g3/README.md)).
-   "Raise the cap" is therefore **rejected as a blanket change**: the production cap 3 stays,
-   and the step-0 −4.42 % is one context, not a session effect. Depth 5 changes the output
-   and is slower at 32K. See §5.2.
+   recovers ≈5 %. Depth tuning is **fully context-dependent**: fixed depth 4 is 7.0 %/3.5 %
+   faster per token at 8K/32K but **+2.68 % at 2K and +9.50 % at 128K**
+   ([fixed width](performance-wp2-depth-cap/fixed-width/README.md)), while the *adaptive*
+   cap-4 policy is 4.55 % faster at 8K but +2.27 / +1.46 / +5.70 % at 2K / 32K / 128K
+   ([G3](performance-wp2-depth-cap/g3/README.md)); every comparison is output-identical.
+   Neither depth policy is consistent, so the production cap 3 stays. Depth 5 changes the
+   output and is slower at 32K. See §5.2.
 2. **Cold prefill dominates time to first token, and its cost is work volume.**
    `prefill_handoff_s` is **98.6–99.9 % of cold TTFT** (2,287 prompt tokens:
    5.73 s; 31,032: 43.10 s; 184,988: 261 s). Throughput is 403.7 / 426.3 tok/s at
@@ -77,7 +77,7 @@ rollback is 0.35–0.43 %, and the attention kernel is 7.7 % of a cone-mode pref
 
 | Rank | Opportunity | Evidence | Expected end-to-end effect | Confidence |
 | --- | --- | --- | --- | --- |
-| 1 | **Widen and adopt the verbatim context-copy fill** (upstream `#5779`) — when the output repeats the input, the copy path replaces native drafting. | WP-7: the same verbatim request with copy off/on in two cache-matched pairs gives **−8.318 % per token** with identical canonical output, 13 cycles and mean verify width 4.0; the verify capture is unchanged (−0.7 ms), native drafting falls 25.6 ms and per-token work outside the chain falls 80.2 ms. Incidence counter: 29 of 53 tokens copied on a verbatim re-output, 1 of 6 on a rename edit, 0 on new code. | **−8.3 % per token on copy-bearing turns** (measured); the session effect is set by the prompt mix, which is **unmeasured** | Medium on a copy-bearing turn; Low on the session |
+| 1 | **Use the verbatim context-copy path where the output repeats the input** — the copy path replaces native drafting and is already enabled at the verify width. | WP-7: the same verbatim request with copy off/on in two cache-matched pairs gives **−8.318 % per token** with identical canonical output, 13 cycles and mean verify width 4.0; the verify capture is unchanged (−0.7 ms), native drafting falls 25.6 ms and per-token work outside the chain falls 80.2 ms. Incidence counter: 29 of 53 tokens copied on a verbatim re-output, 1 of 6 on a rename edit, 0 on new code. The fill is the verify width (`_context_copy_drafts` requires `depth == state.depth`; installed 0.7.0 clamps at 8 and the native block is 5), so a 15-token fill needs upstream `#5779`'s 16-row verify cap, an upstream port rather than a local knob. | **−8.3 % per token on copy-bearing turns** (measured at the production width); the session effect is set by the prompt mix, which is **unmeasured** | Medium on a copy-bearing turn; Low on the session |
 | 2 | **Reduce per-pass host work** — a pass spends **26–40 ms in graph submission** (~0.77 ms per layer), with ~13 counted production entry points per layer and more MLX ops inside them. Fusing or removing submission work attacks 37–41 % of the pass. | WP-1 submit/sync split (§5.2), dispatch inventory; §5.1a attention glue. | **Decode up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2 → +20 % on the pass); measured share, no prototype yet. | Medium |
 | 3 | **Extend the decoder cone below the 8,322-token boundary** — every prompt under it runs all 40 layers over every row, while the first append just above it gets the cone. The boundary is a planner constant (`count ≥ 8,192` plus the 128-row tap reservation), not a measured cost property. | §5.1 work profile, threshold scan and flat µs per row-layer; WP-4: the 8,320 bulk cone executes when tap-separated (13.99 s vs 18.75 s, 1.34×) but differs from the ordinary path in **21/283 cache slots** (layers 22–39 slot 1 = target local KV window, plus the 3 draft rings); at 4,000 tokens the tail reservation costs +2.65 % and the cone saves −5.38 % within the same structure (net **−2.87 %**), and the **output diverges** from the current path. | 1.34× on the tap-separated bulk (measured at 8,190 rows) — **already delivered by the production gate above 8,322**; below it the measured net is −2.87 % at 4K and exactness is open, so the remaining opportunity is small until a state-exact cone exists. | Medium (arithmetic), Low (exactness) |
 
@@ -119,39 +119,36 @@ does. Region timers put the saving in **native drafting (−25.6 ms)** and in th
 work inside `decode_s` outside the chain (−80.2 ms)**, with the verify capture unchanged
 (−0.7 ms). The earlier 1.25× compared different requests, the earlier −9.16 % used a
 warm-up-less first pair, and the earlier "`copy_proposed = 0` in all 16 baseline requests"
-was a corpus artifact; all three are withdrawn. Whether a wider fill adds more is
-unmeasured, and the session-level gain is set by the prompt mix.
+was a corpus artifact; all three are withdrawn. A wider fill is not an independent
+knob — the fill equals the verify width (`_context_copy_drafts` requires
+`depth == state.depth`; the installed payload clamps at 8 and the native drafter caps at
+the 5-token block), so a 15-token fill is an upstream port of `#5779`'s 16-row verify cap,
+not a local setting. The session-level gain is set by the prompt mix, which is unmeasured.
 **(2) per-pass work reduction** (bounded: halving the ≈30 ms host half is ≈ +19 %);
 **(3) a sub-8,322 cone**, whose remaining net is −2.87 % at 4K and whose state differs from
-the ordinary path; **(4) scheduling (≈5 %)**. The depth cap is not on this list: the G3
-matrix measured it slower at 2K, 32K and 128K
-([WP-2](performance-wp2-depth-cap/g3/README.md)).
+the ordinary path; **(4) scheduling (≈5 %)**. The depth policies are not on this list:
+the G3 matrix measured the cap raise slower at 2K, 32K and 128K, and the fixed-width arm is
+slower at 2K (+2.68 %) and 128K (+9.50 %) — no constant width wins at four lengths
+([WP-2](performance-wp2-depth-cap/fixed-width/README.md)).
 
 ### 1.3 Recommended first implementation task
 
-The G3 matrix removed the depth cap from the implementable list, and the copy path is
-already enabled in the installed payload (`context_copy.ENABLED = True`), so the first
-implementation is **WP-7 step 1 — widen the copy fill** from the width the current policy
-proposes to the upstream 15-token width ([report](performance-wp7-copy/README.md)). It is the
-only measured per-token elimination (−8.3 % on copy-bearing turns), and the change is small:
-one knob in the installed `context_copy` / draft path.
+The copy path is already enabled at the production verify width, and its fill cannot be
+widened without the upstream 16-row verify port (`#5779`), so copy is a **measurement**
+(incidence) now, not the first implementation. Both depth policies are measured at four
+lengths and neither is consistent (§8 WP-2). The first implementation is **WP-3 — reduce
+per-pass host work**: the submission half is 37–41 % of every verify pass and sits on the
+critical path (injected host work appears 1:1 in wall time), so halving it is ≈ +19 % decode,
+and the 523 counted entry points per cycle say where to look. Its gate is byte-identical
+logits and slots, because every candidate there moves a dispatch boundary or a reduction
+order; prefer an upstream mechanism (MLX `#4796`-style qqmm, merged HC dispatches) over a
+local kernel.
 
-Gate: on copy-bearing turns, the canonical token sequence **and** the target/ring slot state
-must equal the current fill at temperature 0. The depth-5 result shows that acceptance alone
-does not imply equal logits across verify widths, and the 4K cone shows that a target-side
-local KV window difference can change tokens. A difference stops the change; a match makes
-this the first measured per-token elimination win.
-
-One cheap measurement runs alongside it and decides the next item: **fixed width 4 at 2K and
-128K** with the same canonical-identity check. The fixed arm is the best measured width policy
-at 8K/32K (−6.97 %/−3.48 % against cap 3; absolute values in the WP-1 table) but is
-unmeasured at the two extremes, where the adaptive cap-4 policy regressed; if it holds, the
-width becomes a per-workload choice, not a constant cap.
-
-**WP-3** (per-pass host work) remains the largest *reachable* decode item on paper — the host
-half is ≈30 ms/pass and on the critical path, so halving it is ≈ +19 % — but it has no
-prototype. It is the next investigation after the exactness gate, not the first
-implementation.
+What runs alongside it: **copy incidence** at the production width — the only measured
+elimination (−8.3 % per copy-bearing token) and the quantity that decides whether a wider
+verify block is worth porting. The prefill cone remains blocked on exactness: its remaining
+net below the gate is −2.87 % at 4K, and the 1.34× on the 8,194–8,321 band is already
+delivered by the production gate.
 
 ### 1.4 Important risks and unresolved uncertainties
 
@@ -701,7 +698,7 @@ inference — and stating the conditional for each row:
 | Cold prefill (99.7 % of TTFT) | 1.3× | 43.50 s → 33.5 s (−23 %) | – |
 | The sub-8,322 all-ordinary path (40 → ~23 row-layers/token), 4K–8.3K only | **1.36× on prefill (measured at the boundary)** | 19.49 s → **~14.3 s at 8,308 (−26.7 %)** applying the measured step; ~1.3–1.4× at 4K is an extrapolation; no estimate for 2K (detach offset negative) | – |
 | The verify pass (85.8 % of `decode_s` at 32K, 79.7 % at 200K) | 1.5× | – | 26.85 → 37.6 tok/s (+40 %) at 32K; 22.69 → 30.9 (+36 %) at 200K |
-| Fixed depth 4 instead of the adaptive policy (a different policy, not an upper bound) | 6.97 % / 3.48 % less time per token at 8K / 32K | – | +7.5 % tok/s at 8K, +3.6 % at 32K (measured fixed arm, not Amdahl; unmeasured at 2K/128K) |
+| Fixed depth 4 instead of the adaptive policy (a different policy, not an upper bound) | 6.97 % / 3.48 % less time per token at 8K / 32K, but **+2.68 % at 2K and +9.50 % at 128K** (measured) | – | +7.5 % tok/s at 8K, +3.6 % at 32K, −2.6 % at 2K, −8.7 % at 128K; no constant policy |
 | Adaptive cap 3 → 4 (the policy actually proposed) | **−4.55 % at 8K, but +2.27 / +1.46 / +5.70 % slower at 2K / 32K / 128K** (G3, 3 repeats, identical output) | – | +4.8 % tok/s at 8K only; **rejected as a policy** |
 | The whole verify pass | 1.5× | – | +40 % at 32K as above — an upper bound that requires the host and GPU halves both to fall |
 | Draft cost (3.4 % share) | 2× | – | +1.7 % |
@@ -889,7 +886,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 
 | Candidate | Bottleneck | Evidence | Applicability | Expected end-to-end impact | Implementation scope | Correctness risk | Compatibility risk | Maintenance | Validation | Confidence | Recommendation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **E1. Raise the adaptive depth cap from 3 to 4** | Production caps depth at 3; the DSpark block is 5 | **WP-2 measured the policy at four lengths** ([G3](performance-wp2-depth-cap/g3/README.md)): −4.55 % per token at 8K, **+2.27 / +1.46 / +5.70 % slower at 2K / 32K / 128K**, identical 128-token output at every length over 3 repeats. The fixed depth-4 arm (−6.97 %/−3.48 % at 8K/32K) is a different policy: best measured at those two contexts, unmeasured at 2K/128K | Official V4.1 DSpark, M3, no hardware gating | **Rejected as a blanket change**: +4.8 % tok/s at 8K only, a loss at the long-context lengths the workload uses | `mtp_lifecycle.py:448` depth argument, or `AcceptanceDepthController` cap | Low: proposal count only; identity held on all four prompts | None observed | Small, upstream-aligned | G3 matrix (done); a conditional design needs a per-workload signal plus slot/ring identity | Medium | **Rejected (WP-2); keep cap 3** |
+| **E1. Raise the adaptive depth cap from 3 to 4** | Production caps depth at 3; the DSpark block is 5 | **WP-2 measured the policy at four lengths** ([G3](performance-wp2-depth-cap/g3/README.md)): −4.55 % per token at 8K, **+2.27 / +1.46 / +5.70 % slower at 2K / 32K / 128K**, identical 128-token output at every length over 3 repeats. The fixed depth-4 arm is a different policy and is now measured at all four lengths: −6.97 %/−3.48 % at 8K/32K but **+2.68 % at 2K and +9.50 % at 128K**, so it is a tuning fact, not a consistent policy | Official V4.1 DSpark, M3, no hardware gating | **Rejected as a blanket change**: +4.8 % tok/s at 8K only, a loss at the long-context lengths the workload uses | `mtp_lifecycle.py:448` depth argument, or `AcceptanceDepthController` cap | Low: proposal count only; identity held on all four prompts | None observed | Small, upstream-aligned | G3 matrix (done); a conditional design needs a per-workload signal plus slot/ring identity | Medium | **Rejected (WP-2); keep cap 3** |
 | **E2. Reduce per-pass host work** (fewer dispatches / lower-overhead submission) | The 40-layer pass that dominates decode; a one-row pass is already 58–80 ms inside the P6 path | WP-1 split (§5.2): 25.1–39.9 ms inside the capture call per pass, 35–40 % of it; 523 counted entry points per verify cycle (13.07/layer); §5.1a attention glue > attention kernel | All decode; also prefill tails | **Up to ~1.2×** if half the submission time is removed (0.39 share ÷ 2), measured share | Depends on WP-1: fewer kernels per layer (fuse activation-quantise into the projection via MLX `#4796` qqmm; merge HC dispatches), or a lower-overhead per-layer call path | Medium-high: any fusion must preserve the pinned reduction order, E8M0 rounding and `pre_woa` boundary | None expected if numerics are byte-identical | Medium: prefer upstream implementations over new local kernels | Byte-identical logits/cache slots on a live request + decode tok/s | Low–medium | **Investigate first (WP-1)** |
 | **E3. Extend the decoder cone below the 8,192-row gate** (or make the tap reservation stop pushing the bulk append under it) | All-ordinary first append below 8,322 prompt tokens against a cone append above it, at a flat 58.7–68.3 µs per row-layer; measured 40.0 row-layers/token at 2,287 and 8,308 versus 20.7–21.4 at the three long points | §5.1 work profile + threshold scan; `tools/bench_target_prefill.py --p6-ab` already exercises the completing-cone topology | Official FP8 prefill, M3 | **Measured 1.36× at the boundary** (17.74 → 13.01 s for one token at 8,322, WP-4 step 0, 2 repeats each); ~1.3–1.4× at 4K is an extrapolation of the same mechanism; no estimate at 2K, where the existing cone's `count − 2,541` detach start is negative | `p6_append.P6AppendPlanner` segment policy + cone generation for ordinary ranges; DSpark tap tail reservation | **High**: completing-cone state, raw-window seeding, tap coverage and image masks are all involved; the DwarfStar donor policy excludes DSpark/Vision | None to the API; risk is a silent state error | High complexity, local ownership | Exact cache-slot bytes vs current path at several lengths + prefill tok/s + continuation correctness | Medium (opportunity), Low (that a given cone is exact) | **Open, blocked on numerics** — a forced cone on the tap-separated 8,190-row bulk executes at 1.34× (13.99 vs 18.75 s) but differs in 21/283 slots: layers 22–39 slot 1 (target attention local KV window) and the 3 draft rings; encoders and layers 20–21 are bit-identical. The 4K band is also blocked by the `Tap` wrapper |
 | **E4. Attention surrounding work in prefill** | On a **cone-mode probe plan**, `Attention` = 20.7 % of the wrapped prefill and the native kernel is 7.7 %, i.e. ~13 % is packing/RoPE/quantise glue; the share is not portable to an ordinary plan (§5.1a) | §6 probe (`Attention` exclusive 4.733 s of 22.91 s; native kernel 1.758 s) | Prefill and long suffixes | **Prefill +5–10 %** (analytical, upper bound; the wrapped measurement inflates dispatch-heavy paths) | `omlx_suffix_math`/`packed_attention` glue, packing kernels | Medium: packing and rounding are the numerically sensitive boundary (`performance.md` records a rejected pack experiment) | None | Medium | Prefill tok/s + exact window/compressed bytes | Low–medium | **Investigate (WP-5)** |
@@ -901,7 +898,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
 | **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.25 %** per token at every 8 layers, 3/3 valid pairs (−5.09 to −5.43 %), 145 attempts and 0 failures per arm; wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
-| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; **WP-7 step 0 measured the counters**: verbatim turn 29 copies of 53 tokens at 45.55 tok/s vs 36.38 for new code (1.25×), rename edit 1 of 6, new code 0 | Official V4.1, M3 | **−8.318 % median on the 2 eligible pairs** of the same verbatim request; identical output, 13 cycles and width 4.0 in every arm; the saving is **not** in the verify capture (unchanged, −0.7 ms): −25.6 ms native drafting and −80.2 ms per-token work outside the chain; the wider fill's added value is unmeasured | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
+| **E12. Use the verbatim context-copy path** (fill = verify width, not a 15-token knob) | Pass elimination when output repeats input | WP-7: copy fires on repetition (29 of 53 tokens on a verbatim re-output, 1 of 6 on a rename edit, 0 on new code); the same request with copy off/on gives **−8.318 % median on the 2 eligible pairs**; `_context_copy_drafts` requires `depth == state.depth`, the chain-depth clamp is 8, the native block is 5 and production stamps 3, and the installed 0.7.0 payload has no 16-row verify path, so a 15-token fill is an upstream port of `#5779` | Official V4.1, M3 | **−8.318 % per token on copy-bearing turns**, identical output, 13 cycles, width 4.0; the saving is not in the verify capture (unchanged, −0.7 ms) but −25.6 ms native drafting and −80.2 ms per-token work outside the chain; the session effect depends on incidence (unmeasured) | `mlx_lm_mtp/context_copy.py` (already `ENABLED = True`) | **A width change is a numerics change and a chain-depth change**: a different verify width can change target logits (depth 5 is the counterexample) | Canonical + slot/ring identity only if a width change is attempted | Medium: upstream owns the copy logic, the width is local | Incidence on representative turns; no width change until identity holds | Medium on a copy turn, Low on the session | **Measure incidence (WP-7); do not plan a 15-token fill** |
 
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
@@ -968,7 +965,7 @@ alternative is a pending measurement (§8.2).
 - **Rollback:** delete the diagnostic script; no production file is touched.
 - **Non-goals:** changing depth, kernels or numerics.
 
-### WP-2 — Adaptive depth cap 3 vs 4 — **done 2026-12-01; cap 4 rejected, cap 3 stays**
+### WP-2 — Depth policy — **done 2026-12-01; cap 4 and fixed width 4 both rejected, cap 3 stays**
 
 - **Objective:** decide whether the adaptive controller's cap should be 4 instead of
   the `n_mtp_layers = 3` the session imposes, or stay at 3.
@@ -978,7 +975,10 @@ alternative is a pending measurement (§8.2).
   identical 128-token output everywhere). The mechanism is what the extra drafts buy: at
   2K no net accepted token (68 → 68), at 32K one (79 → 80), and at 128K acceptance fell
   (70 → 67) while cycles rose by 3 — so the extra row usually costs its 12 ms and buys
-  nothing.
+  nothing. The other depth policy, **fixed width 4**, is now measured at all four lengths
+  ([report](performance-wp2-depth-cap/fixed-width/README.md)): **−6.97 %/−3.48 % at
+  8K/32K but +2.68 % at 2K and +9.50 % at 128K**, output-identical. Neither policy is
+  consistent, so the depth dimension is closed for policy purposes.
 - **Target bottleneck:** §5.2 — at cap 3 the pass settles 2.21–2.72 tokens depending on the
   length while costing ≈75–80 ms, so the decision is what a fourth row buys.
 - **Evidence:** WP-1's fixed-width sweep (two contexts, 2–3 repeats, sequence identity);
@@ -992,17 +992,18 @@ alternative is a pending measurement (§8.2).
   DSpark ring capacity guards.
 - **Upstream references:** oMLX `#5527` (ceiling from the block size), `#5779`, `#5359`.
 - **Dependencies:** WP-1 (done); WP-2 step 0 and G3 (done).
-- **Expected benefit:** none for the unmodified policy. The change is **+4.8 % tok/s at 8K
-  only** and a loss at 2K/32K/128K, so it is not a session-level win. The fixed width-4 arm
-  (−6.97 %/−3.48 % at 8K/32K) remains a *different* candidate, unmeasured at 2K/128K.
+- **Expected benefit:** none for a constant policy. The cap raise is **+4.8 % tok/s at 8K
+  only** and a loss at 2K/32K/128K; the fixed width is +7.5 %/+3.6 % tok/s at 8K/32K and a
+  loss at 2K/128K. The 8K/32K wins are a per-workload tuning fact, not a deployable
+  policy.
 - **Correctness/compatibility risk:** canonical output is identical at all four lengths, but
   slot/ring state at the common frontier, continuation turns, other prompts and temperatures
   are unverified. At 128K the wider block reduced acceptance although the text did not
   change — acceptance is not identity of logits.
-- **Acceptance criteria (met for the decision, not for adoption):** G3 covers
-  2K/8K/32K/128K with identical canonical sequences; the decision only needed the policy to
-  win where it would ship, and it does not. Any conditional replacement needs the full
-  matrix again plus slot/ring identity.
+- **Acceptance criteria (met for the decision, not for adoption):** both policies are
+  measured at 2K/8K/32K/128K with identical canonical sequences; the decision only needed
+  one of them to win where it would ship, and neither does. Any future conditional policy
+  needs the full matrix again plus slot/ring identity.
 - **Benchmark procedure:** the WP-1 driver, arms **`adaptive,cap4`** (both `fixed: false` in
   the receipt's `arms_applied`), 3 repeats per context; `g3/run_g3.py` runs the four contexts
   and derives every table value from the raw receipts. The `4` arm is the *fixed* policy and
@@ -1132,46 +1133,47 @@ work, so the JIT share cannot be read off the difference.
 - **Non-goals:** treating the 1.507 s as a JIT measurement, or promoting warm-up
   as a throughput change (it has no steady-state effect by construction).
 
-### WP-7 — Context-copy incidence and fill width (step 0 only until measured)
+### WP-7 — Context-copy incidence at the production width — **step 0 and A/B done**
 
-- **Objective:** decide whether verbatim context-copy can remove verify passes on the
-  actual agentic workload, before touching its fill width.
+- **Objective:** decide how much the verbatim context-copy path is worth on the actual
+  agentic workload. The path is already enabled (`context_copy.ENABLED = True`); what is
+  unmeasured is how often a turn repeats its input.
 - **Target bottleneck:** §1.2b — pass *elimination*, the only unbounded decode lever.
-- **Evidence:** the installed `context-copy` overlay exposes `copy_proposed/verified/accepted`
-  counters, and every one of the 16 baseline requests reported **0** copies; upstream
-  `#5779` widened the same model family's fill to 15 tokens.
-- **Step 0:** **done 2026-11-30** ([report](performance-wp7-copy/README.md)) — verbatim
-  repeat: 29 of 53 tokens copied, 76 % of accepted tokens, 45.55 tok/s (1.25× vs new code);
-  rename edit: 1 of 6 proposed; new code: 0. Incidence is a workload property, so the
-  candidate is live for repeat-heavy turns and absent for one-shot generation.
-- **Why it matters:** incidence is non-zero on repeat-heavy turns, so a wider fill is pass
-  elimination — the class of change this project ranks first, and now the only measured one. Passing through the ordinary acceptance
-  loop re-verifies the copied token, but it does **not** make target logits equal across
-  verify widths (depth 5 at the same rows is the counterexample), so widening the fill is
-  a numerical change until measured otherwise.
-- **Affected components:** none for step 0; later `mlx_lm_mtp/context_copy.py` and the
-  verify host.
+- **Evidence:** the installed overlay exposes `copy_proposed/verified/accepted`; a
+  verbatim re-output copies 29 of 53 tokens, a rename edit 1 of 6, new code 0. The earlier
+  "0 copies in the 16 baseline requests" was a **workload artifact**, not a runtime
+  property, and is withdrawn.
+- **Controlled effect:** the same request with copy off/on in cache-matched pairs gives
+  **−8.318 % per token** with identical output, 13 cycles and mean verify width 4.0.
+  Region timers: verify capture unchanged (−0.7 ms), native drafting −25.6 ms, per-token
+  work outside the chain −80.2 ms. The earlier 1.25× compared different requests and the
+  earlier −9.16 % used a warm-up-less first pair; both are withdrawn.
+- **Width bound:** the fill is the verify width. `_context_copy_drafts` returns `[]` when
+  `depth != state.depth`, `state.depth` is clamped to `[1, 8]`, the native drafter caps at
+  `dspark_block_size = 5`, and production stamps 3. A 15-token fill needs upstream `#5779`'s **16-row verify cap** (installed 0.7.0 has
+  no such path; the chain clamp is 8 and the block is 5), so it is an upstream port that
+  changes verify geometry and rounding — gated by canonical + slot/ring identity (depth 5
+  is the counterexample), not a local knob.
+- **Affected components:** none for the measurement; a width change would touch
+  `mlx_lm_mtp/context_copy.py` and the chain-depth selection.
 - **Upstream references:** oMLX `#5779`, `#5651`.
 - **Dependencies:** none.
-- **Expected benefit:** unknown until step 0; potentially whole passes removed.
-- **Risks:** two separate ones. If copies never fire, the work is wasted (low cost). If
-  they do, a wider fill changes the verify width and therefore can change the greedy text
-  and the resulting cache/ring state; the copy path must not be assumed output-preserving.
-- **Acceptance criteria (step 0):** a measured copy-proposal count on ≥3 representative
-  turns, with the workload prompts retained as evidence. **For any later width change:** on
-  turns where copies actually occur, the canonical token sequence **and** the target/ring
-  slot state must equal the current-fill result at temperature 0; a difference stops the
-  change exactly as depth 5 did, rather than being absorbed by acceptance.
-- **Non-goals:** changing copy semantics or acceptance.
+- **Expected benefit:** −8.3 % per token on copy-bearing turns (measured); the session
+  effect is set by the prompt mix, which is unmeasured.
+- **Acceptance criteria:** a measured copy-proposal count on representative turns with the
+  prompts retained (step 0 done); for any later width change, canonical tokens **and**
+  target/ring slot state must equal the current-width result on copy-bearing turns.
+- **Non-goals:** changing copy semantics or acceptance; a 15-token fill.
 
 ### 8.1 The first implementation task
 
-§1.3 is authoritative. In short: **WP-7 step 1 (widen the copy fill)** is the first
-implementation, gated on canonical tokens **and** slot/ring state on copy-bearing turns. The
-depth question is settled (WP-2 G3: keep cap 3), and the prefill cone's remaining net below
-the gate is −2.87 % at 4K with an open exactness question — the 1.34× on the 8,194–8,321
-band is **already delivered by the production gate**, not an opportunity to unlock. The
-boundary pair and the G3 matrix are done, so neither is a first task any more.
+§1.3 is authoritative. In short: **WP-3 (per-pass host work)** is the first implementation,
+gated on byte-identical logits and slots. Copy is already enabled at the production width,
+its fill is the verify width, and the 15-token version needs the upstream 16-row verify
+port (`#5779`), so copy's remaining task is a measurement (incidence). Depth is closed
+(G3 plus the fixed-width extremes). The cone's remaining net is −2.87 % at 4K with an open
+exactness question, and the 1.34× on the 8,194–8,321 band is already delivered by the
+production gate.
 
 WP-1 came first for a reason worth keeping: two candidate families (E1 and E2) had their
 entire expected benefit resting on one unmeasured quantity each — the marginal cost of a
@@ -1180,25 +1182,14 @@ would have sent E2 into a 40-file refactor chasing a 3 % term. WP-1 measured bot
 diagnostic-only change and is done; it did not need to reproduce the P6 58 ms one-row figure,
 which comes from a different code path (§5.5) and is deliberately not a pass criterion.
 
-The single most promising optimization is now **E12 (widen the verbatim context-copy
-fill)**: it is the only candidate with a measured per-token elimination (−8.3 % on
-copy-bearing turns), its mechanism is already resident in the installed payload
-(`context_copy.ENABLED = True`), and the wider fill has an upstream owner (`#5779`). It is
-first only **after** the exactness gate — canonical tokens and slot/ring state on
-copy-bearing turns — because the depth-5 and 4K-cone results both show that a faster path
-can change tokens.
-
 ### 8.2 The next reorderable experiment
 
-The three-arm 8K/128K comparison this section originally proposed is **half done**: WP-1 ran
-fixed depths 1–5 plus the adaptive control at 8K and 32K, and WP-2 G3 ran the adaptive cap-3
-/ cap-4 pair at 2K/8K/32K/128K. What is missing is the **fixed-width arm at 2K and 128K** —
-the two extremes where the adaptive cap-4 policy regressed — with the same canonical-identity
-check. If fixed width 4 holds there, the width becomes a per-workload choice; if it does not,
-the depth policy is closed and the ranking above stands. Decision metric stays `decode_s` per
-settled token, with `settled tokens`, `cycles`, `accepts`, `depth_accepted` and `backbone_ms`
-as explanation metrics; a rising `decode_s` per token with a flat `backbone_ms` is rejected
-drafts paid for nothing.
+The fixed-width arm at 2K and 128K is now measured (+2.68 % / +9.50 %, output-identical), so
+the depth dimension is closed and no further depth run can reorder the ranking. The
+experiment that could is **copy incidence at the production width on representative agentic
+turns**: if a meaningful share of decode tokens sits on copy-bearing turns, copy moves
+further ahead; if it is small, WP-3 is the only large decode item left. Until that
+measurement the order above stands.
 
 ## 9. Acceptance strategy for subsequent work
 

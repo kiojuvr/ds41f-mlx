@@ -93,13 +93,14 @@ def pending_meta(label: str, target: int, raw_dir: Path) -> dict:
                 started_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
 
 
-def measure(label: str, target: int, raw_dir: Path, timeout_s: float) -> dict:
+def measure(label: str, target: int, raw_dir: Path, timeout_s: float,
+            arms: list[str] | None = None) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
     out = raw_dir / f'{label}.json'
     log = raw_dir / f'{label}.log'
     cmd = [PYTHON, '-I', str(DRIVER),
            '--output', str(out), '--target-tokens', str(target),
-           '--arms', ','.join(ARMS), '--repeats', str(G3_REPEATS)]
+           '--arms', ','.join(arms or ARMS), '--repeats', str(G3_REPEATS)]
     env = dict(os.environ)
     env.setdefault('DS41F_CHECKPOINT', DEFAULT_CHECKPOINT)
     t0 = time.perf_counter()
@@ -135,7 +136,8 @@ def measure(label: str, target: int, raw_dir: Path, timeout_s: float) -> dict:
     return meta
 
 
-def write_meta(raw_dir: Path, metas: dict[str, dict]) -> None:
+def write_meta(raw_dir: Path, metas: dict[str, dict],
+               schema: str = 'ds41f.wp2.g3.run.v1') -> None:
     """Rewrite the run metadata after every context, so a crash keeps the
     contexts that did finish and the failed one is still recorded as failed.
 
@@ -147,7 +149,7 @@ def write_meta(raw_dir: Path, metas: dict[str, dict]) -> None:
     target = raw_dir / 'run-meta.json'
     tmp = raw_dir / 'run-meta.json.tmp'
     tmp.write_text(json.dumps(
-        dict(schema='ds41f.wp2.g3.run.v1', contexts=ordered), indent=2) + '\n')
+        dict(schema=schema, contexts=ordered), indent=2) + '\n')
     os.replace(tmp, target)
 
 
@@ -173,7 +175,7 @@ def load_meta(raw_dir: Path) -> dict[str, dict]:
             if isinstance(m, dict) and isinstance(m.get('label'), str)}
 
 
-def receipt_problem(measured: list[dict]) -> str | None:
+def receipt_problem(measured: list[dict], arms: list[str] | None = None) -> str | None:
     """Return a human-readable reason when a row cannot feed the aggregates.
 
     The WP-1 driver writes `None` for derived fields when a request produced no
@@ -181,13 +183,14 @@ def receipt_problem(measured: list[dict]) -> str | None:
     before `statistics.fmean` ever sees a null -- not after the crash."""
     if not measured:
         return 'no measured rows'
+    arms = list(arms) if arms else list(ARMS)
     numeric = ('decode_ms_per_token', 'decode_tokens_per_s', 'mean_rows',
                'settled_per_chain', 'verify_chains', 'backbone_per_chain_ms',
                'submit_share_of_pass', 'generated', 'cached_tokens',
                'verify_captures')
     for row in measured:
         label = row.get('label', '<unlabelled>')
-        if row.get('arm') not in ARMS:
+        if row.get('arm') not in arms:
             return f'{label}: arm={row.get("arm")!r}'
         for field in numeric:
             value = row.get(field)
