@@ -113,11 +113,13 @@ path (fingerprints differ, reproducibility unchecked), so exactness is the gate.
 Ranking that follows: **(1) context-copy, measured at −9.2 % per token on the same request**
 (
 [report](performance-wp7-copy/README.md)): on the same verbatim request, toggling copying
-gives **−8.57 % and −8.07 %** on the two pairs with equal cache state (13 cycles, mean
+gives **−8.318 % median on the two eligible pairs** (equal cache state, 13 cycles, mean
 verify width 4.0, identical canonical output); a rename edit barely copies (1 of 6) and new
-code never does. The gain is *inside* the pass at identical widths, not fewer passes. The
-earlier 1.25× compared different requests and the earlier −9.16 % used a warm-up-less first
-pair; both are withdrawn, and whether a wider fill adds more is unmeasured; when output repeats input
+code never does. The gain is not from fewer or narrower verify passes, but `decode_s` also
+contains draft generation, the copy lookup, rollback and host work, so it is **not yet
+localised** to the pass. The earlier 1.25× compared different requests and the earlier
+−9.16 % used a warm-up-less first pair; both are withdrawn, and whether a wider fill adds
+more is unmeasured; when output repeats input
 (context-copy, widened upstream by `#5779`; incidence unmeasured — `copy_proposed = 0` in
 all 16 baseline requests); **(3) per-pass work reduction** (bounded: halving the ≈30 ms host
 half is ≈ +19 %); **(4) scheduling (≈5 %) and depth tuning (3.5–7 %)**.
@@ -890,7 +892,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
 | **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Paired** same-condition experiment (off/on in one process, 64 tokens): **−5.25 %** per token at every 8 layers, 3/3 valid pairs (−5.09 to −5.43 %), 145 attempts and 0 failures per arm; wait 49→12 ms, capture side 30→63 ms | M3, pinned MLX | **−5.2 %** (measured, reproducible) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Paired run at 2K/8K/32K/128K + byte-identical tokens/slots | High (effect), Medium (worth it) | **Defer** — live, below elimination and per-pass work |
-| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; **WP-7 step 0 measured the counters**: verbatim turn 29 copies of 53 tokens at 45.55 tok/s vs 36.38 for new code (1.25×), rename edit 1 of 6, new code 0 | Official V4.1, M3 | **−8.3 % per token (two symmetric pairs) on the same verbatim request**; identical output, 13 cycles and mean verify width 4.0 in every arm; the wider fill's added value is unmeasured | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
+| **E12. Widen the verbatim context-copy fill** (upstream `#5779`, 15 tokens) | Pass elimination when output repeats input | oMLX `#5779` (2026-11-29) widens the same model family's copy fill; **WP-7 step 0 measured the counters**: verbatim turn 29 copies of 53 tokens at 45.55 tok/s vs 36.38 for new code (1.25×), rename edit 1 of 6, new code 0 | Official V4.1, M3 | **−8.318 % median on the 2 eligible pairs** of the same verbatim request (equal cache state); identical output, 13 cycles and mean verify width 4.0 in every arm; not localised within decode; the wider fill's added value is unmeasured | `mlx_lm_mtp/context_copy.py`, `batch_generator.py` | **Width-dependent**: re-verification through the acceptance loop does not make target logits equal across verify widths — depth 5 is the counterexample | Must show byte-identical output on copy-bearing turns | Medium: upstream owns the knob | Step 0 incidence; then canonical tokens + cache/ring equality at the new fill | **Low** (incidence unmeasured) | **Investigate (WP-7) — step 0 first** |
 
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback

@@ -96,6 +96,9 @@
   "off_ms_per_token": 23.777,
   "on_ms_per_token": 21.74,
   "median_paired_delta_pct": -8.567,
+  "pairs_total": 3,
+  "pairs_eligible": 2,
+  "median_delta_eligible_pct": -8.318,
   "paired": [
    {
     "pair": 0,
@@ -103,7 +106,8 @@
     "off_cached": 0,
     "on_cached": 79,
     "off_rows": 4.0,
-    "on_rows": 4.0
+    "on_rows": 4.0,
+    "same_cache_condition": false
    },
    {
     "pair": 1,
@@ -111,7 +115,8 @@
     "off_cached": 79,
     "on_cached": 79,
     "off_rows": 4.0,
-    "on_rows": 4.0
+    "on_rows": 4.0,
+    "same_cache_condition": true
    },
    {
     "pair": 2,
@@ -119,7 +124,8 @@
     "off_cached": 79,
     "on_cached": 79,
     "off_rows": 4.0,
-    "on_rows": 4.0
+    "on_rows": 4.0,
+    "same_cache_condition": true
    }
   ],
   "off_canonical_stable": true,
@@ -135,7 +141,8 @@
   }
  },
  "design": "unrelated warm-up first (pays compilation), then three off/on pairs on the same verbatim prompt in one process; context_copy.ENABLED toggled; verify widths and cycle counts recorded from the chain",
- "note": "pair 0 has asymmetric cache state (off cold cached=0, on restored cached=79); pairs 1 and 2 are symmetric (both cached=79) and give -8.57 % and -8.07 %. All arms have 13 cycles, mean verify width 4.0, 2.923 accepted drafts/cycle and 4.077 canonical tokens/cycle, so the gain is inside the pass with identical widths.",
+ "eligibility_rule": "a pair is eligible only when both arms report the same cached_tokens",
+ "note": "pair 0 is ineligible (off 0 vs on 79 cached). Eligible pairs 1 and 2 give -8.57 % and -8.07 %, median -8.318 %. All arms: 13 cycles, mean verify width 4.0, 2.923 accepted drafts/cycle, 4.077 canonical tokens/cycle, identical output. The gain is inside decode but is NOT localised to the verify pass: decode_s also contains draft generation, the copy lookup, rollback and host work.",
  "raw_evidence": {
   "copy-ab.json": {
    "sha256": "4ee6e1815747b34053319666532f1029d89bd165ae8764917dcfd2c2846a811e",
@@ -146,8 +153,8 @@
    "bytes": 2667
   },
   "copy_ab.py": {
-   "sha256": "98b5189307d73e2ba0824ec226edda938a8c76087337a2f0339c082cc0533d56",
-   "bytes": 6331
+   "sha256": "226f3806300afc643c2cfdf7c5ac5ac8e98b827fb6aa54e5e5949baeff4fa592",
+   "bytes": 6990
   },
   "wp7_copy.py": {
    "sha256": "5ebaf37a23ed2a81a67de36c436344fe712164bd420277103d146a721a3148d6",

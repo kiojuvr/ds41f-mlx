@@ -93,5 +93,5 @@
  },
  "request_wall_delta_pct": -25.38,
  "measurement_boundary": "Both arms measure client.post() start to response: request wall time, which includes the 2-token decode and settlement, not prefill alone. suffix_append_s is not recorded, so the prefill-only difference is not isolated.",
- "fingerprint_note": "The published fingerprints were computed by widening every array to fp32, which is lossy above 2**24 for the 40 int32 and 40 int64 checkpoint arrays. They remain valid for detecting a difference between the two arms but cannot serve as a byte-identity criterion; cone_run.py now hashes each array as raw bytes in its own dtype, keeps positions and None entries for the per-slot compare."
+ "fingerprint_note": "The published fingerprints were computed by widening every array to fp32, which is lossy above 2**24 for the 40 int32 and 40 int64 checkpoint arrays. They remain valid for detecting a difference between the two arms but cannot serve as a byte-identity criterion; cone_run.py now hashes each array as raw bytes in its own dtype, keeps positions and None entries for the per-slot compare. The published values were also computed after dropping None slots, so they cannot distinguish [A, None, B] from [A, B, None]; cone_run.py now keeps every slot and ring in place. Both caveats limit these values to difference detection."
 }

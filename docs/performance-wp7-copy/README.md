@@ -46,17 +46,21 @@ absorbs the 95.5 s first-request compilation, 3 pairs (`copy_ab.py`,
 | 1 | 23.777 | 21.740 | **−8.57 %** | 79 | 79 |
 | 2 | 23.758 | 21.841 | **−8.07 %** | 79 | 79 |
 
-Pair 0 is **asymmetric** (the off arm is the first cold prompt request after the
-warm-up, the on arm restores 79 cached tokens), so it is not a clean control. The
-two symmetric pairs give **−8.57 % and −8.07 %**; the accepted figure is
-**−8.3 % ± 0.3** on equal cache state, and the earlier −9.16 % is withdrawn.
+Pair 0 is **ineligible**: the off arm is the first cold prompt request after the
+warm-up (`cached_tokens = 0`) and the on arm restores 79 tokens, so the two arms
+start from different cache states. Eligibility is now computed in the driver
+(both arms must report the same `cached_tokens`): **2 of 3 pairs are eligible**,
+and their median is **−8.318 %** (the all-pairs median −8.567 % is kept in the
+data for completeness). The earlier −9.16 % is withdrawn.
 
 All six arms have 13 verify cycles, **mean verify width 4.0**, 2.923 accepted
-drafts per cycle and 4.077 canonical tokens per cycle — so the gain is *inside*
-the pass with identical widths, not fewer or narrower passes. (The earlier
-"settled/cycle 2.923" was accepted drafts, not settled tokens; both are now
-reported separately.) The draft-row saving the roadmap hoped for is therefore
-**not** demonstrated; only a per-token one.
+drafts per cycle and 4.077 canonical tokens per cycle, with the same canonical
+output — so the gain is **not** from fewer or narrower verify passes. That is the
+whole extent of the attribution: `decode_s` also contains draft generation, the
+copy lookup, rollback and host work, so this does **not** show that the saving is
+inside the verify pass itself. Localising it needs per-region timers, which were
+not collected. (The earlier "settled/cycle 2.923" was accepted drafts, not settled
+tokens; both are now reported separately.)
 
 ## What it does not establish
 

@@ -146,10 +146,15 @@ def main() -> int:
         cp = payloads.get(key) if key is not None else None
         fp = None
         if cp is not None:
-            arrays = [v for layer in cp.target for v in layer.cache if v is not None]
-            arrays += [r.keys for r in cp.rings if r.keys is not None]
+            # Keep every slot in place, including None: [A, None, B] and
+            # [A, B, None] must not hash the same.
+            arrays = []
+            for layer in cp.target:
+                arrays.extend(layer.cache)
+            arrays.extend(r.keys for r in cp.rings)
             fp = fingerprint(arrays, mx)
             fp['frontier_tokens'] = len(cp.tokens)
+            fp['slots'] = len(arrays)
         return dict(label=label, status=200, request_wall_s=round(wall, 3),
                     prompt_tokens=body['usage']['prompt_tokens'],
                     cached_tokens=trace.get('cached_tokens'),

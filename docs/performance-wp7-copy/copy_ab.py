@@ -82,6 +82,10 @@ def main() -> int:
                     messages=[dict(role='system', content=SYSTEM),
                               dict(role='user', content=PROMPT)])
         wall, response = post(body)
+        if response.status_code != 200:
+            # Never read the previous request's trace through a failure.
+            return dict(label=label, copy_enabled=enabled, status=response.status_code,
+                        error=response.text[:300], request_wall_s=round(wall, 3))
         trace = dict(backend.serving_traces[-1])
         stats = trace['mtp_stats']
         generated = len(trace.get('canonical_generated') or ())
@@ -113,12 +117,17 @@ def main() -> int:
     paired = [dict(pair=i, delta_pct=round(100.0 * (on[i]['ms_per_token'] - off[i]['ms_per_token'])
                                            / off[i]['ms_per_token'], 3),
                    off_cached=off[i]['cached_tokens'], on_cached=on[i]['cached_tokens'],
-                   off_rows=off[i]['mean_verify_rows'], on_rows=on[i]['mean_verify_rows'])
+                   off_rows=off[i]['mean_verify_rows'], on_rows=on[i]['mean_verify_rows'],
+                   same_cache_condition=(off[i]['cached_tokens'] == on[i]['cached_tokens']))
               for i in range(min(len(off), len(on)))]
+    eligible = [p for p in paired if p['same_cache_condition']]
     receipt['summary'] = dict(
         off_ms_per_token=round(statistics.median(r['ms_per_token'] for r in off), 3),
         on_ms_per_token=round(statistics.median(r['ms_per_token'] for r in on), 3),
         median_paired_delta_pct=round(statistics.median(p['delta_pct'] for p in paired), 3),
+        pairs_total=len(paired), pairs_eligible=len(eligible),
+        median_delta_eligible_pct=(round(statistics.median(p['delta_pct'] for p in eligible), 3)
+                                   if eligible else None),
         paired=paired,
         off_canonical_stable=len({tuple(r['canonical']) for r in off}) == 1,
         on_canonical_stable=len({tuple(r['canonical']) for r in on}) == 1,
