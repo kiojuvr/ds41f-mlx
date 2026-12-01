@@ -67,10 +67,11 @@ tables and the per-context checks are in [`g3/README.md`](g3/README.md).
   elimination (−8.3 % on eligible turns) and the cold-prefill boundary (26.7 %), and
   above nothing measured at another context.
 - **The width space is small and non-monotonic.** WP-1's fixed width-4 arm
-  (4 drafts every cycle, a different policy) measured 33.381/33.467 ms per token at
-  8K/32K, faster than cap 3 (35.874/34.761) and than cap 4 (34.380/35.121). Fixed
-  4 is unmeasured at 2K and 128K; it is a candidate for its own matrix, not a
-  recommendation.
+  (4 drafts every cycle, a different policy) measured −6.97 %/−3.48 % against the
+  adaptive arm at 8K/32K (absolute values in the WP-1 table, not repeated here).
+  Cap 4 is a different policy — 34.380/35.121 ms per token at 8K/32K in this run —
+  so the fixed arm's win does not transfer to the cap change. Fixed 4 is unmeasured
+  at 2K and 128K; it is a candidate for its own matrix, not a recommendation.
 
 ## What this does not establish
 

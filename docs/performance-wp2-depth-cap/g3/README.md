@@ -24,10 +24,15 @@ Evidence: `results.json` (derived from the raw receipts by
   across lengths.
 - Measured with `/Volumes/SDXC-512/ds41f-1017/bin/python -I`, the installed
   payload the Runtime runs (WP-1 README).
-- Checks before any number is used: both arms adaptive (`fixed: false`), every
-  measured row has `verify_captures == verify_cycles > 0`, one cache condition
-  per context, one generated length, and one canonical sequence across arms and
-  repeats. All four contexts pass every check.
+- Checks before any number is used, all derived from the receipt plus the run
+  metadata: the run exited 0 and did not time out; both arms are present and adaptive
+  (`fixed: false`) with the **requested caps 3 and 4**; the procedure ran 3
+  repeats and each arm has exactly 3 runs; every measured row has
+  `verify_captures == verify_cycles > 0` and `cached_tokens = prompt_tokens − 2`;
+  one generated length; and one canonical sequence across arms and repeats. All
+  four contexts pass every check. A failed or timed-out run is ineligible even if a
+  complete receipt from an earlier attempt is still on disk, and one failed
+  context does not affect the others.
 - Peak RSS is sampled from the context process every 1.5 s. It is a
   **per-context process peak**, not a cap-4-versus-cap-3 memory delta.
 
@@ -82,12 +87,14 @@ measured as accepted drafts and settled tokens per cycle.
    identity statement than step 0's single length, but still one prompt per length,
    temperature 0.
 4. **The measured depth/width space is small and non-monotonic.** WP-1's fixed
-   width-4 arm (a different policy: 4 drafts every cycle) was 33.381/33.467 ms per
-   token at 8K/32K against 35.874/34.761 for cap 3, which is *not* what cap 4 does
-   (34.380/35.121). Fixed width 4 is unmeasured at 2K and 128K, so it is a candidate
-   for a separate matrix, not a recommendation. Width tuning spans roughly 33–43 ms
-   per token across the measured arms — a few percent, with the sign set by the
-   workload.
+   width-4 arm (a different policy: 4 drafts every cycle) measured −6.97 %/−3.48 %
+   against the adaptive arm at 8K/32K; its absolute values are in the
+   [WP-1 table](../performance-wp1-decode-step/README.md) and are deliberately not
+   repeated here, so the two reports cannot drift. Cap 4 measured 34.380/35.121 ms
+   per token at 8K/32K in this run, so it is *not* the fixed-width policy. Fixed
+   width 4 is unmeasured at 2K and 128K, so it is a candidate for a separate matrix,
+   not a recommendation. Width tuning spans roughly 33–43 ms per token across the
+   measured arms — a few percent, with the sign set by the workload.
 5. **Consequence for the roadmap:** "raise the cap" moves from a top opportunity to
    **rejected as a blanket change**; cap 3 stays, and any width change needs an
    acceptance-conditioned design plus the same per-context identity check.
@@ -108,14 +115,25 @@ measured as accepted drafts and settled tokens per cycle.
 
 ```sh
 cd docs/performance-wp2-depth-cap/g3
-.venv/bin/python run_g3.py                 # four contexts, ~16 min, one model at a time
-.venv/bin/python run_g3.py --summarise-only  # rebuild results.json from the raw receipts
+python3 run_g3.py
+#   measures into a fresh artifacts/wp2-g3-runs/<UTC stamp>/ directory, prints the
+#   table, and writes no file outside that directory (the runner itself is stdlib;
+#   it launches the driver with /Volumes/SDXC-512/ds41f-1017/bin/python -I)
+
+python3 run_g3.py --summarise-only --raw-dir ../../../artifacts/wp2-g3 --out results.json
+#   rebuilds the tracked summary from the recorded receipts; writing a file is
+#   only done when --out names one
+
+python3 test_g3_summary.py
+#   10 cases: failed/timed-out runs, wrong caps, short repeats, off-edge cache,
+#   and one failed context beside a valid one
 ```
 
-`run_g3.py` refuses to run without the measurement interpreter, records each
-context's exit code, wall time and peak RSS in `artifacts/wp2-g3/run-meta.json`,
-and rebuilds every table value from the raw receipts through the same
-`summarise()` — no number is typed in by hand.
+A measurement run refuses a directory that already holds receipts (`--force` is
+the explicit override), records each context's exit code, timeout flag, wall time
+and peak RSS in `<raw-dir>/run-meta.json` after every context, and derives every
+table value from the raw receipts through the same `summarise()` — no number is
+typed in by hand.
 
 ## Raw evidence hashes
 

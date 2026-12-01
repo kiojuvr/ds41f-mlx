@@ -144,9 +144,9 @@ this the first measured per-token elimination win.
 
 One cheap measurement runs alongside it and decides the next item: **fixed width 4 at 2K and
 128K** with the same canonical-identity check. The fixed arm is the best measured width policy
-at 8K/32K (33.381/33.467 ms per token against 35.874/34.761 for cap 3) but is unmeasured at
-the two extremes, where the adaptive cap-4 policy regressed; if it holds, the width becomes a
-per-workload choice, not a constant cap.
+at 8K/32K (−6.97 %/−3.48 % against cap 3; absolute values in the WP-1 table) but is
+unmeasured at the two extremes, where the adaptive cap-4 policy regressed; if it holds, the
+width becomes a per-workload choice, not a constant cap.
 
 **WP-3** (per-pass host work) remains the largest *reachable* decode item on paper — the host
 half is ≈30 ms/pass and on the critical path, so halving it is ≈ +19 % — but it has no
