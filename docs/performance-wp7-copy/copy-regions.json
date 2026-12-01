@@ -96,6 +96,34 @@
    "captures_match_cycles": true,
    "off_cached": 79,
    "on_cached": 79,
+   "off": {
+    "ms_per_token": 23.735,
+    "chain_ms_total": 1084.673,
+    "verify_submit_ms_total": 386.063,
+    "native_draft_ms_total": 43.328,
+    "copy_lookup_ms_total": 0.127,
+    "residency_ms": 173.295,
+    "verify_cycles": 13,
+    "mean_verify_rows": 4.0,
+    "verify_captures": 13,
+    "cached_tokens": 79,
+    "generated": 53,
+    "decode_s": 1.258
+   },
+   "on": {
+    "ms_per_token": 21.713,
+    "chain_ms_total": 1057.366,
+    "verify_submit_ms_total": 383.709,
+    "native_draft_ms_total": 16.988,
+    "copy_lookup_ms_total": 0.699,
+    "residency_ms": 93.424,
+    "verify_cycles": 13,
+    "mean_verify_rows": 4.0,
+    "verify_captures": 13,
+    "cached_tokens": 79,
+    "generated": 53,
+    "decode_s": 1.1508
+   },
    "delta": {
     "ms_per_token": -2.022,
     "chain_ms_total": -27.307,
@@ -106,7 +134,9 @@
     "verify_cycles": 0,
     "mean_verify_rows": 0.0,
     "verify_captures": 0,
-    "cached_tokens": 0
+    "cached_tokens": 0,
+    "generated": 0,
+    "decode_s": -0.107
    }
   },
   {
@@ -115,6 +145,34 @@
    "captures_match_cycles": true,
    "off_cached": 79,
    "on_cached": 79,
+   "off": {
+    "ms_per_token": 23.789,
+    "chain_ms_total": 1087.677,
+    "verify_submit_ms_total": 385.434,
+    "native_draft_ms_total": 43.137,
+    "copy_lookup_ms_total": 0.149,
+    "residency_ms": 173.154,
+    "verify_cycles": 13,
+    "mean_verify_rows": 4.0,
+    "verify_captures": 13,
+    "cached_tokens": 79,
+    "generated": 53,
+    "decode_s": 1.2608
+   },
+   "on": {
+    "ms_per_token": 21.751,
+    "chain_ms_total": 1060.155,
+    "verify_submit_ms_total": 386.407,
+    "native_draft_ms_total": 18.354,
+    "copy_lookup_ms_total": 0.67,
+    "residency_ms": 92.625,
+    "verify_cycles": 13,
+    "mean_verify_rows": 4.0,
+    "verify_captures": 13,
+    "cached_tokens": 79,
+    "generated": 53,
+    "decode_s": 1.1528
+   },
    "delta": {
     "ms_per_token": -2.038,
     "chain_ms_total": -27.522,
@@ -125,7 +183,9 @@
     "verify_cycles": 0,
     "mean_verify_rows": 0.0,
     "verify_captures": 0,
-    "cached_tokens": 0
+    "cached_tokens": 0,
+    "generated": 0,
+    "decode_s": -0.108
    }
   }
  ],
@@ -170,5 +230,6 @@
    "sha256": "5ebaf37a23ed2a81a67de36c436344fe712164bd420277103d146a721a3148d6",
    "bytes": 4655
   }
- }
+ },
+ "pairing_rule": "both arms 200, equal cached_tokens, and verify_captures == verify_cycles > 0 in both arms; anything else is excluded with a reason"
 }

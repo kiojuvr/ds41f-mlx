@@ -137,8 +137,8 @@
   }
  },
  "reproduction": [
-  "python -I cone_run.py --tokens 8320 --generation 2 --nonce <fixed> --dump-slots ordinary.json",
-  "python -I cone_run.py --tokens 8320 --generation 2 --nonce <same> --force-cone --skip-ordinary --dump-slots cone.json",
-  "python -I compare_slots.py ordinary.json cone.json"
+  "python -I cone_run.py --output ordinary-run.json --tokens 8320 --generation 2 --nonce <fixed> --dump-slots ordinary-slots.json",
+  "python -I cone_run.py --output cone-run.json --tokens 8320 --generation 2 --nonce <same fixed> --force-cone --skip-ordinary --dump-slots cone-slots.json",
+  "python -I compare_slots.py ordinary-slots.json cone-slots.json"
  ]
 }

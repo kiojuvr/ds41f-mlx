@@ -26,6 +26,45 @@ SYSTEM = 'You repeat code exactly. Output only the code, no prose.'
 WARM = 'Reply with the single word: ready.'
 
 
+PAIR_KEYS = ('ms_per_token', 'chain_ms_total', 'verify_submit_ms_total',
+             'native_draft_ms_total', 'copy_lookup_ms_total', 'residency_ms',
+             'verify_cycles', 'mean_verify_rows', 'verify_captures', 'cached_tokens',
+             'generated', 'decode_s')
+
+
+def summarise_pairs(rows, n_pairs):
+    """Pair off/on by label; measure only pairs that are comparable.
+
+    A pair is measured when both arms returned 200, both report the same
+    cached_tokens, and both counted exactly as many verify captures as verify
+    cycles (a missing capture would quietly under-count the pass).
+    """
+    pairs = []
+    for i in range(n_pairs):
+        by_label = {r['label']: r for r in rows
+                    if r.get('label') in (f'p{i}-off', f'p{i}-on')}
+        off, on = by_label.get(f'p{i}-off'), by_label.get(f'p{i}-on')
+        if not off or not on or off.get('status') != 200 or on.get('status') != 200:
+            pairs.append(dict(pair=i, eligible=False, reason='http_error'))
+            continue
+        if off['cached_tokens'] != on['cached_tokens']:
+            pairs.append(dict(pair=i, eligible=False, reason='cache_mismatch',
+                              off_cached=off['cached_tokens'], on_cached=on['cached_tokens']))
+            continue
+        counts = all(r['verify_captures'] == r['verify_cycles'] > 0 for r in (off, on))
+        if not counts:
+            pairs.append(dict(pair=i, eligible=False, reason='capture_mismatch',
+                              off_captures=off['verify_captures'], off_cycles=off['verify_cycles'],
+                              on_captures=on['verify_captures'], on_cycles=on['verify_cycles']))
+            continue
+        pairs.append(dict(pair=i, eligible=True, captures_match_cycles=True,
+                          off_cached=off['cached_tokens'], on_cached=on['cached_tokens'],
+                          off={k: off[k] for k in PAIR_KEYS},
+                          on={k: on[k] for k in PAIR_KEYS},
+                          delta={k: round(on[k] - off[k], 3) for k in PAIR_KEYS}))
+    return pairs
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--output', required=True)
@@ -182,27 +221,7 @@ def main() -> int:
             receipt['rows'].append(run(f'p{pair}-on', True))
             Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
 
-    keys = ('ms_per_token', 'chain_ms_total', 'verify_submit_ms_total', 'native_draft_ms_total',
-            'copy_lookup_ms_total', 'residency_ms', 'verify_cycles', 'mean_verify_rows',
-            'verify_captures', 'cached_tokens', 'generated', 'decode_s')
-    pairs = []
-    for i in range(args.pairs):
-        rows = {r['label']: r for r in receipt['rows'] if r['label'] in (f'p{i}-off', f'p{i}-on')}
-        off, on = rows.get(f'p{i}-off'), rows.get(f'p{i}-on')
-        if not off or not on or off.get('status') != 200 or on.get('status') != 200:
-            pairs.append(dict(pair=i, eligible=False, reason='http_error'))
-            continue
-        if off['cached_tokens'] != on['cached_tokens']:
-            pairs.append(dict(pair=i, eligible=False, reason='cache_mismatch',
-                              off_cached=off['cached_tokens'], on_cached=on['cached_tokens']))
-            continue
-        # Captures inside a verify chain must equal the cycle count (WP-1 rule).
-        consistent = all(r['verify_captures'] == r['verify_cycles'] for r in (off, on))
-        pairs.append(dict(pair=i, eligible=True, captures_match_cycles=consistent,
-                          off_cached=off['cached_tokens'], on_cached=on['cached_tokens'],
-                          off={k: off[k] for k in keys}, on={k: on[k] for k in keys},
-                          delta={k: round(on[k] - off[k], 3) for k in keys}))
-    receipt['pairs'] = pairs
+    receipt['pairs'] = summarise_pairs(receipt['rows'], args.pairs)
     Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
     return 0
 
