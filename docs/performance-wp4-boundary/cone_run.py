@@ -26,6 +26,41 @@ def load_corpus() -> str:
     raise SystemExit('no corpus found')
 
 
+def slot_hashes(cp, mx) -> list:
+    """Per-slot hash with its layer/slot position; None slots are recorded."""
+    import numpy as np
+    out = []
+    for li, layer in enumerate(cp.target):
+        for si, arr in enumerate(layer.cache):
+            if arr is None:
+                out.append(dict(kind='target', layer=li, slot=si, none=True))
+                continue
+            a = mx.array(arr)
+            raw = a.view(mx.uint8)
+            mx.eval(raw)
+            digest = hashlib.sha256()
+            digest.update(str(list(a.shape)).encode())
+            digest.update(str(a.dtype).encode())
+            digest.update(np.asarray(raw, dtype=np.uint8).tobytes())
+            out.append(dict(kind='target', layer=li, slot=si, shape=list(a.shape),
+                            dtype=str(a.dtype), sha256=digest.hexdigest()))
+    for ri, ring in enumerate(cp.rings):
+        keys = ring.keys
+        if keys is None:
+            out.append(dict(kind='ring', ring=ri, none=True))
+            continue
+        a = mx.array(keys)
+        raw = a.view(mx.uint8)
+        mx.eval(raw)
+        digest = hashlib.sha256()
+        digest.update(str(list(a.shape)).encode())
+        digest.update(str(a.dtype).encode())
+        digest.update(np.asarray(raw, dtype=np.uint8).tobytes())
+        out.append(dict(kind='ring', ring=ri, shape=list(a.shape), dtype=str(a.dtype),
+                        sha256=digest.hexdigest()))
+    return out
+
+
 def fingerprint(arrays, mx) -> dict:
     """Bit-preserving hash in each array's own dtype.
 
@@ -58,6 +93,8 @@ def main() -> int:
     ap.add_argument('--generation', type=int, default=2)
     ap.add_argument('--nonce', default=None,
                     help='fixed prompt prefix; identical input across processes')
+    ap.add_argument('--dump-slots', default=None,
+                    help='write per-layer/slot hashes for the published checkpoint')
     ap.add_argument('--skip-ordinary', action='store_true',
                     help='omit the ordinary arm (use in a second process for a cold identical-input arm)')
     ap.add_argument('--force-cone', action='store_true',
@@ -155,6 +192,10 @@ def main() -> int:
             fp = fingerprint(arrays, mx)
             fp['frontier_tokens'] = len(cp.tokens)
             fp['slots'] = len(arrays)
+            if args.dump_slots:
+                Path(args.dump_slots).write_text(json.dumps(
+                    dict(label=label, tokens=len(cp.tokens), slots=slot_hashes(cp, mx)),
+                    indent=1) + '\n')
         return dict(label=label, status=200, request_wall_s=round(wall, 3),
                     prompt_tokens=body['usage']['prompt_tokens'],
                     cached_tokens=trace.get('cached_tokens'),

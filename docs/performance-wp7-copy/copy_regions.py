@@ -52,7 +52,7 @@ def main() -> int:
     receipt = dict(schema='ds41f.wp7.regions.v1', identity=identity['identity_sha256'],
                    max_tokens=args.max_tokens, rows=[])
     probe = dict(verify_ms=[], chain_ms=[], native_draft_ms=[], copy_lookup_ms=[],
-                 copy_calls=0, native_calls=0, chain_rows=[])
+                 copy_calls=0, native_calls=0, chain_rows=[], in_chain=False, captures=0)
 
     originals = dict(capture=bg._call_backbone_captured,
                      chain=bg._run_verify_cycle_chain,
@@ -70,14 +70,29 @@ def main() -> int:
             return call
         return wrap
 
+    def capture(*a, **kw):
+        # The same function serves the one-token initialisation forward, so only
+        # calls made from inside a verify chain count as pass time. This is the
+        # graph-build portion only: the evaluation and sync happen after it.
+        if not probe['in_chain']:
+            return originals['capture'](*a, **kw)
+        probe['captures'] += 1
+        t0 = time.perf_counter()
+        try:
+            return originals['capture'](*a, **kw)
+        finally:
+            probe['verify_ms'].append((time.perf_counter() - t0) * 1000.0)
+
     def chain(gen_batch, state, **kw):
         drafts = getattr(state, 'drafts', None)
         probe['chain_rows'].append(int(drafts.shape[0]) + 1 if drafts is not None else 1)
+        probe['in_chain'] = True
         t0 = time.perf_counter()
         try:
             return originals['chain'](gen_batch, state, **kw)
         finally:
             probe['chain_ms'].append((time.perf_counter() - t0) * 1000.0)
+            probe['in_chain'] = False
 
     def native(*a, **kw):
         probe['native_calls'] += 1
@@ -98,7 +113,7 @@ def main() -> int:
     def reset():
         for key in ('verify_ms', 'chain_ms', 'native_draft_ms', 'copy_lookup_ms', 'chain_rows'):
             probe[key].clear()
-        probe['copy_calls'] = probe['native_calls'] = 0
+        probe['copy_calls'] = probe['native_calls'] = probe['captures'] = 0
 
     def post(body):
         t0 = time.perf_counter()
@@ -109,6 +124,17 @@ def main() -> int:
                 reasoning_effort='none', messages=[dict(role='user', content=WARM)])
     warm_wall, warm_response = post(warm)
     receipt['warmup'] = dict(status=warm_response.status_code, wall_s=round(warm_wall, 3))
+
+    def prime():
+        body = dict(model='deepseek-v4.1-flash', stream=False, max_tokens=args.max_tokens,
+                    temperature=0, reasoning_effort='none',
+                    messages=[dict(role='system', content=SYSTEM),
+                              dict(role='user', content=PROMPT)])
+        context_copy.ENABLED = False
+        wall, response = post(body)
+        receipt['prime'] = dict(status=response.status_code, wall_s=round(wall, 3),
+                                cached=(dict(backend.serving_traces[-1]).get('cached_tokens')
+                                        if response.status_code == 200 else None))
 
     def run(label, enabled):
         context_copy.ENABLED = enabled
@@ -134,6 +160,7 @@ def main() -> int:
                     verify_cycles=len(probe['chain_rows']),
                     mean_verify_rows=round(statistics.fmean(probe['chain_rows']), 3)
                     if probe['chain_rows'] else None,
+                    verify_captures=probe['captures'],
                     verify_submit_ms_total=total(probe['verify_ms']),
                     chain_ms_total=total(probe['chain_ms']),
                     native_draft_ms_total=total(probe['native_draft_ms']),
@@ -145,14 +172,38 @@ def main() -> int:
                     copy_accepted=stats.get('copy_accepted'),
                     canonical=list(trace.get('canonical_generated') or ()))
 
-    with patch.object(bg, '_call_backbone_captured', timed(probe['verify_ms'])(originals['capture'])), \
+    with patch.object(bg, '_call_backbone_captured', capture), \
          patch.object(bg, '_chain_next_drafts', native), \
          patch.object(bg, '_context_copy_drafts', copy), \
          patch.object(bg, '_run_verify_cycle_chain', chain):
+        prime()
         for pair in range(args.pairs):
             receipt['rows'].append(run(f'p{pair}-off', False))
             receipt['rows'].append(run(f'p{pair}-on', True))
             Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
+
+    keys = ('ms_per_token', 'chain_ms_total', 'verify_submit_ms_total', 'native_draft_ms_total',
+            'copy_lookup_ms_total', 'residency_ms', 'verify_cycles', 'mean_verify_rows',
+            'verify_captures', 'cached_tokens', 'generated', 'decode_s')
+    pairs = []
+    for i in range(args.pairs):
+        rows = {r['label']: r for r in receipt['rows'] if r['label'] in (f'p{i}-off', f'p{i}-on')}
+        off, on = rows.get(f'p{i}-off'), rows.get(f'p{i}-on')
+        if not off or not on or off.get('status') != 200 or on.get('status') != 200:
+            pairs.append(dict(pair=i, eligible=False, reason='http_error'))
+            continue
+        if off['cached_tokens'] != on['cached_tokens']:
+            pairs.append(dict(pair=i, eligible=False, reason='cache_mismatch',
+                              off_cached=off['cached_tokens'], on_cached=on['cached_tokens']))
+            continue
+        # Captures inside a verify chain must equal the cycle count (WP-1 rule).
+        consistent = all(r['verify_captures'] == r['verify_cycles'] for r in (off, on))
+        pairs.append(dict(pair=i, eligible=True, captures_match_cycles=consistent,
+                          off_cached=off['cached_tokens'], on_cached=on['cached_tokens'],
+                          off={k: off[k] for k in keys}, on={k: on[k] for k in keys},
+                          delta={k: round(on[k] - off[k], 3) for k in keys}))
+    receipt['pairs'] = pairs
+    Path(args.output).write_text(json.dumps(receipt, indent=2) + '\n')
     return 0
 
 

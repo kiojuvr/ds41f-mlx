@@ -74,25 +74,30 @@ tokens; both are now reported separately.)
 
 ## Where the saving is (step 1b)
 
-Same comparison with region timers (`copy_regions.py`, `copy-regions.json`;
-means over the two off and two on arms):
+Same comparison with region timers (`copy_regions.py`, `copy-regions.json`). The run now
+uses an unrelated warm-up **and** one unpaired prime request on the same prompt, so every
+measured pair starts with the same cache state; both pairs come out eligible
+(`cached_tokens = 79` in all four arms). The capture timer is enabled only inside
+`_run_verify_cycle_chain`, and `verify_captures == verify_cycles` (13 = 13) in every arm.
 
-| Region | Copy off | Copy on | Δ |
-| --- | ---: | ---: | ---: |
-| ms/token (decode) | 23.80 | **21.66** | −2.14 |
-| verify capture (graph build) | 410.6 ms | 404.2 ms | −6.3 (≈ no change) |
-| whole verify chain | 1087.0 ms | 1055.1 ms | −31.9 |
-| native drafting | 43.4 ms | 17.5 ms | **−25.9** |
-| copy lookup | 0.1 ms | 0.7 ms | +0.6 |
-| inside `decode_s`, outside the chain | 174.2 ms | 92.8 ms | **−81.4** |
+Means over the two eligible pairs:
 
-So the earlier statement that the gain is "inside the pass" was **wrong in the other
-direction**: the verify capture is unchanged (410.6 → 404.2 ms, within noise of the
-2-arm means). The 106 ms saved per 53 tokens comes from two places — **26 ms less
-native drafting** (copying replaces the drafter) and **81 ms less per-token work
-outside the verify chain**. "Outside the chain" is `decode_s·1000 − chain_ms`, i.e.
-`next_token`'s per-token work, settlement, rollback and host reads; it is not
-further decomposed, so it is a location, not yet a cause.
+| Region | Δ copy-on vs off |
+| --- | ---: |
+| ms/token | **−2.03** (×53 tokens ≈ −108 ms) |
+| verify capture (graph build only) | **−0.7 ms** (within noise) |
+| whole verify chain | −27.4 ms |
+| native drafting | **−25.6 ms** |
+| copy lookup | +0.5 ms |
+| inside `decode_s`, outside the chain | **−80.2 ms** |
+
+So the earlier "inside the pass" claim was wrong in the other direction: **the verify
+capture does not change**. The 108 ms saved per 53 tokens comes from **~26 ms less native
+drafting** (copying replaces the drafter) and **~80 ms less per-token work outside the
+verify chain**. `verify_submit_ms_total` is the graph build only — evaluation and
+synchronisation follow it and land in `chain_ms_total` / `residency_ms`. What the 80 ms
+resides in (per-token `next()`, settlement, rollback, host reads) is still not decomposed,
+so that half is a location, not yet a cause.
 
 ## What it does not establish
 

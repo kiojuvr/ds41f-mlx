@@ -1,28 +1,33 @@
 {
- "schema": "ds41f.wp7.regions.v1",
+ "schema": "ds41f.wp7.regions.v2",
  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
  "max_tokens": 192,
  "warmup": {
   "status": 200,
-  "wall_s": 95.577
+  "wall_s": 95.494
+ },
+ "prime": {
+  "status": 200,
+  "wall_s": 1.883,
+  "cached": 0
  },
  "rows": [
   {
    "label": "p0-off",
    "copy_enabled": false,
    "status": 200,
-   "cached_tokens": 0,
+   "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 23.934,
+   "decode_s": 1.258,
+   "ms_per_token": 23.735,
    "verify_cycles": 13,
    "mean_verify_rows": 4.0,
-   "chain_ms_total": 1093.207,
-   "verify_submit_ms_total": 417.468,
-   "native_draft_ms_total": 43.381,
-   "native_calls": 14,
-   "copy_lookup_ms_total": 0.146,
-   "copy_calls": 13,
-   "residency_ms": 175.275,
+   "verify_captures": 13,
+   "verify_submit_ms_total": 386.063,
+   "chain_ms_total": 1084.673,
+   "native_draft_ms_total": 43.328,
+   "copy_lookup_ms_total": 0.127,
+   "residency_ms": 173.295,
    "copy_proposed": 0,
    "copy_accepted": 0
   },
@@ -32,16 +37,16 @@
    "status": 200,
    "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 21.665,
+   "decode_s": 1.1508,
+   "ms_per_token": 21.713,
    "verify_cycles": 13,
    "mean_verify_rows": 4.0,
-   "chain_ms_total": 1055.381,
-   "verify_submit_ms_total": 404.673,
-   "native_draft_ms_total": 17.645,
-   "native_calls": 14,
-   "copy_lookup_ms_total": 0.703,
-   "copy_calls": 13,
-   "residency_ms": 92.86,
+   "verify_captures": 13,
+   "verify_submit_ms_total": 383.709,
+   "chain_ms_total": 1057.366,
+   "native_draft_ms_total": 16.988,
+   "copy_lookup_ms_total": 0.699,
+   "residency_ms": 93.424,
    "copy_proposed": 30,
    "copy_accepted": 29
   },
@@ -51,16 +56,16 @@
    "status": 200,
    "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 23.657,
+   "decode_s": 1.2608,
+   "ms_per_token": 23.789,
    "verify_cycles": 13,
    "mean_verify_rows": 4.0,
-   "chain_ms_total": 1080.712,
-   "verify_submit_ms_total": 403.64,
-   "native_draft_ms_total": 43.341,
-   "native_calls": 14,
-   "copy_lookup_ms_total": 0.137,
-   "copy_calls": 13,
-   "residency_ms": 173.131,
+   "verify_captures": 13,
+   "verify_submit_ms_total": 385.434,
+   "chain_ms_total": 1087.677,
+   "native_draft_ms_total": 43.137,
+   "copy_lookup_ms_total": 0.149,
+   "residency_ms": 173.154,
    "copy_proposed": 0,
    "copy_accepted": 0
   },
@@ -70,55 +75,80 @@
    "status": 200,
    "cached_tokens": 79,
    "generated": 53,
-   "ms_per_token": 21.65,
+   "decode_s": 1.1528,
+   "ms_per_token": 21.751,
    "verify_cycles": 13,
    "mean_verify_rows": 4.0,
-   "chain_ms_total": 1054.77,
-   "verify_submit_ms_total": 403.741,
-   "native_draft_ms_total": 17.311,
-   "native_calls": 14,
-   "copy_lookup_ms_total": 0.691,
-   "copy_calls": 13,
-   "residency_ms": 92.682,
+   "verify_captures": 13,
+   "verify_submit_ms_total": 386.407,
+   "chain_ms_total": 1060.155,
+   "native_draft_ms_total": 18.354,
+   "copy_lookup_ms_total": 0.67,
+   "residency_ms": 92.625,
    "copy_proposed": 30,
    "copy_accepted": 29
   }
  ],
- "deltas": {
-  "ms_per_token": {
-   "off": 23.8,
-   "on": 21.66
+ "pairs": [
+  {
+   "pair": 0,
+   "eligible": true,
+   "captures_match_cycles": true,
+   "off_cached": 79,
+   "on_cached": 79,
+   "delta": {
+    "ms_per_token": -2.022,
+    "chain_ms_total": -27.307,
+    "verify_submit_ms_total": -2.354,
+    "native_draft_ms_total": -26.34,
+    "copy_lookup_ms_total": 0.572,
+    "residency_ms": -79.871,
+    "verify_cycles": 0,
+    "mean_verify_rows": 0.0,
+    "verify_captures": 0,
+    "cached_tokens": 0
+   }
   },
-  "verify_submit_ms": {
-   "off": 410.55,
-   "on": 404.21
-  },
-  "chain_ms": {
-   "off": 1086.96,
-   "on": 1055.08
-  },
-  "native_draft_ms": {
-   "off": 43.36,
-   "on": 17.48
-  },
-  "copy_lookup_ms": {
-   "off": 0.14,
-   "on": 0.7
-  },
-  "residency_ms": {
-   "off": 174.2,
-   "on": 92.77
+  {
+   "pair": 1,
+   "eligible": true,
+   "captures_match_cycles": true,
+   "off_cached": 79,
+   "on_cached": 79,
+   "delta": {
+    "ms_per_token": -2.038,
+    "chain_ms_total": -27.522,
+    "verify_submit_ms_total": 0.973,
+    "native_draft_ms_total": -24.783,
+    "copy_lookup_ms_total": 0.521,
+    "residency_ms": -80.529,
+    "verify_cycles": 0,
+    "mean_verify_rows": 0.0,
+    "verify_captures": 0,
+    "cached_tokens": 0
+   }
   }
+ ],
+ "eligible_pairs": 2,
+ "design": "unrelated warm-up, then one unpaired prime request on the same prompt so every measured pair starts with the same cache state, then two off/on pairs; the capture timer is enabled only inside _run_verify_cycle_chain and verify_captures is checked against verify_cycles",
+ "mean_eligible_delta": {
+  "ms_per_token": -2.03,
+  "chain_ms_total": -27.414,
+  "verify_submit_ms_total": -0.691,
+  "native_draft_ms_total": -25.562,
+  "copy_lookup_ms_total": 0.546,
+  "residency_ms": -80.2,
+  "verify_captures": 0.0
  },
- "note": "verify capture time is unchanged (403.6 vs 403.7 ms), so the saving is not in the pass: native drafting falls 43.3 -> 17.3 ms and the time inside decode_s outside the verify chain falls 173.1 -> 92.7 ms. Residency is decode_s*1000 - chain_ms; it covers per-token next(), settlement, rollback and the host reads, and is not further decomposed.",
+ "boundary": "verify_submit is the graph build inside the verify chain; it excludes the evaluation and synchronisation that follow, which sit in chain_ms_total and residency_ms.",
  "raw_evidence": {
   "copy-ab.json": {
    "sha256": "4ee6e1815747b34053319666532f1029d89bd165ae8764917dcfd2c2846a811e",
    "bytes": 9552
   },
   "copy-regions.json": {
-   "sha256": "89daff4514e6a842459afcfa486381ce9a4c75543ae8b8c56e5f8cf7f61ffbed",
-   "bytes": 5477
+   "sha256": "2377cfbda74ea21c0e59c04eb6f8bcc462474ae47e9579f1a9fd68247c0cf3cd",
+   "bytes": 7392
   },
   "copy.json": {
    "sha256": "46cec0607f58bd730f927c1f30b4ae64dbe131d30be117e4b9f9b26a4005da25",
@@ -129,8 +159,8 @@
    "bytes": 8806
   },
   "copy_regions.py": {
-   "sha256": "92e5a0d5a3b84487b8097aa488c93edfe5d94f0a50582811247e117287a2aabb",
-   "bytes": 6800
+   "sha256": "83c280487e43e8ac54e05906a9aeef91f4e75742ab186713b5d3a5c1a833003a",
+   "bytes": 9662
   },
   "test_copy_ab_summary.py": {
    "sha256": "26281bcada94f8a5039953acd95375e3384096e800beb127284b72234e7ec9fe",

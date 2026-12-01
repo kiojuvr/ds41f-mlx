@@ -143,19 +143,25 @@ layer/slot/ring of the published checkpoint (`slot-diff.json`, `seg-slots-*.json
 
 | Location | Count | What it is |
 | --- | ---: | --- |
-| target layers **22–39, slot 1** | 18 | 128 × 528 buffer — the decoder-tail capture DSpark reads |
-| draft **rings 0, 1, 2** | 3 | the ring state derived from that capture |
+| target layers **22–39, slot 1** | 18 | `[1, 128, 528]` uint8 — the target attention **local KV window** written by `deepseek_v41/language.py:299` (`cache[1]`), not the DSpark tap |
+| draft **rings 0, 1, 2** | 3 | `[1, 1, 128, 512]` bfloat16 — built from the hidden-state taps in `serving/internal_mtp.py:240,281` |
 
 Every encoder slot (layers 0–19, all seven slots), all of layers 20–21, and every other
-decoder slot are **bit-identical**. So the cone reproduces the cache exactly except for
-the decoder-tail capture and the ring state that consumes it — i.e. precisely the state
-the next verify cycle's draft proposal depends on. That is the opposite of "scattered
-rounding noise", and it is why the identical two decoded tokens are not enough: the run
-stops with a different DSpark state, so the *next* turn could diverge.
+decoder slot are **bit-identical**.
 
-Whether the difference is ULP-level (different accumulation in the cone's local-window
-kernels) or structural is still open; it needs a magnitude dump of the 21 slots, not just
-their hashes.
+Two separate state paths differ, and the measurements do **not** say one produced the
+other: the target's 128-row KV window and the three DSpark rings each differ on their own.
+The rings are assembled from taps (`mx.mean(h, axis=-2)` captured per target layer), not
+from `cache[1]`, so "the ring follows from the KV window" would be an unsupported claim.
+Both are state the next cycle reads, which is why identical decoded tokens are not enough,
+but the causal link between them is unestablished — and a magnitude dump must keep the two
+paths apart.
+
+Whether either difference is ULP-level (different accumulation in the cone's local-window
+kernels) or structural is still open; it needs a magnitude dump, not just hashes.
+
+To re-derive this: `cone_run.py --dump-slots` writes per-position hashes, and
+`compare_slots.py ordinary.json cone.json` prints the differing positions.
 
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint

@@ -46,7 +46,7 @@
    "slot": 1
   }
  ],
- "conclusion": "The forced cone differs from the ordinary path in exactly 21 of 283 slots: slot 1 of target layers 22-39 (a 128x528 buffer, i.e. the decoder-tail capture) and all three draft rings. Every encoder slot and layers 20-21 are bit-identical, so the difference is confined to the decoder-tail state that DSpark consumes, not scattered noise. Whether it is ULP-level or structural needs a magnitude dump of those slots.",
+ "conclusion": "21 of 283 slots differ: slot 1 of target layers 22-39 (the target attention local KV window) and all three draft rings. Every encoder slot and layers 20-21 are bit-identical. The two paths are separate in the implementation, so the measurement does not say the rings follow from the KV window; it says both differ. Reproduction: cone_run.py --dump-slots plus compare_slots.py.",
  "raw_evidence": {
   "cone-8320-forced.json": {
    "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",
@@ -88,5 +88,57 @@
    "sha256": "662c6c8503d4ad4bcb9d1795f1548470835a1e7a7827e019125df7eda2c7ec78",
    "bytes": 59263
   }
- }
+ },
+ "slots": {
+  "target": {
+   "layers": [
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39
+   ],
+   "slot": 1,
+   "shape": [
+    1,
+    128,
+    528
+   ],
+   "dtype": "mlx.core.uint8",
+   "semantics": "target attention local KV window (cache[1], deepseek_v41/language.py:299)"
+  },
+  "rings": {
+   "indices": [
+    0,
+    1,
+    2
+   ],
+   "shape": [
+    1,
+    1,
+    128,
+    512
+   ],
+   "dtype": "mlx.core.bfloat16",
+   "semantics": "DSpark rings built from hidden-state taps (serving/internal_mtp.py:240,281)"
+  }
+ },
+ "reproduction": [
+  "python -I cone_run.py --tokens 8320 --generation 2 --nonce <fixed> --dump-slots ordinary.json",
+  "python -I cone_run.py --tokens 8320 --generation 2 --nonce <same> --force-cone --skip-ordinary --dump-slots cone.json",
+  "python -I compare_slots.py ordinary.json cone.json"
+ ]
 }
