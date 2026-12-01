@@ -11,7 +11,9 @@ experiment itself (requested caps 3/4, three repeats, three runs per arm, the
 label's prompt length, 128 generated tokens in every row, `cached_tokens =
 prompt_tokens - 2`) rather than only the receipt's own self-consistency.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
@@ -190,6 +192,65 @@ class SummaryTest(unittest.TestCase):
             {'2k': make_meta('2k'), '8k': make_meta('8k')}, raw)
         g3.attach_identity(result, raw)  # must not raise
         self.assertEqual(result['identity'], 'test-identity')
+
+    def test_malformed_arms_applied_is_ineligible(self):
+        # A malformed `arms_applied` entry must fail the check, not raise.
+        receipt = make_receipt()
+        receipt['arms_applied'] = {'adaptive': 5, 'cap4': 'x'}
+        ctx = self.context(self.summarise({'2k': receipt}, {'2k': make_meta()}))
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('arms_requested', ctx['reason'])
+
+    def test_null_mean_rows_is_isolated(self):
+        # The driver writes mean_rows=None when a request had no verify rows;
+        # a failed 8K context must not stop the valid 2K one from summarising.
+        broken = make_receipt(prompt=8182, target=8192)
+        broken['rows'][0]['mean_rows'] = None
+        result = self.summarise(
+            {'2k': make_receipt(), '8k': broken},
+            {'2k': make_meta('2k'), '8k': make_meta('8k', exit_code=1)})
+        self.assertTrue(self.context(result, '2k')['eligible'])
+        ctx = self.context(result, '8k')
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('receipt fields missing or invalid', ctx['reason'])
+        self.assertIn('mean_rows=None', ctx['reason'])
+
+    def test_null_mean_rows_with_successful_run_is_ineligible(self):
+        broken = make_receipt()
+        broken['rows'][0]['mean_rows'] = None
+        ctx = self.context(self.summarise({'2k': broken}, {'2k': make_meta()}))
+        self.assertFalse(ctx['eligible'])
+        self.assertIn('receipt fields missing or invalid', ctx['reason'])
+
+    def test_corrupt_run_meta_leaves_every_context_ineligible(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        (raw / '2k.json').write_text(json.dumps(make_receipt()))
+        (raw / 'run-meta.json').write_text('{"contexts": [')
+        with contextlib.redirect_stderr(io.StringIO()):
+            metas = g3.load_meta(raw)
+        self.assertEqual(metas, {})
+        result = g3.summarise(metas, raw)
+        self.assertFalse(self.context(result)['eligible'])
+
+    def test_tmp_file_is_ignored_by_the_reader(self):
+        # Simulates a crash between the temp write and os.replace: the reader
+        # must still see the previous complete record, not the temp file.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        g3.write_meta(raw, {'2k': make_meta('2k')})
+        (raw / 'run-meta.json.tmp').write_text('{"contexts": [')
+        self.assertEqual(g3.load_meta(raw)['2k']['exit_code'], 0)
+
+    def test_write_meta_leaves_no_temp_file(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = Path(tmp.name)
+        g3.write_meta(raw, {'2k': make_meta('2k')})
+        self.assertFalse((raw / 'run-meta.json.tmp').exists())
+        self.assertTrue((raw / 'run-meta.json').exists())
 
     def test_missing_receipt_is_ineligible_without_crashing(self):
         result = self.summarise({}, {'2k': make_meta()})

@@ -30,12 +30,15 @@ Evidence: `results.json` (derived from the raw receipts by
   adaptive (`fixed: false`) with the **requested caps 3 and 4**; the procedure ran
   3 repeats and each arm has exactly 3 runs; the receipt **targeted the label's
   prompt length** and generated **128 tokens in every row and canonical list**;
-  every measured row has `verify_captures == verify_cycles > 0` and
-  `cached_tokens = prompt_tokens − 2`; and one canonical sequence across arms and
-  repeats. All four contexts pass every check. A failed, timed-out or still-running
-  run is ineligible even if a complete receipt from an earlier attempt is still on
-  disk; an unreadable (half-written) receipt sinks only its own context; and one
-  failed context does not affect the others.
+  every measured row has `verify_captures == verify_cycles > 0`,
+  `cached_tokens = prompt_tokens − 2` and the numeric fields the aggregates need
+  (the driver writes `None`, for example `mean_rows`, when a request produced no
+  verify rows — that context is excluded by name and the others still summarise);
+  and one canonical sequence across arms and repeats. All four contexts pass every
+  check. A failed, timed-out or still-running run is ineligible even if a complete
+  receipt from an earlier attempt is still on disk; an unreadable (half-written)
+  receipt sinks only its own context; and one failed context does not affect the
+  others.
 - Peak RSS is sampled from the context process every 1.5 s. It is a
   **per-context process peak**, not a cap-4-versus-cap-3 memory delta.
 
@@ -128,17 +131,22 @@ python3 run_g3.py --summarise-only --raw-dir ../../../artifacts/wp2-g3 --out res
 #   only done when --out names one
 
 python3 test_g3_summary.py
-#   17 cases: failed/timed-out/running runs, an interrupted --force rerun,
+#   23 cases: failed/timed-out/running runs, an interrupted --force rerun,
 #   wrong caps, short repeats, short generation, wrong target, off-edge cache,
-#   a broken receipt beside a valid one, and legacy metadata without `status`
+#   a null mean_rows or malformed arms_applied beside a valid context, a broken
+#   receipt beside a valid one, corrupt/partial metadata, and legacy metadata
+#   without `status`
 ```
 
 A measurement run refuses a directory that already holds receipts (`--force` is
 the explicit override), writes a `running` entry to `<raw-dir>/run-meta.json`
 **before** each child starts and replaces it with the exit code, timeout flag,
-wall time and peak RSS when the context finishes, and derives every table value
-from the raw receipts through the same `summarise()` — no number is typed in by
-hand.
+wall time and peak RSS when the context finishes. The file is written through a
+same-directory temp file and `os.replace`, so a reader interrupted mid-update sees
+the previous or the new complete record; an unreadable metadata file is reported
+and makes every context ineligible instead of aborting. Every table value is
+derived from the raw receipts through the same `summarise()` — no number is typed
+in by hand.
 
 ## Raw evidence hashes
 

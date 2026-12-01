@@ -137,18 +137,71 @@ def measure(label: str, target: int, raw_dir: Path, timeout_s: float) -> dict:
 
 def write_meta(raw_dir: Path, metas: dict[str, dict]) -> None:
     """Rewrite the run metadata after every context, so a crash keeps the
-    contexts that did finish and the failed one is still recorded as failed."""
+    contexts that did finish and the failed one is still recorded as failed.
+
+    The write goes to a same-directory temp file and is renamed with
+    `os.replace`, so a reader interrupted mid-update sees the previous or the
+    new complete record, never a truncated one."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     ordered = [metas[label] for label, _ in CONTEXTS if label in metas]
-    (raw_dir / 'run-meta.json').write_text(json.dumps(
+    target = raw_dir / 'run-meta.json'
+    tmp = raw_dir / 'run-meta.json.tmp'
+    tmp.write_text(json.dumps(
         dict(schema='ds41f.wp2.g3.run.v1', contexts=ordered), indent=2) + '\n')
+    os.replace(tmp, target)
 
 
 def load_meta(raw_dir: Path) -> dict[str, dict]:
     path = raw_dir / 'run-meta.json'
     if not path.exists():
         return {}
-    return {m['label']: m for m in json.loads(path.read_text()).get('contexts', [])}
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        # Unreadable metadata proves nothing about any run; treat every context
+        # as ineligible instead of aborting the whole summary.
+        print(f'warning: {display_path(path)} is unreadable '
+              f'({type(exc).__name__}); all contexts will be ineligible',
+              file=sys.stderr)
+        return {}
+    entries = payload.get('contexts') if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        print(f'warning: {display_path(path)} has no contexts list; '
+              'all contexts will be ineligible', file=sys.stderr)
+        return {}
+    return {m['label']: m for m in entries
+            if isinstance(m, dict) and isinstance(m.get('label'), str)}
+
+
+def receipt_problem(measured: list[dict]) -> str | None:
+    """Return a human-readable reason when a row cannot feed the aggregates.
+
+    The WP-1 driver writes `None` for derived fields when a request produced no
+    verify rows (for example `mean_rows`), so a failed context must be excluded
+    before `statistics.fmean` ever sees a null -- not after the crash."""
+    if not measured:
+        return 'no measured rows'
+    numeric = ('decode_ms_per_token', 'decode_tokens_per_s', 'mean_rows',
+               'settled_per_chain', 'verify_chains', 'backbone_per_chain_ms',
+               'submit_share_of_pass', 'generated', 'cached_tokens',
+               'verify_captures')
+    for row in measured:
+        label = row.get('label', '<unlabelled>')
+        if row.get('arm') not in ARMS:
+            return f'{label}: arm={row.get("arm")!r}'
+        for field in numeric:
+            value = row.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return f'{label}: {field}={value!r}'
+        if not isinstance(row.get('canonical_generated'), list):
+            return f'{label}: canonical_generated missing'
+        stats = row.get('stats')
+        if not isinstance(stats, dict) or any(
+                isinstance(stats.get(k), bool)
+                or not isinstance(stats.get(k), (int, float))
+                for k in ('accepts', 'rejects')):
+            return f'{label}: stats.accepts/rejects missing'
+    return None
 
 
 def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
@@ -187,8 +240,21 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             context['checks'] = dict(run_succeeded=run_ok, receipt_readable=False)
             contexts.append(context)
             continue
-        rows = [r for r in raw['rows'] if r['label'] != 'warmup']
-        measured = [r for r in rows if not r['label'].startswith('warmup')]
+        rows_raw = raw.get('rows')
+        if not isinstance(rows_raw, list) or not all(
+                isinstance(r, dict) for r in rows_raw):
+            context['reason'] = 'receipt fields missing or invalid (rows)'
+            context['checks'] = dict(run_succeeded=run_ok, receipt_fields_complete=False)
+            contexts.append(context)
+            continue
+        rows = [r for r in rows_raw if r.get('label') != 'warmup']
+        measured = [r for r in rows if not str(r.get('label', '')).startswith('warmup')]
+        problem = receipt_problem(measured)
+        if problem is not None:
+            context['reason'] = f'receipt fields missing or invalid ({problem})'
+            context['checks'] = dict(run_succeeded=run_ok, receipt_fields_complete=False)
+            contexts.append(context)
+            continue
         prompt_tokens = raw.get('prompt_tokens')
         context.update(gen_tokens=raw.get('generation'), repeats=raw.get('repeats'),
                        prompt_tokens=prompt_tokens,
@@ -228,7 +294,8 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             context['delta_ms_per_token_pct'] = round(100.0 * (c - a) / a, 3)
             context['delta_ms_per_token_abs'] = round(c - a, 3)
 
-        applied = raw.get('arms_applied', {})
+        applied = raw.get('arms_applied')
+        applied = applied if isinstance(applied, dict) else {}
         context['arms_applied'] = applied
         within = {}
         for arm, runs in by_arm.items():
@@ -251,8 +318,11 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             # The experiment is "adaptive cap 3 versus adaptive cap 4", not
             # "two adaptive arms" — read the requested caps, not just `fixed`.
             arms_requested=all(
-                applied.get(a, {}).get('requested') == CAP_OF_ARM[a] for a in ARMS),
-            both_arms_adaptive=all(applied.get(a, {}).get('fixed') is False for a in ARMS),
+                (applied.get(a) if isinstance(applied.get(a), dict) else {})
+                .get('requested') == CAP_OF_ARM[a] for a in ARMS),
+            both_arms_adaptive=all(
+                (applied.get(a) if isinstance(applied.get(a), dict) else {})
+                .get('fixed') is False for a in ARMS),
             captures_match_cycles=all(
                 r['verify_captures'] == r['verify_chains'] > 0 for r in measured),
             cache_condition_uniform=len({r.get('cached_tokens') for r in measured}) == 1,
