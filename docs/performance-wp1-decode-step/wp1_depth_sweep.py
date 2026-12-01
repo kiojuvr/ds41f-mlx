@@ -43,6 +43,8 @@ def main() -> int:
     ap.add_argument('--repeats', type=int, default=3)
     ap.add_argument('--arms', default='adaptive,1,2,3,4,5')
     ap.add_argument('--count-dispatches', action='store_true')
+    ap.add_argument('--time-dispatches', action='store_true',
+                    help='also time each counted site (3 passes) and report ms per verify cycle')
     ap.add_argument('--debug-depth', action='store_true')
     # The paired mode measures "no intervention vs intervention", so the
     # always-on option must not be combinable with it: otherwise both sides of
@@ -375,8 +377,9 @@ def main() -> int:
             receipt['canonical_tokens_identical_across_arms'] = (
                 receipt['canonical_distinct_sequences_across_arms'] == 1)
 
-            if args.count_dispatches:
-                receipt['dispatch'] = count_dispatches(backend, client, request, run)
+            if args.count_dispatches or args.time_dispatches:
+                receipt['dispatch'] = count_dispatches(
+                    backend, client, request, run, time_sites=args.time_dispatches)
 
             # Verify-scope check and explicit marginal costs: the per-row
             # numbers must come from the same rows the tables are built from.
@@ -446,7 +449,7 @@ def main() -> int:
     return 0
 
 
-def count_dispatches(backend, client, request, run) -> dict:
+def count_dispatches(backend, client, request, run, time_sites=False) -> dict:
     """Counting pass — never timed; every wrapper only increments an int.
 
     Wraps the production call sites *imported into* the oMLX language module
@@ -461,6 +464,7 @@ def count_dispatches(backend, client, request, run) -> dict:
     from omlx.custom_kernels.glm_moe_dsa import fast
 
     counters: dict[str, int] = {}
+    timings: dict[str, float] = {}
     per_layer: dict[int, dict[str, int]] = {}
     # Counting is enabled only while the verify forward is being built, so the
     # totals describe ONE verify pass and not the whole request (which also
@@ -487,7 +491,13 @@ def count_dispatches(backend, client, request, run) -> dict:
     def counting(original, name):
         def call(*a, **kw):
             bump(name)
-            return original(*a, **kw)
+            if not time_sites:
+                return original(*a, **kw)
+            t0 = time.perf_counter()
+            try:
+                return original(*a, **kw)
+            finally:
+                timings[name] = timings.get(name, 0.0) + (time.perf_counter() - t0) * 1000.0
         return call
 
     lm = backend._model.language_model
@@ -499,9 +509,16 @@ def count_dispatches(backend, client, request, run) -> dict:
             state['layer'] = block_calls['n'] % layer_count
             bump('Block')
             block_calls['n'] += 1
+            if not time_sites:
+                try:
+                    return original(*a, **kw)
+                finally:
+                    state['layer'] = None
+            t0 = time.perf_counter()
             try:
                 return original(*a, **kw)
             finally:
+                timings['Block'] = timings.get('Block', 0.0) + (time.perf_counter() - t0) * 1000.0
                 state['layer'] = None
         return call
 
@@ -529,18 +546,26 @@ def count_dispatches(backend, client, request, run) -> dict:
     for scope in scopes:
         scope.start()
     try:
-        counters.clear(); per_layer.clear(); block_calls['n'] = 0
-        row = run('dispatch-count', 'adaptive')
+        counters.clear(); timings.clear(); per_layer.clear(); block_calls['n'] = 0
+        # Timing perturbs the pass, so sample three requests; counting alone
+        # keeps its original single-pass behaviour.
+        timing_rows = []
+        for _ in range(3 if time_sites else 1):
+            block_calls['n'] = 0
+            timing_rows.append(run('dispatch-count', 'adaptive'))
+        row = timing_rows[-1]
     finally:
         for scope in reversed(scopes):
             scope.stop()
 
     total = sum(counters.values())
     passes = max(1, state['passes'])
-    return dict(scope='inside _run_verify_cycle_chain only (one verify cycle; excludes the initialisation forward)',
+    result = dict(
+                scope='inside _run_verify_cycle_chain only (one verify cycle; excludes the initialisation forward)',
                 verify_cycles=state['passes'],
-                stats_cycles=row['stats']['cycles'],
-                counts_match_cycles=(state['passes'] == row['stats']['cycles']),
+                stats_cycles=sum(r['stats']['cycles'] for r in timing_rows),
+                counts_match_cycles=(state['passes']
+                                     == sum(r['stats']['cycles'] for r in timing_rows)),
                 verify_forwards_counted=state['passes'],
                 per_verify_forward_total=round(total / passes, 1),
                 per_verify_forward_by_site={k: round(v / passes, 2)
@@ -549,6 +574,22 @@ def count_dispatches(backend, client, request, run) -> dict:
                 layers_observed=sorted(per_layer),
                 counted_row=dict(label=row['label'], generated=row['generated'],
                                  decode_ms_per_token=row['decode_ms_per_token']))
+    if time_sites:
+        passes = max(1, state['passes'])
+        inside = statistics.fmean(r['submit_ms_per_chain'] for r in timing_rows)
+        result['timing'] = dict(
+            scope=('perf_counter around each wrapped site while counting is enabled inside '
+                   '_run_verify_cycle_chain; Block is the whole layer and contains the leaf sites'),
+            passes=passes,
+            inside_capture_ms_per_cycle=round(inside, 3),
+            ms_per_cycle_by_site={name: round(total / passes, 3)
+                                  for name, total in sorted(timings.items(), key=lambda kv: -kv[1])},
+            share_of_inside_capture={name: round(total / passes / inside, 4) if inside else None
+                                     for name, total in sorted(timings.items(), key=lambda kv: -kv[1])},
+            overhead_note=('each wrapped call adds one perf_counter pair (~0.1 us); the '
+                           'inside-capture time is measured in the same run, so the shares '
+                           'include that overhead'))
+    return result
 
 
 if __name__ == '__main__':
