@@ -1,0 +1,144 @@
+{
+ "schema": "ds41f.wp4.tail4k.v1",
+ "design": "4,000-token prompt, cold, same nonce; the DSpark tail reservation is forced on for both arms (128 rows), so both arms append 3,870 + 128 + 1 and only the bulk mode differs",
+ "plans": [
+  {
+   "C": 0,
+   "T": 3870,
+   "modes": [
+    "FINAL_ENCODER_DECODER"
+   ]
+  },
+  {
+   "C": 3870,
+   "T": 3998,
+   "modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "counts": [
+    128
+   ]
+  },
+  {
+   "C": 3998,
+   "T": 3999,
+   "modes": [
+    "ORDINARY_COMPLETE_RANGE"
+   ],
+   "counts": [
+    1
+   ]
+  }
+ ],
+ "ordinary": {
+  "status": 200,
+  "request_wall_s": 10.265,
+  "generated": 16,
+  "canonical": [
+   5,
+   88338,
+   907,
+   28,
+   64285,
+   1492,
+   54721,
+   24557,
+   4688,
+   28036,
+   271,
+   666,
+   12329,
+   28,
+   99215,
+   666
+  ],
+  "checkpoint_sha256": "a9af512c2bfcc4204a7a8f9c7f366393bb6f9191fafb353a6c76b938722afc63",
+  "frontier_tokens": 3998
+ },
+ "cone": {
+  "status": 200,
+  "request_wall_s": 10.115,
+  "generated": 16,
+  "canonical": [
+   5,
+   88338,
+   907,
+   28,
+   64285,
+   1492,
+   54721,
+   24557,
+   4688,
+   28036,
+   271,
+   666,
+   12329,
+   28,
+   99215,
+   666
+  ],
+  "checkpoint_sha256": "cfec52677cb4601ac80dd948b7bc9f1c832ea41d59d76afed649e952b4dc7eef",
+  "frontier_tokens": 3998
+ },
+ "identical": true,
+ "wall_delta_pct": -1.46,
+ "note": "Reserving the tail does make a sub-gate cone executable at 4K (200, same 16 tokens), but it is NOT faster at 3,870 rows: 10.115 s against 10.265 s (-1.5 %), while the same mode at 8,190 rows was 18.752 -> 13.992 s (-25 %). The tile-native path that might explain the difference is not admitted in the mtp-serving-v1 profile - the runtime rejects DS41F_P8_TILE_NATIVE_CARRY as an unqualified environment setting - so the 4K benefit is not available in the admitted configuration and the 8,190-row mechanism needs a code-level study.",
+ "raw_evidence": {
+  "4k-tail-cone.json": {
+   "sha256": "06ac06f2d48be5f5f2c9d04d7126f5f3329176a9564e274f00284482eb630f58",
+   "bytes": 46786
+  },
+  "4k-tail-ordinary.json": {
+   "sha256": "9c5540b9d5bdf975ea7853c1d30df2817412acc2304e19bccdd72fb9b721c59c",
+   "bytes": 46374
+  },
+  "cone-8320-forced.json": {
+   "sha256": "1455a38297095f30f223c9a1ebfb043ca79108cdcfc42db720b1a1401b27438b",
+   "bytes": 41453
+  },
+  "cone-8320-ordinary.json": {
+   "sha256": "3c69e88ee3cc2968f320e52f884b08de5dae041fda692d3438b254e0f83e2973",
+   "bytes": 41676
+  },
+  "cone-run.json": {
+   "sha256": "79c3d9456ac6a4a9c92eabd5b9098a843fe0387205b6ccc783a38899b3868f14",
+   "bytes": 53319
+  },
+  "cone_run.py": {
+   "sha256": "7ff2a85392a80ebe5c026ad7b1ee060c2f83b8afc099362923cc51c1ae571116",
+   "bytes": 11974
+  },
+  "gen64-cone.json": {
+   "sha256": "eb76001e14fd053ab1e327ee26deb1f327b228f8c990fa9760d15bb1e9bff39e",
+   "bytes": 46996
+  },
+  "gen64-ordinary.json": {
+   "sha256": "d79b068b68453aa2bd25f80a6e9d5b0f4434f181c2f1c81eeeba83088e0e10da",
+   "bytes": 46992
+  },
+  "rep-ordinary-1.json": {
+   "sha256": "0370c894daacce2edcaf7ab2573f2c463498abd70257329f17a8f2454e3baffe",
+   "bytes": 41449
+  },
+  "rep-ordinary-2.json": {
+   "sha256": "144ae38b7f04b11af8211ac72a005e34ffb04ee46fb5412e439240bf99485f80",
+   "bytes": 41450
+  },
+  "seg-cone.json": {
+   "sha256": "c08d8b80f6d566ba4b5a727b5e289d4511ab4106d63c77f4990ef6ee425b48fc",
+   "bytes": 46140
+  },
+  "seg-ordinary.json": {
+   "sha256": "a7403f0a5c9035fa2f45eaf8c853bb25a51187d9a7daf263216539534b7bb6c5",
+   "bytes": 46137
+  },
+  "seg-slots-cone.json": {
+   "sha256": "6d63b22788770ad593d2730085b404f1f00d5eeb995626e75e20bfc0c7cc325d",
+   "bytes": 59266
+  },
+  "seg-slots-ordinary.json": {
+   "sha256": "662c6c8503d4ad4bcb9d1795f1548470835a1e7a7827e019125df7eda2c7ec78",
+   "bytes": 59263
+  }
+ }
+}

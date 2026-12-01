@@ -188,6 +188,35 @@ It is **not** byte identity, and it is not evidence for:
   acceptance efficiency could differ;
 - other prompt shapes.
 
+## Step 5 — can the Tap blocker be avoided? (2026-12-01)
+
+The 4K rejection came from the tap-observed append, and the tap tail is exactly the DSpark
+ring capacity (128 rows): `_prefill_tap_start` returns `prompt_capture − capacity` only when
+`prompt_capture − frontier ≥ 8,192`. So the structure that makes the 8,322 bulk cone
+tap-free can be requested for a short prompt too — reserve the tail, and the bulk append
+runs without the `Tap` wrapper.
+
+That was tried at 4,000 tokens (`tail4k.json`): the reservation is forced on, the planner
+emits `3,870 rows FINAL_ENCODER_DECODER + 128 ordinary + 1 ordinary`, and the request
+succeeds with the same 16 tokens.
+
+| Arm (4,000 prompt, cold, tail reserved, same input) | Request wall | Output |
+| --- | ---: | --- |
+| ordinary bulk (3,870 rows) | 10.265 s | 16 tokens |
+| **cone bulk (3,870 rows)** | **10.115 s (−1.5 %)** | identical |
+
+**The sub-gate cone executes but does not accelerate at 3,870 rows**, whereas the same mode
+at 8,190 rows gave −25 % (18.752 → 13.992 s). The obvious explanation — that only the
+tile-native path gets the benefit — cannot be tested in this profile: the runtime refuses
+`DS41F_P8_TILE_NATIVE_CARRY` as an *unqualified profile environment setting* for
+`mtp-serving-v1`, so that path is not admitted at all.
+
+So the picture after step 5: the Tap wrapper is **avoidable by structure** (a tail split
+makes the bulk tap-free), but avoiding it does not by itself deliver the 4K gain. Two
+questions remain, and both are code-level rather than timing:
+1. what makes the 8,190-row cone 25 % faster without the tile-native path;
+2. whether a 3,870-row segment takes the same command execution or falls back.
+
 **WP-4 status: open, blocked on numerics.** Sub-tile cones execute and are 1.34× faster,
 but the resulting state differs from the ordinary path, which the project's constraint
 ("no optimization may weaken checkpoint numerics / Target-Draft state consistency") rules
