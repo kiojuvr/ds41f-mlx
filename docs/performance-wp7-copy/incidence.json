@@ -1,0 +1,335 @@
+{
+  "schema": "ds41f.wp7.copy-incidence.v1",
+  "source": {
+    "file": "artifacts/performance-roadmap-20261130/runtime-evidence/server-traces.jsonl",
+    "sha256": "9285c53550866b3b1434036f1fca220b3b53446a79b3aa3c97bcebc0dc96db7b"
+  },
+  "requests": {
+    "traces": 16,
+    "unique_workloads": 11,
+    "duplicate_rows": 5,
+    "note": "the bundle runs each prompt cold and again with the cache warm; rows with identical counters and generation are the same workload"
+  },
+  "totals": {
+    "generated": 2778,
+    "cycles": 1092,
+    "copy_proposed": 15,
+    "copy_verified": 15,
+    "copy_accepted": 10,
+    "native_proposed": 2529
+  },
+  "shares": {
+    "copy_share_of_native_proposals_pct": 0.593,
+    "copy_share_of_cycles_pct": 1.374,
+    "copy_accepted_share_of_native_pct": 0.395,
+    "copy_bearing_workloads": 2,
+    "workloads": 11
+  },
+  "rows": [
+    {
+      "generated": 8,
+      "cached_tokens": 0,
+      "cycles": 2,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 8,
+      "native_accepted": 4,
+      "decode_ms_per_token": 33.94
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 199,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 466,
+      "native_accepted": 311,
+      "decode_ms_per_token": 36.502
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 2285,
+      "cycles": 199,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 466,
+      "native_accepted": 311,
+      "decode_ms_per_token": 35.999
+    },
+    {
+      "generated": 41,
+      "cached_tokens": 2285,
+      "cycles": 20,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 42,
+      "native_accepted": 19,
+      "decode_ms_per_token": 45.041
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 202,
+      "copy_proposed": 12,
+      "copy_verified": 12,
+      "copy_accepted": 7,
+      "native_proposed": 453,
+      "native_accepted": 301,
+      "decode_ms_per_token": 37.067
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 8306,
+      "cycles": 202,
+      "copy_proposed": 12,
+      "copy_verified": 12,
+      "copy_accepted": 7,
+      "native_proposed": 453,
+      "native_accepted": 301,
+      "decode_ms_per_token": 36.743
+    },
+    {
+      "generated": 25,
+      "cached_tokens": 8306,
+      "cycles": 12,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 26,
+      "native_accepted": 11,
+      "decode_ms_per_token": 45.604
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 187,
+      "copy_proposed": 3,
+      "copy_verified": 3,
+      "copy_accepted": 3,
+      "native_proposed": 452,
+      "native_accepted": 320,
+      "decode_ms_per_token": 36.642
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 31030,
+      "cycles": 187,
+      "copy_proposed": 3,
+      "copy_verified": 3,
+      "copy_accepted": 3,
+      "native_proposed": 452,
+      "native_accepted": 320,
+      "decode_ms_per_token": 35.695
+    },
+    {
+      "generated": 71,
+      "cached_tokens": 31030,
+      "cycles": 34,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 70,
+      "native_accepted": 35,
+      "decode_ms_per_token": 44.523
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 202,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 473,
+      "native_accepted": 308,
+      "decode_ms_per_token": 41.436
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 121761,
+      "cycles": 202,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 473,
+      "native_accepted": 308,
+      "decode_ms_per_token": 40.498
+    },
+    {
+      "generated": 38,
+      "cached_tokens": 121761,
+      "cycles": 15,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 38,
+      "native_accepted": 21,
+      "decode_ms_per_token": 43.382
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 205,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 467,
+      "native_accepted": 305,
+      "decode_ms_per_token": 43.279
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 184986,
+      "cycles": 205,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 467,
+      "native_accepted": 305,
+      "decode_ms_per_token": 42.303
+    },
+    {
+      "generated": 35,
+      "cached_tokens": 184986,
+      "cycles": 14,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 34,
+      "native_accepted": 19,
+      "decode_ms_per_token": 45.281
+    }
+  ],
+  "unique_rows": [
+    {
+      "generated": 8,
+      "cached_tokens": 0,
+      "cycles": 2,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 8,
+      "native_accepted": 4,
+      "decode_ms_per_token": 33.94
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 199,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 466,
+      "native_accepted": 311,
+      "decode_ms_per_token": 36.502
+    },
+    {
+      "generated": 41,
+      "cached_tokens": 2285,
+      "cycles": 20,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 42,
+      "native_accepted": 19,
+      "decode_ms_per_token": 45.041
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 202,
+      "copy_proposed": 12,
+      "copy_verified": 12,
+      "copy_accepted": 7,
+      "native_proposed": 453,
+      "native_accepted": 301,
+      "decode_ms_per_token": 37.067
+    },
+    {
+      "generated": 25,
+      "cached_tokens": 8306,
+      "cycles": 12,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 26,
+      "native_accepted": 11,
+      "decode_ms_per_token": 45.604
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 187,
+      "copy_proposed": 3,
+      "copy_verified": 3,
+      "copy_accepted": 3,
+      "native_proposed": 452,
+      "native_accepted": 320,
+      "decode_ms_per_token": 36.642
+    },
+    {
+      "generated": 71,
+      "cached_tokens": 31030,
+      "cycles": 34,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 70,
+      "native_accepted": 35,
+      "decode_ms_per_token": 44.523
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 202,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 473,
+      "native_accepted": 308,
+      "decode_ms_per_token": 41.436
+    },
+    {
+      "generated": 38,
+      "cached_tokens": 121761,
+      "cycles": 15,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 38,
+      "native_accepted": 21,
+      "decode_ms_per_token": 43.382
+    },
+    {
+      "generated": 512,
+      "cached_tokens": 0,
+      "cycles": 205,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 467,
+      "native_accepted": 305,
+      "decode_ms_per_token": 43.279
+    },
+    {
+      "generated": 35,
+      "cached_tokens": 184986,
+      "cycles": 14,
+      "copy_proposed": 0,
+      "copy_verified": 0,
+      "copy_accepted": 0,
+      "native_proposed": 34,
+      "native_accepted": 19,
+      "decode_ms_per_token": 45.281
+    }
+  ],
+  "method": "counters read from each production trace in the 2026-11-30 evidence bundle; duplicate cold/warm reruns are counted once; copy_proposed counts drafts proposed by the context-copy path, not milliseconds",
+  "caveats": [
+    "eight prompts on a code corpus at 2,285-184,986 cached tokens, temperature 0; not agentic tool turns",
+    "copy_proposed is a draft count; the WP-7 A/B measured -8.318 % per token on a copy-bearing verbatim re-output, so the expected end-to-end effect here is approximately the copy share times that per-token saving",
+    "the bundle predates the E11 measurements; it is the trace set the roadmap baseline used, not a new run"
+  ]
+}

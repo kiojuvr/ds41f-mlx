@@ -77,8 +77,8 @@ rollback is 0.35–0.43 %, and the attention kernel is 7.7 % of a cone-mode pref
 
 | Rank | Opportunity | Evidence | Expected end-to-end effect | Confidence |
 | --- | --- | --- | --- | --- |
-| 1 | **Use the verbatim context-copy path where the output repeats the input** — the copy path replaces native drafting and is already enabled at the verify width. | WP-7: the same verbatim request with copy off/on in two cache-matched pairs gives **−8.318 % per token** with identical canonical output, 13 cycles and mean verify width 4.0; the verify capture is unchanged (−0.7 ms), native drafting falls 25.6 ms and per-token work outside the chain falls 80.2 ms. Incidence counter: 29 of 53 tokens copied on a verbatim re-output, 1 of 6 on a rename edit, 0 on new code. The fill is the verify width (`_context_copy_drafts` requires `depth == state.depth`; installed 0.7.0 clamps at 8 and the native block is 5), so a 15-token fill needs upstream `#5779`'s 16-row verify cap, an upstream port rather than a local knob. | **−8.3 % per token on copy-bearing turns** (measured at the production width); the session effect is set by the prompt mix, which is **unmeasured** | Medium on a copy-bearing turn; Low on the session |
-| 2 | **Pipeline the decode pass** (`async_eval` every 8 layers) — move graph submission under the GPU wait instead of removing it. | **Four-context paired matrix** (2K/8K/32K/128K, 3 pairs each, 64 tokens): **−5.82 / −5.17 / −5.67 / −4.98 %** per token, **12/12 pairs eligible** (canonical sequence and verify-cycle count identical, 145–170 attempts and 0 failures per on arm; published checkpoints bit-identical in all 283 slots at each context); outside-capture wait 47–49 → 11–12 ms. The 8K value reproduces the earlier −5.25 % as −5.17 % ([report](performance-e11-pipeline/README.md)). The off/on phase split (separate processes) is consistent with that: the intervention adds **38.57 ms** of evals inside the capture, the model's own engram eval falls **18.83 → 11.86 ms**, the outside wait falls **49.11 → 11.97 ms**, and the pass total falls **79.60 → 74.73 ms** (−6.1 %); GPU overlap is not measured ([report](performance-e11-pipeline/README.md)). | **−5.0 to −5.8 % per token at the four contexts** (measured, paired); slot/ring state identical; live session and longer generation unverified | High on the effect, Medium on generality |
+| 1 | **Pipeline the decode pass** (`async_eval` every 8 layers) — move graph submission under the GPU wait instead of removing it. | **Four-context paired matrix** (2K/8K/32K/128K, 3 pairs each, 64 tokens): **−5.82 / −5.17 / −5.67 / −4.98 %** per token, **12/12 pairs eligible** (canonical sequence and verify-cycle count identical, 145–170 attempts and 0 failures per on arm; published checkpoints bit-identical in all 283 slots at each context); outside-capture wait 47–49 → 11–12 ms. The 8K value reproduces the earlier −5.25 % as −5.17 % ([report](performance-e11-pipeline/README.md)). The off/on phase split (separate processes) is consistent with that: the intervention adds **38.57 ms** of evals inside the capture, the model's own engram eval falls **18.83 → 11.86 ms**, the outside wait falls **49.11 → 11.97 ms**, and the pass total falls **79.60 → 74.73 ms** (−6.1 %); GPU overlap is not measured ([report](performance-e11-pipeline/README.md)). | **−5.0 to −5.8 % per token at the four contexts** (measured, paired); slot/ring state identical; live session and longer generation unverified | High on the effect, Medium on generality |
+| 2 | **Use the verbatim context-copy path where the output repeats the input** — already enabled at the verify width. | WP-7 A/B: **−8.318 % per token** on a copy-bearing verbatim re-output (identical canonical output, 13 cycles, verify width 4.0); the fill is the verify width, so a 15-token fill needs upstream `#5779`'s 16-row verify cap. **Incidence on the 2026-11-30 production traces: 15 copy drafts of 2,529 native drafts (0.593 %; 1.374 % of cycles) on 2 of 11 unique workloads**, so the expected end-to-end effect is **<0.1 %** ([report](performance-wp7-copy/incidence.json)). | **−8.3 % per token on copy-bearing turns**; session effect **<0.1 %** (measured incidence) | High per copy-bearing turn; Low on the session |
 | 3 | **Extend the decoder cone below the 8,322-token boundary** — every prompt under it runs all 40 layers over every row, while the first append just above it gets the cone. The boundary is a planner constant (`count ≥ 8,192` plus the 128-row tap reservation), not a measured cost property. | §5.1 work profile, threshold scan and flat µs per row-layer; WP-4: the 8,320 bulk cone executes when tap-separated (13.99 s vs 18.75 s, 1.34×) but differs from the ordinary path in **21/283 cache slots** (layers 22–39 slot 1 = target local KV window, plus the 3 draft rings); at 4,000 tokens the tail reservation costs +2.65 % and the cone saves −5.38 % within the same structure (net **−2.87 %**), and the **output diverges** from the current path. | 1.34× on the tap-separated bulk (measured at 8,190 rows) — **already delivered by the production gate above 8,322**; below it the measured net is −2.87 % at 4K and exactness is open, so the remaining opportunity is small until a state-exact cone exists. | Medium (arithmetic), Low (exactness) |
 
 Native FP8 shape coverage (MLX `#4712`-style 6–16-row kernels, `#4796` qqmm) is
@@ -111,25 +111,15 @@ reading suggested. Prefill row-layer elimination is **open again**: a forced con
 vs 18.75 s), so the sub-tile path works when the append is not tap-observed; only the
 tap-observed 4K append is rejected. Its state, however, does not yet match the ordinary
 path (fingerprints differ, reproducibility unchecked), so exactness is the gate.
-Ranking that follows: **(1) context-copy**, measured at **−8.318 % median per token** on the
-two eligible pairs of the same verbatim request
-([report](performance-wp7-copy/README.md)): equal cache state, 13 cycles, mean verify width
-4.0, identical canonical output; a rename edit barely copies (1 of 6) and new code never
-does. Region timers put the saving in **native drafting (−25.6 ms)** and in the **per-token
-work inside `decode_s` outside the chain (−80.2 ms)**, with the verify capture unchanged
-(−0.7 ms). The earlier 1.25× compared different requests, the earlier −9.16 % used a
-warm-up-less first pair, and the earlier "`copy_proposed = 0` in all 16 baseline requests"
-was a corpus artifact; all three are withdrawn. A wider fill is not an independent
-knob — the fill equals the verify width (`_context_copy_drafts` requires
-`depth == state.depth`; the installed payload clamps at 8 and the native drafter caps at
-the 5-token block), so a 15-token fill is an upstream port of `#5779`'s 16-row verify cap,
-not a local setting. The session-level gain is set by the prompt mix, which is unmeasured.
-**(2) scheduling (≈5 %)** — pipelining is now the best measured universal decode lever: its
-four-context matrix is −5.0 to −5.8 % per token with identical tokens and cycles, because the
-host-submission fusion route closed: WP-3 step 1 found **61.7 % of the 30.4 ms
-capture is the model's engram-boundary `mx.async_eval`** (18.80 ms, 4 calls/cycle), while the counted sites
-are 2.86 ms; the 503 shows only that removing the P7 donor object fails, not that a
-verify-only scheduling change is impossible ([report](performance-wp3-dispatch/README.md));
+Ranking that follows: **(1) scheduling (≈5 %)** — pipelining is the best measured universal
+decode lever: its four-context matrix is −5.0 to −5.8 % per token with identical tokens,
+cycles and slot state, and WP-3 found 61.7 % of the 30.4 ms capture is the model's
+engram-boundary `async_eval` (18.80 ms, 4 calls/cycle) while the counted sites are 2.86 ms
+([report](performance-e11-pipeline/README.md)). **(2) context-copy** — measured at
+**−8.318 % per token** on a copy-bearing verbatim re-output, but the production traces put
+copy at **0.593 % of proposed drafts** (15 of 2,529; 2 of 11 unique workloads), so the
+expected session effect is **<0.1 %**; it stays enabled and the 15-token port is not
+justified by this workload ([report](performance-wp7-copy/incidence.json)).
 **(3) a sub-8,322 cone**, whose remaining net is −2.87 % at 4K and whose state differs from
 the ordinary path. The depth policies are not on this list:
 the G3 matrix measured the cap raise slower at 2K, 32K and 128K, and the fixed-width arm is
@@ -139,8 +129,8 @@ slower at 2K (+2.68 %) and 128K (+9.50 %) — no constant width wins at four len
 ### 1.3 Recommended first implementation task
 
 Both elimination candidates are blocked on measurement or exactness: the copy path is
-already enabled and its fill is the verify width (incidence unmeasured), and the sub-8,322
-cone differs in state. The host-submission fusion route is closed — WP-3 step 1 measured the
+already enabled and its fill is the verify width, and its incidence is measured at 0.593 % of
+proposed drafts (<0.1 % end-to-end); the sub-8,322 cone differs in state. The host-submission fusion route is closed — WP-3 step 1 measured the
 counted sites at 2.86 ms of the 30.4 ms capture while the model's own engram-boundary
 `mx.async_eval` is 18.80 ms (4 calls/cycle). Removing the P7 donor object is rejected
 (`HTTP 503`); a verify-only change to its scheduling was **not** tested. The first implementation is therefore **E11 — pipeline the decode pass**:
@@ -159,9 +149,10 @@ four contexts** (283 slots each, same frontier length, None/shape/dtype/sha256) 
 all identical at 64 tokens, the remaining validation is a live session and a longer
 generation, not a state-identity check.
 
-What runs alongside it: **copy incidence** at the production width — the only measured
-elimination (−8.3 % per copy-bearing token) — and, if it is high, the upstream 16-row verify
-port becomes the decision. The cone stays blocked on exactness.
+Copy incidence is now measured: **0.593 % of proposed drafts** on the 2026-11-30 production
+traces (15 of 2,529; 2 of 11 workloads), so the session-level effect is **<0.1 %** and the
+upstream 16-row verify port is not justified by this workload; the copy path stays enabled.
+The cone stays blocked on exactness.
 
 ### 1.4 Important risks and unresolved uncertainties
 
@@ -912,7 +903,7 @@ Every row is anchored to a measurement in §4–§5, not to a release claim.
 | **E10. Weight page-cache residency / prefetch policy** | 475 GB checkpoint demand-paged; 64–140 GiB observed resident; cold-phase variance unmeasured | §4.4, §9.4 | M3 Ultra 512 GB | Unknown; possible **variance** reduction, not throughput | Admission/resource ownership, `storage.py`, mmap policy | Medium (memory accounting, admission safety) | None | Medium | First-pass/second-pass prefill ratio under a cold cache | **Low** (unmeasured) | **Investigate only as stability work** |
 
 | **E11. Pipeline the decode pass** (`async_eval` every N layers) | Host build is on the critical path; the remainder is not decomposed | **Four-context paired matrix** (2K/8K/32K/128K, 3 pairs each, 64 tokens): **−5.82 / −5.17 / −5.67 / −4.98 %** per token, 12/12 pairs eligible with identical canonical sequences and cycle counts, 145–170 attempts and 0 failures per on arm; outside-capture wait 47–49→11–12 ms. Off/on phase split (separate processes, consistent with scheduling, GPU overlap not measured): intervention evals 38.57 ms inside the capture, the model's engram eval 18.83→11.86 ms, pass total 79.60→74.73 ms | M3, pinned MLX | **−5.0 to −5.8 % per token at the four contexts** (measured, 12/12 pairs) | model layer loop, `language.py:1008-1015` | None (scheduling only) | None expected | Adds a local divergence from upstream for ~5 % | Four-context matrix, slot/ring gate (283 slots identical at each) and off/on phase split done; live-session and longer-generation validation remain | High (effect), Medium (generality) | **Proceed — first implementation**; acceptance gates met at 64 tokens |
-| **E12. Use the verbatim context-copy path** (fill = verify width, not a 15-token knob) | Pass elimination when output repeats input | WP-7: copy fires on repetition (29 of 53 tokens on a verbatim re-output, 1 of 6 on a rename edit, 0 on new code); the same request with copy off/on gives **−8.318 % median on the 2 eligible pairs**; `_context_copy_drafts` requires `depth == state.depth`, the chain-depth clamp is 8, the native block is 5 and production stamps 3, and the installed 0.7.0 payload has no 16-row verify path, so a 15-token fill is an upstream port of `#5779` | Official V4.1, M3 | **−8.318 % per token on copy-bearing turns**, identical output, 13 cycles, width 4.0; the saving is not in the verify capture (unchanged, −0.7 ms) but −25.6 ms native drafting and −80.2 ms per-token work outside the chain; the session effect depends on incidence (unmeasured) | `mlx_lm_mtp/context_copy.py` (already `ENABLED = True`) | **A width change is a numerics change and a chain-depth change**: a different verify width can change target logits (depth 5 is the counterexample) | Canonical + slot/ring identity only if a width change is attempted | Medium: upstream owns the copy logic, the width is local | Incidence on representative turns; no width change until identity holds | Medium on a copy turn, Low on the session | **Measure incidence (WP-7); do not plan a 15-token fill** |
+| **E12. Use the verbatim context-copy path** (fill = verify width, not a 15-token knob) | Pass elimination when output repeats input | WP-7: copy fires on repetition (29 of 53 tokens on a verbatim re-output, 1 of 6 on a rename edit, 0 on new code); the same request with copy off/on gives **−8.318 % median on the 2 eligible pairs**; `_context_copy_drafts` requires `depth == state.depth`, the chain-depth clamp is 8, the native block is 5 and production stamps 3, and the installed 0.7.0 payload has no 16-row verify path, so a 15-token fill is an upstream port of `#5779` | Official V4.1, M3 | **−8.318 % per token on copy-bearing turns**, identical output, 13 cycles, width 4.0; the saving is not in the verify capture (unchanged, −0.7 ms) but −25.6 ms native drafting and −80.2 ms per-token work outside the chain; the session effect is <0.1 % at the measured 0.593 % incidence | `mlx_lm_mtp/context_copy.py` (already `ENABLED = True`) | **A width change is a numerics change and a chain-depth change**: a different verify width can change target logits (depth 5 is the counterexample) | Canonical + slot/ring identity only if a width change is attempted | Medium: upstream owns the copy logic, the width is local | Incidence measured (0.593 % of drafts); no width change until identity holds | Medium on a copy turn, Low on the session | **Keep enabled; do not plan a 15-token fill (incidence measured, WP-7)** |
 
 Candidates that were considered and dismissed without a table row because the
 measurement is unambiguous: MTP draft optimisation (3.2–4.6 % share), rollback
@@ -1154,16 +1145,21 @@ work, so the JIT share cannot be read off the difference.
 - **Non-goals:** treating the 1.507 s as a JIT measurement, or promoting warm-up
   as a throughput change (it has no steady-state effect by construction).
 
-### WP-7 — Context-copy incidence at the production width — **step 0 and A/B done**
+### WP-7 — Context-copy incidence at the production width — **step 0, A/B and incidence done**
 
 - **Objective:** decide how much the verbatim context-copy path is worth on the actual
-  agentic workload. The path is already enabled (`context_copy.ENABLED = True`); what is
-  unmeasured is how often a turn repeats its input.
+  agentic workload. The path is already enabled (`context_copy.ENABLED = True`); incidence
+  is now measured at 0.593 % of proposed drafts.
 - **Target bottleneck:** §1.2b — pass *elimination*, the only unbounded decode lever.
 - **Evidence:** the installed overlay exposes `copy_proposed/verified/accepted`; a
   verbatim re-output copies 29 of 53 tokens, a rename edit 1 of 6, new code 0. The earlier
   "0 copies in the 16 baseline requests" was a **workload artifact**, not a runtime
   property, and is withdrawn.
+- **Incidence (2026-11-30 production traces):** 16 traces / 11 unique workloads (five
+  cold/warm reruns), 2,778 generated tokens, 2,529 native drafts, **15 copy drafts
+  proposed (0.593 %; 1.374 % of cycles), 10 accepted, on 2 of 11 workloads**
+  (`performance-wp7-copy/incidence.json`). Applying the A/B's per-token saving to this
+  incidence gives **<0.1 %** end-to-end.
 - **Controlled effect:** the same request with copy off/on in cache-matched pairs gives
   **−8.318 % per token** with identical output, 13 cycles and mean verify width 4.0.
   Region timers: verify capture unchanged (−0.7 ms), native drafting −25.6 ms, per-token
@@ -1180,9 +1176,10 @@ work, so the JIT share cannot be read off the difference.
 - **Upstream references:** oMLX `#5779`, `#5651`.
 - **Dependencies:** none.
 - **Expected benefit:** −8.3 % per token on copy-bearing turns (measured); the session
-  effect is set by the prompt mix, which is unmeasured.
+  effect is **<0.1 %** at the measured 0.593 % incidence, so the copy path stays enabled
+  but is not a session-level lever.
 - **Acceptance criteria:** a measured copy-proposal count on representative turns with the
-  prompts retained (step 0 done); for any later width change, canonical tokens **and**
+  prompts retained (**done**, 0.593 %); for any later width change, canonical tokens **and**
   target/ring slot state must equal the current-width result on copy-bearing turns.
 - **Non-goals:** changing copy semantics or acceptance; a 15-token fill.
 
@@ -1197,8 +1194,9 @@ processes) is consistent with the scheduling explanation (38.57 ms of added eval
 capture, the model's engram eval 18.83→11.86 ms, pass total 79.60→74.73 ms), and GPU overlap
 is not measured because host timers cannot observe GPU execution. The remaining validation
 is a live session and a longer generation, not a state-identity check. Copy is already enabled at the
-production width and its fill is the verify width, so copy's remaining task is a measurement
-(incidence); the 15-token version needs the upstream 16-row verify port (`#5779`). Depth is
+production width and its fill is the verify width, so copy's incidence is now measured (0.593 % of drafts,
+<0.1 % end-to-end), so copy is not a session-level lever and the 15-token version is not
+justified; the upstream 16-row verify port (`#5779`) stays unplanned. Depth is
 closed (G3 plus the fixed-width extremes), the cone is exactness-blocked, and WP-3 is closed
 for counted-site fusion because the remaining host time is model-owned eval/encode.
 
@@ -1211,12 +1209,12 @@ diagnostic-only change and is done.
 ### 8.2 The next reorderable experiment
 
 The fixed-width arm at 2K and 128K is now measured (+2.68 % / +9.50 %, output-identical), so
-the depth dimension is closed and no further depth run can reorder the ranking. The
-experiment that could is **copy incidence at the production width on representative agentic
-turns**: if a meaningful share of decode tokens sits on copy-bearing turns, copy moves
-further ahead; if it is small, no large decode lever remains (WP-3 is closed for counted-site fusion
-and E11 is the best measured scheduling change). Until that measurement the order above
-stands.
+the depth dimension is closed. **Copy incidence is also measured** (0.593 % of proposed
+drafts, 2 of 11 workloads, <0.1 % expected end-to-end), so it no longer reorders the
+ranking: E11 is the only measured universal decode lever left, and its remaining work is
+acceptance (live session, longer generation), not a comparison. The cone stays blocked on
+exactness and WP-3 is closed for counted-site fusion. No further reorderable experiment is
+pending; the order above stands.
 
 ## 9. Acceptance strategy for subsequent work
 

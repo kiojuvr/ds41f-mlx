@@ -99,6 +99,36 @@ synchronisation follow it and land in `chain_ms_total` / `residency_ms`. What th
 resides in (per-token `next()`, settlement, rollback, host reads) is still not decomposed,
 so that half is a location, not yet a cause.
 
+## Copy incidence on the real session traces (2026-11-30 bundle)
+
+The roadmap's baseline evidence bundle holds 16 production traces that carry the
+copy counters. Five prompts were run cold and cache-warm with identical counters,
+so the counters cover **11 unique workloads** (2,285–184,986 cached tokens, code
+corpus, temperature 0):
+
+| Measure | Value |
+| --- | ---: |
+| Traces / unique workloads | 16 / 11 |
+| Generated tokens | 2,778 |
+| Verify cycles | 1,092 |
+| Native drafts proposed | 2,529 |
+| **Copy drafts proposed** | **15 (0.593 % of native)** |
+| Copy drafts accepted | 10 (0.395 %) |
+| Workloads with any copy | **2 of 11** |
+
+Only two of the eleven workloads proposed any copy draft (12 and 3). The
+controlled A/B measured −8.318 % per token on a copy-bearing verbatim re-output
+where 30 of 53 drafts were copied; applying that per-token saving to this
+incidence gives roughly **0.05–0.1 %** end-to-end — far below the ~5 % scheduling
+lever. The earlier "`copy_proposed = 0` in all 16 baseline requests" was too
+strong; the measured answer is "rare, not zero".
+
+The 15-token fill would need upstream `#5779`'s 16-row verify port, which changes
+verify geometry and rounding. This workload does not justify that port: the copy
+path stays enabled (it costs little and helps verbatim re-outputs) but is not a
+session-level lever. Evidence: `incidence.json`, derived from the traces by
+`incidence.py`.
+
 ## The fill width is the verify width, not an independent knob
 
 The copy proposal is the verify block, at the width the chain was built with:
