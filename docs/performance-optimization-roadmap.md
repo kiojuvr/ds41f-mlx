@@ -381,17 +381,17 @@ then `_start` (`serving/internal_mtp.py:199`) runs prefill, `_next`
 - `OMLXMTPGenerationSession.next_token` (`runtime/mtp_lifecycle.py:507`) calls
   `BatchGenerator.next()` and then `mx.synchronize(generation_stream)` — one
   host synchronisation per emitted token.
-- Inside a cycle (`omlx/patches/mlx_lm_mtp/batch_generator.py:3992`
+- Inside a cycle (`omlx/patches/mlx_lm_mtp/batch_generator.py:4031`
   `_run_verify_cycle_chain`): drafts are proposed by `_dspark_next_drafts`
-  (`:2884`) through the three DSpark layers with
-  `depth = min(controller.cur, dspark_block_size) = ≤5` (`:2903-2904`);
+  (`:2892`) through the three DSpark layers with
+  `depth = min(controller.cur, dspark_block_size) = ≤5` (`:2914-2915`);
   `AcceptanceDepthController.cur = min(max_depth, accepted + 1)`
-  (`deepseek_v41/mtp.py:7-27`) so the width adapts after every cycle.
-  `inputs = concatenate([next_main, drafts])` (`:4032`) → one target forward of
-  `k+1` rows (`:4043`) → in-graph greedy acceptance (`:4099-4114`) → one host
-  sync per cycle → `mtp_partial_rollback` (`deepseek_v41/mtp.py:104-160`) on a
+  (`deepseek_v41/mtp.py:9-27`) so the width adapts after every cycle.
+  `inputs = concatenate([next_main, drafts])` (`:4072`) → one target forward of
+  `k+1` rows (`:4087`) → in-graph greedy acceptance (`:4139-4154`) → one host
+  sync per cycle → `mtp_partial_rollback` (`deepseek_v41/mtp.py:106-151`) on a
   partial accept.
-- Instruments (`_MtpStats`, `batch_generator.py:763-795`): `backbone_ms`
+- Instruments (`_MtpStats`, `batch_generator.py:763-798`): `backbone_ms`
   (target verify forward incl. sync), `mtp_head_ms` (draft), `sample_ms`,
   `cache_ops_ms` (trim/rollback), plus accept/depth counters. These are
   accumulated per request into `trace['mtp_stats']` (`internal_mtp.py:429`).
@@ -728,7 +728,7 @@ kernel itself. MoE gather-QMM is the only large arithmetic term.
 
 | | |
 | --- | --- |
-| Path | `_run_verify_cycle_chain` → one target forward over `k+1` rows (`batch_generator.py:4032-4054`) → `BatchGenerator.next()` + `mx.synchronize` per emitted token (`mtp_lifecycle.py:507-516`). |
+| Path | `_run_verify_cycle_chain` → one target forward over `k+1` rows (`batch_generator.py:4031`; inputs `:4072`) → `BatchGenerator.next()` + `mx.synchronize` per emitted token (`mtp_lifecycle.py:507-516`). |
 | Measured | `backbone_ms` per verify cycle = 82.5 / 82.5 / 86.1 / 86.0 / 86.2 ms at 2K / 8K / 32K / 128K / 200K, **79.7–87.8 % of `decode_s`** on cold requests; draft 3.2–4.6 %, sampling 0.2 %, rollback 0.35–0.43 %, 2.9–7.1 ms per token unattributed inside `next_token`. WP-1 re-measured the pass at 8K/32K with verify-scoped timing: 79.34 / 80.17 ms. |
 | Internal split (WP-1) | Forced-depth sweep on the production path ([report](performance-wp1-decode-step/README.md)), counting captures only from inside `_run_verify_cycle_chain`: **inside capture = 35–40 %** of the pass (25.1–39.9 ms, 0.63–1.00 ms per layer) and **outside capture = 60–65 %** (37.6–72.4 ms). The latter is *not* pure GPU wait: it contains the acceptance/normalisation graph and the `host_arr.tolist()` that forces completion. Both halves are context-flat, and `verify_captures == stats.cycles` on every measured request. WP-3 step 0 split the 30.46 ms capture at 8K: 10.40 ms in the 40 layer calls (2.86 ms at the counted sites) and 20.06 ms outside them; step 1 localised almost all of the latter to the model's engram-boundary `mx.async_eval` (18.80 ms, 4 calls/cycle at two `_forward` sites), whose wall time mixes host encoding and possible GPU backpressure; with exclusive terms the accounting closes to a 0.47 ms residual. |
 | Marginal row | **12.25 ms at 8K, 12.29 ms at 32K** by least squares over the fixed arms' means (inside +3.60/+3.70, outside +8.65/+8.59), buying **0.482 / 0.362** settled tokens per row. An extra settled token therefore costs 25–34 ms against a 33–39 ms average. |
@@ -743,7 +743,7 @@ kernel itself. MoE gather-QMM is the only large arithmetic term.
 
 | | |
 | --- | --- |
-| Path | `_dspark_next_drafts` (`batch_generator.py:2884-2955`), one parallel pass over `anchor + (width−1)` noise positions through three DSpark layers. |
+| Path | `_dspark_next_drafts` (`batch_generator.py:2892-2971`), one parallel pass over `anchor + (width−1)` noise positions through three DSpark layers. |
 | Contribution | 3.17–3.47 ms per cycle = **3.5–4.0 %** of decode. |
 | Evidence | `mtp_stats.mtp_head_ms / cycles`, §4.3. |
 | Condition | Becomes relevant only if draft width were raised by an order of magnitude, or if MTP were run at speculative-width 16–32. At the current adaptive depth (≤5) it is not worth optimising. |
@@ -903,7 +903,7 @@ and the per-pass cost; how much of either is per-row is unmeasured.
 | MTPLX / Inco Splash | separate Metal engines for other model families (Inkling-2-Mini, Qwen3.8/3.6, Gemma 4) | no DeepSeek V4.1 | Design reference only. |
 
 **Verdict: investigate, keep semantics.** The acceptance-depth controller sets
-`cur = min(max_depth, accepted + 1)` (`deepseek_v41/mtp.py:7-27`), i.e. it prices
+`cur = min(max_depth, accepted + 1)` (`deepseek_v41/mtp.py:9-27`), i.e. it prices
 an extra draft row like a token. Whether that is wrong is **not established**: the
 marginal cost of a verify row is unmeasured, and the one-row figure available
 comes from a different path (§5.2). The experiment worth running changes only

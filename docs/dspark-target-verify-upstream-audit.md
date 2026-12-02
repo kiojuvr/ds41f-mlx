@@ -38,7 +38,7 @@ host; its README and the tracked summaries are described in §H). Machine-readab
 | Repository | `kiojuvr/ds41f-mlx`, `/Volumes/SDXC-512/ds41f-mlx`, branch `master`, HEAD **`fd1fe20`**, clean working tree at audit start |
 | Installed package | `ds41f-mlx==0.23.0`, wheel SHA-256 `16f77bfb6b6e0ec7fd757f70965babf7ad4537ef129f6134b90a8ccdda3b8cdc`, built from source **`0af0910`**; installed package files equal the checkout (116/116 at deployment) |
 | Execution identity | `1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545` (`mtp_identity.inspect`, PASS) |
-| oMLX | **0.7.0** (`PAY/omlx/_version.py`, `omlx-0.7.0.dist-info`), upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, plus the pinned local export (semantic-horizon/committed-context additions, `artifacts/m33/omlx-semantic-horizon.patch`) and four overlays: `compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy` (`PAY/ds41f_mlx/execution_manifest.json:provenance.overlays`); the 2026-12-03 WP-V1 deployment added `head-weight-once` as the fifth |
+| oMLX | **0.7.0** (`PAY/omlx/_version.py`, `omlx-0.7.0.dist-info`), upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, plus the pinned local export (semantic-horizon/committed-context additions, `third_party/mtp/omlx-semantic-horizon.patch`) and four overlays: `compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy` (`PAY/ds41f_mlx/execution_manifest.json:provenance.overlays`); the 2026-12-03 WP-V1 deployment added `head-weight-once` as the fifth |
 | oMLX overlay provenance | All four overlays are upstream commits that first land in `v0.7.1.dev1`: `09be4f42` (#4365), `f0d4cb53` (#4360), `63917f5f` (#4354), `a2ee4a2c` (#4363). The missing V4.1 piece of that release is #4658 (see C) |
 | MLX / mlx-lm / mlx-vlm | `0.32.2` / `0.31.4.dev132+g94cdcae13` (commit `94cdcae13`) / `0.7.1` |
 | Python | 3.13.15 |
@@ -48,7 +48,7 @@ host; its README and the tracked summaries are described in §H). Machine-readab
 | Numerical profile | `flash-1017-pre-woa-fp8-v1` (MXFP8 dense projections, MXFP4 routed experts, MXFP8 shared expert, BF16 head with FP32 output) |
 | Serving profile | `mtp-serving-v1`, MTP ON, DSpark ON, native GLM distribution, `max_live_sessions = 16`, `max_active_generations = 1` |
 | Production depth | **3** — the session re-applies `configure_mtp(True, n_mtp_layers=3)` per request (`PAY/ds41f_mlx/runtime/mtp_lifecycle.py:447-449`), so the ceiling is 3 although `dspark_block_size` is 5; observed verify widths are 2-4 rows |
-| Depth controller | `AcceptanceDepthController`, `cur = min(max_depth, accepted + 1)`, `should_exit() = False` (`PAY/omlx/patches/deepseek_v41/mtp.py:9-31`), selected through `make_mtp_depth_controller` (`PAY/omlx/patches/mlx_lm_mtp/batch_generator.py:3262-3274`). The generic cost-aware `_DepthController` is present at `:2469-2870` but bypassed for V4.1 |
+| Depth controller | `AcceptanceDepthController`, `cur = min(max_depth, accepted + 1)`, `should_exit() = False` (`PAY/omlx/patches/deepseek_v41/mtp.py:9-31`), selected through `make_mtp_depth_controller` (`PAY/omlx/patches/mlx_lm_mtp/batch_generator.py:3262-3268`). The generic cost-aware `_DepthController` is present at `:2469-2849` but bypassed for V4.1 |
 | E11 | `DecodePipeline(8)` enabled by default in ordinary `start` (`PAY/ds41f_mlx/serve.py:16-22,106-110`; `--no-decode-pipeline` is the kill switch); the patch wraps `language.Block.__call__` and calls `mx.async_eval` every 8 blocks (`PAY/ds41f_mlx/serving/decode_pipeline.py:80-105`) |
 | Native Metal kernels | `glm_moe_dsa.fast` resolves `deepseek_v41_packed_attention`, `deepseek_mxfp4_gather_qmm_blocks`, `deepseek_mxfp4_gather_qmm_pair_concat_blocks` and `deepseek_v41_grouped_expert` (all `has_symbol(...) == True` on the installed payload) |
 
@@ -63,11 +63,11 @@ records `lifecycle STOPPING` and `runtime retired` at 14:18:26 on 2026-12-02. Th
 | --- | --- | --- |
 | 1 | Draft generation | `_dspark_next_drafts` (`PAY/omlx/patches/mlx_lm_mtp/batch_generator.py:2892`) runs the three DSpark layers over `anchor + (width−1)` noise positions; `depth = min(controller.cur, dspark_block_size)`. The draft head reuses the target head kernel (`PAY/omlx/patches/deepseek_v41/dspark.py:213`, `project_logits`). |
 | 2 | Verification-width selection | `AcceptanceDepthController.observe(used, accepted, ...)` sets `cur = min(3, accepted + 1)` after every cycle (`deepseek_v41/mtp.py:25-27`); no cost signal is read (`cycle_ms`/`time_sample` ignored). Called at `batch_generator.py:4409`. |
-| 3 | Verification input construction | `inputs = mx.concatenate([state.next_main, state.drafts])` → one `(k+1,)` row (`batch_generator.py:4054`); per-position processor prefixes are updated at `:4058-4065`; one target forward per cycle (`:4069-4076`). |
+| 3 | Verification input construction | `inputs = mx.concatenate([state.next_main, state.drafts])` → one `(k+1,)` row (`batch_generator.py:4072`); per-position processor prefixes are updated at `:4077-4081`; one target forward per cycle (`:4087-4093`). |
 | 4 | Target forward | `_call_backbone_captured` (`:2078`) → `_call_backbone_impl` (`:2099`) → the model with `return_hidden=True`, `n_confirmed=1`, `capture_layer_ids` for the drafter; `LanguageModel.__call__` loops the single row and attaches `mtp_verify_states` to each cache item (`PAY/omlx/patches/deepseek_v41/language.py:934-937`); `Block.__call__` (`:777`) runs 40 layers. |
 | 5 | Expert routing and grouped computation | `Gate` (`language.py:589`, `__call__` `:598`) computes FP32 `sqrtsoftplus` scores, top-6 with bias; `MoE.__call__` (`:629`) hoists activation quantization, then for `rows < 32` takes the short path `Expert.__call__` (`:399`): three `mx.gather_qmm` calls over all routes (gate, up, down) + a fused `quantize_swiglu_activation`, then the native epilogue `glm_fast.deepseek_v41_grouped_expert` (`:399-466`). |
 | 6 | Logit generation | `hc_pre` + RMSNorm + `project_logits` (`language.py:1033`; `head.py:38`), BF16 weights with FP32 output; the installed kernel runs one threadgroup row per query and supports ≤5 rows (`head.py:8-26,38-66`). |
-| 7 | Acceptance and sampling | In-graph greedy acceptance: `targets = _greedy_targets(...)`, `matches`, `m = cumprod(matches).sum()`, then one `host_arr.tolist()` per cycle (`batch_generator.py:4099-4154`); stochastic sampling uses the batched Leviathan/Chen path (`:4162-4195`). |
+| 7 | Acceptance and sampling | In-graph greedy acceptance: `targets = _greedy_targets(...)`, `matches`, `m = cumprod(matches).sum()`, then one `host_arr.tolist()` per cycle (`batch_generator.py:4139-4154`); stochastic sampling uses the batched Leviathan/Chen path (`:4164-4200`). |
 | 8 | Partial rollback | `mtp_partial_rollback` (`deepseek_v41/mtp.py:106-151`) rebuilds the committed prefix from the verify-state snapshots, truncates the compressed growth slots and advances `count = accepted + 1`; layout mismatch is rejected. |
 | 9 | Canonical settlement | ds41f settlement trace (`PAY/ds41f_mlx/serving/internal_mtp.py:429` attaches `mtp_stats`; `:499-501` exposes `considered_drafts`/`accepted_drafts`); decode time is accumulated in `trace['decode_s']` around `next_token` only. |
 | 10 | Paired publication | `PairedCheckpointAuthority` (`PAY/ds41f_mlx/serving/paired_checkpoint.py:190`, `capture` `:211`, `publish` `:216`); one immutable target+DSpark checkpoint at the common frontier, 283 slots at 8K. |
@@ -165,10 +165,10 @@ and writes accepted-token metadata into **persistent, reusable output buffers**
 the graph), so the host reads results after one synchronisation instead of
 building a sampling graph per cycle. The local runtime already has the
 hardware-independent analogue: one `host_arr.tolist()` per cycle with the next
-draft chain dispatched under `mx.async_eval` (`batch_generator.py:4099-4154`,
-`_predraft` `:3993`), and E11 extends that overlap to the layer chain. The
-CUDA/Ascend mechanisms themselves (graph capture, pinned DMA, event timers) have
-no MLX counterpart and are not applicable.
+draft chain dispatched under `mx.async_eval` (`batch_generator.py:4139-4154`;
+`_predraft` `:3993`; next-draft dispatch `:4358`), and E11 extends that overlap
+to the layer chain. The CUDA/Ascend mechanisms themselves (graph capture,
+pinned DMA, event timers) have no MLX counterpart and are not applicable.
 
 ### B.4 Verification input and metadata preparation
 
@@ -206,7 +206,7 @@ reaches an MLX execution path.
 1. **Confidence-driven width (missing, and not free).** Per-position confidence
    is **not** computed on the production proposal path: production calls
    `host.dspark_forward` → `proposal_forward`, which returns only `(logits, h)`
-   (`PAY deepseek_v41/dspark.py:191-214`; call site `batch_generator.py:2930`).
+   (`PAY deepseek_v41/dspark.py:191-214`; call site `batch_generator.py:3003`).
    The confidence head runs only in `forward_spec`
    (`PAY deepseek_v41/dspark.py:141-190`), a different full-block entry. Using it
    for width selection needs one extra small head (`ConfidenceHead`,
@@ -553,7 +553,7 @@ source and measurement, not assumption.
 
 | Field | C1 Fused verify execution | C2 Few-row BF16 head | C3 Cost/confidence depth policy | C4 Multi-row MXFP4 expert dedup | C5 Attention dispatch below 512 slots | C6 16-row copy verify | C7 MLX upgrade (qmv_mma) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Source | oMLX #4658 `3bb91628` (v0.7.1) + #4722 `3e2316f0` (v0.7.2): `decode_fused.py`, `decode_layer.py`, `decode_moe.py`, `fused_attention.py`, `packed_kv.py`, `head.py`, `kernels.py`, `quantization.py`, `language.py`, `cache.py`, `mtp.py` | same commit, `deepseek_v41/head.py:13-16,45-66` (kernel only) | local `_DepthController` (`PAY batch_generator.py:2469-2870`, bypassed by `deepseek_v41/mtp.py:56`) + DeepInfer confidence prior (`UP-DF mtp_varlen.hpp:191`, local `dspark.py:188`) | TensorFold `da397fdd` `experts.metal:239-281` (+ route-plan `experts_kimi.metal:41`) | local `packed_attention.py:365-380`; MMA path | oMLX #5779 `5eeb28dd` (HEAD only) | MLX 0.32.5 #4712/#4787 |
+| Source | oMLX #4658 `3bb91628` (v0.7.1) + #4722 `3e2316f0` (v0.7.2): `decode_fused.py`, `decode_layer.py`, `decode_moe.py`, `fused_attention.py`, `packed_kv.py`, `head.py`, `kernels.py`, `quantization.py`, `language.py`, `cache.py`, `mtp.py` | same commit, `deepseek_v41/head.py:13-16,45-66` (kernel only) | local `_DepthController` (`PAY batch_generator.py:2469-2849`, bypassed by `deepseek_v41/mtp.py:56`) + DeepInfer confidence prior (`UP-DF mtp_varlen.hpp:191`, local `dspark.py:188`) | TensorFold `da397fdd` `experts.metal:239-281` (+ route-plan `experts_kimi.metal:41`) | local `packed_attention.py:365-380`; MMA path | oMLX #5779 `5eeb28dd` (HEAD only) | MLX 0.32.5 #4712/#4787 |
 | Current gap | entire fused decode/verify family absent from the payload | installed head re-reads the 1.323 GB weight per query row, ≤5 rows | V4.1 bypasses the cost-aware controller; per-position confidence unused; `cycle_ms` ignored | routes are per-assignment gather matvecs; duplicates not shared | the 496-slot case selects fused, not MMA, at 1.65× | no 16-row verify; local copy overlay narrow | `qmv_mma` absent from 0.32.2 |
 | Target workload | every verify pass | every verify pass (target + draft head) | every verify cycle | 2-4-row verify blocks | verify attention, 496 ≤ slots < 512 | verbatim re-output turns only | dense projections |
 | Bottleneck contribution | ~150 → ~15 dispatches/layer; the un-decomposed outside-capture term plus capture encode | 5.8 GB/pass of redundant head reads (target 3.1 + draft 2.7; measured 6 % of pass) | 12.7-13.0 ms per extra row vs 0.31-0.48 tokens; measured fixed-arm spread 3.5-7 % | ≤26 % of routed reads = 2.5-4.5 ms/pass | isolated leaf 0.900 vs 0.546 ms at 496 slots (1.65×); pass share unmeasured (per-call submission is included, so the values must not be summed) | incidence 0.593 % of drafts | none for MoE; possibly dense leaf |

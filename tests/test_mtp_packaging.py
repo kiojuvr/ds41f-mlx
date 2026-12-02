@@ -60,6 +60,22 @@ def test_overlay_receipts_match_the_pristine_export(tmp_path):
             assert sha(tmp_path/'omlx'/path) == entry['after'], (label, path)
 
 
+def test_omlx_export_derivation_patch_round_trips(tmp_path):
+    """The tracked derivation patch reproduces the exported source it pins."""
+    export_omlx(tmp_path)
+    source = json.loads((SOURCES/'sources.json').read_text())['sources']['omlx']
+    patch = SOURCES/source['derivation_patch']
+    assert sha(patch) == source['patch_sha256']
+    targets = [line[6:] for line in patch.read_text().splitlines()
+               if line.startswith('+++ b/')]
+    before = {path: sha(tmp_path/path) for path in targets}
+    subprocess.run(['git', 'apply', '-R', str(patch)], cwd=tmp_path,
+                   check=True, capture_output=True)
+    subprocess.run(['git', 'apply', str(patch)], cwd=tmp_path,
+                   check=True, capture_output=True)
+    assert {path: sha(tmp_path/path) for path in targets} == before
+
+
 def fixture_authority(tmp_path, monkeypatch):
     package = tmp_path/'example'
     package.mkdir()

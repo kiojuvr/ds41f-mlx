@@ -20,7 +20,9 @@ package builder no longer offer OFF selection.
 
 - oMLX: https://github.com/jundot/omlx (Apache-2.0; `omlx-LICENSE`, also inside
   archive). Full clean source export of the M33 candidate on the pinned 0.7.0 base;
-  M33 generic semantic-horizon patch is included in exported source. ds41f owns the
+  the M33 generic semantic-horizon patch is included in the exported source and its
+  derivation is retained as the tracked `omlx-semantic-horizon.patch` (SHA-256 in
+  `sources.json`; it reverse-applies to the export). ds41f owns the
   admission/lifecycle/recovery contracts. This remains a temporary implementation
   substrate, not the final ds41f execution-ownership destination.
 - deepseek-recipe: https://github.com/deepseek-ai/deepseek-recipe (MIT, copyright
