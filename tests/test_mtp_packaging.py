@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from ds41f_mlx import execution_identity as identity
-from ds41f_mlx.mtp_setup import SOURCES, apply_mtp_patches
+from ds41f_mlx.mtp_setup import OVERLAYS, SOURCES, apply_mtp_patches, sha
 from tools import build_execution_package as packaging
 
 
@@ -33,6 +33,31 @@ def test_incompatible_patch_context_fails(tmp_path):
     path.write_text('incompatible source\n')
     with pytest.raises(subprocess.CalledProcessError):
         apply_mtp_patches(tmp_path)
+
+
+def test_overlay_receipts_match_the_pristine_export(tmp_path):
+    """Each receipt binds its patch, every touched file and the exact source state."""
+    export_omlx(tmp_path)
+    for label in OVERLAYS:
+        receipt = json.loads((SOURCES/f'{label}.json').read_text())
+        patch = SOURCES/f'{label}.patch'
+        assert sha(patch) == receipt['patch_sha256'], label
+        declared = {path.removeprefix('omlx/'): entry
+                    for path, entry in receipt['files'].items()}
+        touched = {line[6:].removeprefix('omlx/') for line in patch.read_text().splitlines()
+                   if line.startswith('+++ b/')}
+        # Declared coverage, not just the declared entries, is the contract.
+        assert touched == set(declared), label
+        for path, entry in sorted(declared.items()):
+            target = tmp_path/'omlx'/path
+            if entry['before'] is None:
+                assert not target.exists(), (label, path)
+            else:
+                assert sha(target) == entry['before'], (label, path)
+        subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i',
+                        str(patch)], cwd=tmp_path, check=True, capture_output=True)
+        for path, entry in sorted(declared.items()):
+            assert sha(tmp_path/'omlx'/path) == entry['after'], (label, path)
 
 
 def fixture_authority(tmp_path, monkeypatch):

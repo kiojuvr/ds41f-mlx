@@ -160,7 +160,10 @@ Runtime completeness remains **COMPLETE**, ordinary production remains MTP. This
 is an isolated **post-completion performance improvement**, not renewed runtime
 qualification. The 0.7.0 base, Scheduler, paired authority, pinned model topology,
 DwarfStar/P6/P5, DSpark semantics, Vision, recipe and session contracts are unchanged.
-No #4354/#4360/#4363 or upstream release upgrade is included.
+No #4354/#4360/#4363 or upstream release upgrade is included. The delivery patch
+also carries the pinned Flash-1017 Target/DSpark `pre_woa` boundary calls, so its
+receipt binds five files (not four); `tests/test_mtp_packaging.py` re-derives
+every overlay's patch hash and before/after identities from the pristine export.
 
 The [build-time overlay](../third_party/mtp/compressed-growth.json) adopts upstream
 `09be4f420c7409298656bcfa13699dee3a0ed938`: only compressed-KV slot 2, index-key

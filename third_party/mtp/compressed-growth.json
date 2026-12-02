@@ -1,6 +1,6 @@
 {
   "upstream_commit": "09be4f420c7409298656bcfa13699dee3a0ed938",
-  "patch_sha256": "32df19daac65589fb968a102cc52daa161aa4ec14282e0f9d9b0b39a84f37d74",
+  "patch_sha256": "bf235f91eb58758a9e01fb981bd835fd66b4c4081760ab30433269441c431dfd",
   "files": {
     "patches/deepseek_v41/cache.py": {
       "before": "d571a1bc2baec0df52ec4a651dc6627221950aefe9b471b5bce64ee19f08ad04",
@@ -12,11 +12,16 @@
     },
     "patches/deepseek_v41/language.py": {
       "before": "9377537e16b5978ed3aeddc998f772d8e27546d2444db95454df760f74572c43",
-      "after": "f5a0637eaca63967ec2a1bf057870e87d9f05237fa4bc3900e5eda601a1cfe10"
+      "after": "702b8a1c872eee645e6633140787a5947dc4bb7aace16384475a90151a4c5276"
+    },
+    "patches/deepseek_v41/dspark.py": {
+      "before": "bb1eb7c859d0855acd76415a02b4f1857b0e3e8699390bda2462567063e01aad",
+      "after": "eaf27747cdb0a84c17ef21ca6b2dbbbcbec2dd84f3cc6b8e9a0e544acf3d5d62"
     },
     "patches/deepseek_v41/mtp.py": {
       "before": "f22d25151c4006aac378d11cc4bb54e22b254878355f3a5904598ed9dbc83005",
       "after": "5c6d10bdc1eb646835866d2b09201fef2481b7cd1950f1592d42490142d5514f"
     }
-  }
+  },
+  "scope": "upstream #4365 compressed growth plus the pinned Flash-1017 Target/DSpark pre_woa edges; no other model or configuration change"
 }

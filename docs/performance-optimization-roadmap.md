@@ -191,11 +191,6 @@ The cone stays blocked on exactness.
   hunks; the repository `.venv` contains none of them. Any local probe that uses
   `.venv` measures a different runtime. This investigation measures the
   production payload only.
-- The repository's `compressed-growth.patch` SHA-256 does not match its own
-  receipt and the on-disk patch is newer than the receipt's after-hashes
-  (recorded as `fnd_0mx33iwkke7spkdzz`); the installed payload matches the
-  *on-disk* patch. Provenance is therefore receipt-inconsistent, not
-  payload-ambiguous.
 - No per-token latency distribution, GPU-side kernel timing, or Metal System
   Trace exists in the Runtime. Attribution here is wall-clock phase timing plus
   synchronised region timing, and it is labelled as such.
