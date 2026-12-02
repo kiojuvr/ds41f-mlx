@@ -198,12 +198,17 @@ reaches an MLX execution path.
 
 ### B.7 What is actually adoptable
 
-1. **Confidence-driven width (genuinely missing).** The local DSpark drafter
-   already computes a per-position confidence (`deepseek_v41/dspark.py:188`) and
-   the depth policy never reads it (`confidence` does not appear in
-   `batch_generator.py`). DeepInfer's cumprod-over-depth rate vector is the
-   missing prior; it only orders candidate widths, so it needs no new kernel and
-   cannot change row-exact acceptance.
+1. **Confidence-driven width (missing, and not free).** Per-position confidence
+   is **not** computed on the production proposal path: production calls
+   `host.dspark_forward` → `proposal_forward`, which returns only `(logits, h)`
+   (`PAY deepseek_v41/dspark.py:191-214`; call site `batch_generator.py:2930`).
+   The confidence head runs only in `forward_spec`
+   (`PAY deepseek_v41/dspark.py:141-190`), a different full-block entry. Using it
+   for width selection needs one extra small head (`ConfidenceHead`,
+   `[dim + rank] → 1`, `dspark.py:92-99`) plus a dispatch per cycle — cheap, but
+   it must be measured and subtracted before any gain is claimed. The policy
+   property is unchanged: confidence only orders candidate widths and cannot
+   alter row-exact acceptance.
 2. **Launch-curve estimator (partly missing).** The local controller uses one
    median per depth plus a 7.0 ms fallback prior
    (`batch_generator.py:2534-2545`) and ignores cycle time; DeepInfer's
@@ -264,7 +269,7 @@ the payload.
 | 1 | Fused V4.1 decode | `decode_fused.py:1112 decode_block`, dispatch `language.py:999-1008`; `decode_layer.py`, `decode_moe.py` | v0.7.1 | **no** | original + oQ | yes | reference rounding points; fp32 order free; changes profile | yes, as an upgrade/backport; not a one-file patch |
 | 2 | Token-exact multi-row verify | `mtp.py:69-74` flag; `decode_fused.py:1029,1118,1122`; test `:657` | v0.7.2 | **no** | original | yes | verify row == armed decode row; MTP-off may differ at fp32 ties | comes with #1 |
 | 3 | `decode_block_verify` | `decode_fused.py:934` (batch form `:1014`) | v0.7.1 | **no** | original | yes | per-token sequence = one-token decode | part of #1 |
-| 4 | Weight-streaming verify MoE | `decode_moe.py:1083,1109,1197`; verify reads weights once per pass for B·R rows | v0.7.1 | **no** | original | yes | rows kernels per (token, expert) | part of #1 |
+| 4 | Weight-streaming verify MoE | `decode_moe.py:1083,1109,1197`: routed experts are processed per (token, expert) with weights read in place (`:637-700`); duplicate routes can hit cache but are not explicitly shared; only the shared expert reads its weights once per call | v0.7.1 | **no** | original | yes | rows kernels per (token, expert) | part of #1 |
 | 5 | Few-row vocabulary head | `head.py:47` (weight once, up to 8 rows at v0.7.1, 16 at v0.8.0) | v0.7.1 | **older**: one query/threadgroup, ≤5 rows (`PAY head.py:38-66`) | original | yes | per-row order invariant | **yes — measured here, exact (C.6)** |
 | 6 | `row_exact_qmv.py` | generic patch | v0.7.0 | present, **not imported by deepseek_v41** | Qwen/GLM | yes | n/a | **non-gap for V4.1** |
 | 7 | SIMD-group matrix ops | `decode_layer.py`/`decode_moe.py`, `MMA_MIN_BATCH=4` | v0.7.1/0.7.2 | partial (`gemv.py` only) | original | yes | per-row invariant; tiles only at batch >1 | part of #1 |
@@ -292,16 +297,19 @@ dispatches from `language.py:994-1010` when `cache._mtp_verify_state` is set and
 | `wq_b` + RoPE | `wqb_rope` (`:170`) | projection + RoPE |
 | attention | `split_attention` (`:201`) / `window_attention_bq` (`:815`) | window + compressed + index-selected rows + online softmax + o epilogue |
 | `wo_a` / `wo_b` | `woa` (`:181`), `gemv_fp8` | MXFP8 einsum + act_quant / down projection |
-| MoE | `decode_moe.py:1083,1109` | gate + top-k + act_quant (1), routed w1+w3 + SwiGLU + shared up (2), routed w2 + shared down + combine (3) — 3 dispatches instead of ~30 |
+| MoE | `decode_moe.py:1083,1109` | gate + top-k + act_quant (1), routed w1+w3 + SwiGLU + shared up (2), routed w2 + shared down + combine (3) — 3 dispatches instead of ~30; routed weights are read per (token, expert), the shared expert once per call |
 | HC post | `hc_post` (`:193`) | post · x + Σ comb · res |
 | vocab head | `head.py:47` | BF16 head, weights read once for all rows |
 
 The module docstring states the goal: **~15 dispatches per decoder layer instead
-of ~150** (`decode_layer.py:1-16`), and its measured consequence on M3 Ultra is
-"21.0 → 34.1 tok/s at one request" on the **original** FP8/FP4 checkpoint
-(PR #4658 body; same model, same host class). For the verify block the claim is
-narrower: each token gets exactly what one-token decode computes for it
-(`decode_fused.py:934-951`; test `tests/test_deepseek_v41_fused_decode.py:657-730`).
+of ~150** (`decode_layer.py:1-16`), a single-token decode figure. On the
+**original** FP8/FP4 checkpoint the PR body reports, on M3 Ultra, 21.0 → 34.1
+tok/s at one request, and separately 1 request + **MTP depth 3** at
+28.6 / 40.3 / 30.3 → 40.9 / 41.6 / 42.3 tok/s across three prompts (1.0-1.4×,
+i.e. −3 to −30 % time per token). For the verify block the exactness claim is
+narrower than either figure: each token gets exactly what one-token decode
+computes for it (`decode_fused.py:934-951`; test
+`tests/test_deepseek_v41_fused_decode.py:657-730`).
 
 ### C.5 Exactness, and why this is not a numerics-free swap
 
@@ -313,14 +321,25 @@ narrower: each token gets exactly what one-token decode computes for it
   kernels so a verifier row equals decoding it alone **in the same MTP-armed
   build**; MTP-on versus MTP-off is only within fp32 summation order, and the
   #4722 body says greedy text "can start to differ from main after a while".
+- The numerical delta is **not only FP8 rounding**. Commit 3 of #4658 follows the
+  reference on: FP8 activation quantization (floor/scale/binade), FP4 activation
+  and KV packing floors and scale rule, indexer tensor dtype and head-sum order
+  (the PR says fp32 scores changed the selected top-512 on 23 % of prefill rows
+  relative to upstream), Engram's `q_weight * k_weight` ordering, and the RoPE
+  frequency-table construction. Any of these can move logits independently.
 - The payload's `pre_woa` activation rounding is the older rule (`amax` floor
   `448·2^-126`, `ceil(log2(amax/448))`, `floor(log2)` binade:
   `PAY/ds41f_mlx/model_execution/activation.py:8-20`, injected into the oMLX
   `wo_a` boundary by `third_party/mtp/compressed-growth.patch:176-187`), while
-  #4658 changes exactly those rules (`UP-OMLX quantization.py:35-61`). Adopting
-  the fused path therefore **produces a new numerical profile** that is closer to
-  the 1017 reference but different from the qualified `flash-1017-pre-woa-fp8-v1`.
-  This is the main gate on the primary work package (F).
+  #4658 changes those rules (`UP-OMLX quantization.py:35-61`). Adopting the
+  fused path therefore **produces a new numerical profile** that is closer to the
+  1017 reference but different from the qualified `flash-1017-pre-woa-fp8-v1`.
+- The profile name is load-bearing beyond numerics: `production_mtp.py:105`
+  refuses a non-v1 profile when the aggregate image patch budget is exceeded, and
+  `multimodal.py:370` / `capacity.py:47` switch pixel-validation and capacity
+  modes on the same equality. A new profile is therefore an admission/capacity
+  change as well; F.3 owns that re-certification and it is required before the
+  fused path ships.
 - State: the verify rollback state is rebuilt from the same rows
   (`decode_fused.py:934-951`, `mtp.py:179-224`), and the model-level test compares
   post-rollback continuation bitwise. Rollback correctness is therefore testable
@@ -342,13 +361,28 @@ for the upstream kernel (`AUD/head_paired.py`; receipts `AUD/head-paired-*.json`
 | 8K (8,182) | 3/3 | 36.324 | 33.329 | **−8.245 %** | 79.65 → 74.80 (−6.09 %) | identical |
 | 32K (33,009) | 3/3 | 37.412 | 34.341 | **−8.208 %** | 80.56 → 75.56 (−6.21 %) | identical |
 | 8K + E11 | 3/3 | 34.486 | 31.574 | **−8.443 %** | 75.21 → 70.53 (−6.22 %) | identical |
+| 8K + E11 rerun (fixed driver) | 2/2 | 34.157 | 31.356 | **−8.202 %** | 74.53 → 70.11 (−5.93 %) | identical |
 
 Per-pair deltas: 2K −8.039/−8.246/−8.099; 8K −8.056/−8.328/−8.352; 32K
-−8.208/−8.240/−8.176; 8K+E11 −8.101/−8.785/−8.444. Every arm has the same verify
-cycle count (25/26), the same rows per pass and the same settled tokens; the
-canonical 64-token sequence is identical across every row of every context. The
-E11-on arm recorded 1,020 `async_eval` attempts with 0 failures (pipeline
-`installed=true`, single inference thread).
+−8.208/−8.240/−8.176; 8K+E11 −8.101/−8.785/−8.444; rerun −8.291/−8.113. Every
+arm has the same verify cycle count (25/26), the same rows per pass and the same
+settled tokens; the canonical 64-token sequence is identical across every row of
+every context. The E11-on arm recorded 1,020 `async_eval` attempts with 0 failures
+(pipeline `installed=true`, single inference thread); the rerun recorded 730/0.
+
+The rerun used the corrected driver: per-pair eligibility now requires equal
+generated length, canonical sequence, cycle count, rows and settled tokens, and
+`--dump-checkpoint-dir` wrote one checkpoint dump per arm. At 8K + E11 the four
+arms (off/on × 2 pairs) have **bit-identical 283-slot checkpoints at frontier
+8,246** (same None flag, shape, dtype and sha256 in every target and ring slot).
+Logits equality is not dumped directly; it rests on the kernel's per-row order
+contract plus canonical and slot identity.
+
+**Measurement scope.** These are warm-cache, greedy, 64-token decode figures on
+one prompt per context. They are not whole-request latency (prefill and TTFT are
+not included), not a Harness-session measurement, and not a built-payload
+measurement — the head kernel was injected at runtime. The adopted-overlay number
+is produced by the F.1 experiment.
 
 The magnitude is exactly the DRAM traffic that disappears: the head weight is
 129,280 × 5,120 BF16 = **1.323 GB**; the target verify block (3.2-3.4 rows) and
@@ -367,10 +401,11 @@ head alone, which now looks conservative because it excluded the draft head.
 ### C.7 Real gaps and non-gaps
 
 **Real, decision-relevant gaps:** (1) the fused decode/verify execution family
-(#4658 + #4722) is absent and is the only mechanism in the audited upstream set
-with a measured M3 effect on the *execution* side of the pass; (2) the few-row
-BF16 head inside it (measured, exact); (3) the cost-aware depth controller exists
-but is bypassed for V4.1 (a policy gap, not an implementation gap).
+(#4658 + #4722) is absent from the payload; upstream measures it on M3 Ultra for
+this checkpoint (MTP depth-3 row 1.0-1.4×) but its local incremental effect is
+unmeasured; (2) the few-row BF16 head inside it is absent, exact, and measured
+locally; (3) the cost-aware depth controller exists but is bypassed for V4.1 (a
+policy gap, not an implementation gap).
 
 **Non-gaps:** `row_exact_qmv`, `moe_verify_gather`, `moe_gate_up_fusion`,
 generic gate/up fusion, multi-request batching — present but not wired to V4.1, or
@@ -406,29 +441,33 @@ The October observer recorded 1,280 target layer calls at a fixed four-row width
 - Perfect once-per-active-expert reuse would remove **26.0 %** of assignment-based
   weight reads at four rows — an optimistic traffic bound, not a speedup.
 
-At production widths the bound is smaller. For rows *R* the duplicate count scales
-with row pairs: at R=4, 24 − 17.76 = 6.24 duplicate assignments over 6 row-pairs
-(≈1.04 per pair, i.e. ~17 % overlap between two rows' expert sets versus 1.6 % by
-chance). Using that per-pair rate (analytical, prefix argument):
+Two quantities must be kept apart, because only one of them bounds weight reads:
 
-| Verify rows R | assignments | expected active | duplicate reduction |
-| ---: | ---: | ---: | ---: |
-| 2 | 12 | ~10.96 | **~8.7 %** |
-| 3 | 18 | ~14.9 | **~17 %** |
-| 4 (measured) | 24 | 17.76 | **26.0 %** |
+- **duplicate references** — Σ over active experts of (n−1), the extra assignments
+  beyond the first. The histogram gives 3,930·1 + 1,306·2 + 483·3 = **7,991** of
+  30,720 assignments = **26.0 %** at four rows (6.24 per call).
+- **pair overlaps** — Σ C(n,2) = **10,746**, i.e. **1.40 shared experts per row
+  pair** (8.40 per four-row call). An expert taken by three rows counts three
+  times here, so this is *not* the weight-read saving.
 
-Production widths (2: 12-19 %, 3: 32-38 %, 4: 42-52 % of cycles across contexts)
-weight this to roughly **15-20 %** of routed-expert weight reads.
+The saving in weight reads is bounded by the duplicate references, so 26.0 % is
+the four-row bound. Production cycles mix 2-4 rows (2: 12-19 %, 3: 32-38 %,
+4: 42-52 % across contexts), but the R=2/R=3 bounds are **not derivable** from
+this aggregate: the observer stored per-call counts, not expert IDs, so no prefix
+can be replayed. The defensible statement is 26 % at four rows, lower at the
+narrower widths, with no fabricated value in between.
 
 ### D.3 Traffic accounting and the dedup bound
 
 Per verify row a layer reads 6 experts × 3 matrices × 5,120 × 2,304 × 0.5 B
 (MXFP4) ≈ **106 MB**; across 40 layers and 3.36 rows that is ≈14 GB per pass,
 comparable to the dense attention projections (≈12 GB) and well above the BF16
-head (≈4.4 GB target + 4.0 GB draft before the fix). A 15-20 % dedup of the routed
-part is therefore ≈2-3.6 GB/pass ≈ **2.5-4.5 ms/pass** at 800 GB/s, i.e. **3-5 %
-of the verify pass**. That is the analytic ceiling; cache behaviour and kernel
-efficiency decide how much is reachable.
+head (≈4.4 GB target + 4.0 GB draft before the fix). Dedup bounded by the measured
+four-row duplicate-reference rate (26 %) would therefore avoid at most ≈3.6 GB per
+pass ≈ 4.5 ms at 800 GB/s ≈ 5.5 % of the verify pass — **a bandwidth estimate
+under ideal once-per-expert reads**, not a measured ceiling: it assumes
+bandwidth-bound matvecs, no cache hits for duplicates, no padding/occupancy cost
+and perfect grouping. At production widths the bound is lower and unquantified.
 
 ### D.4 Candidate strategies
 
@@ -473,12 +512,15 @@ efficiency decide how much is reachable.
 
 ### D.6 Verdict
 
-Few-row MoE is a **real but second-order term**: its analytic ceiling is 15-20 %
-of routed-expert weight reads = **3-5 % of the verify pass**, local measurements
-show sorting alone buys nothing, and the only concrete implementation
-(TensorFold) reports 2-5 % at our stream count. It is not the largest remaining
-opportunity, and it should be attempted only after the execution-side work in F.
-The routing statistics above are retained for the deferred predictor hypothesis (G).
+Few-row MoE is a **real but second-order term**: the measured bound is 26 % of
+routed-expert weight reads at four rows (lower at production widths,
+unquantified), which is an ideal-dedup bandwidth estimate of up to ~5 % of the
+verify pass — not a measured speedup. Local measurements show sorting alone buys
+nothing, and the only concrete implementation (TensorFold) reports 2-5 % at 3-4
+concurrent *streams*, which is not the verify row count. It is not the largest
+remaining opportunity, and it should be attempted only after the execution-side
+work in F. The routing statistics above are retained for the deferred predictor
+hypothesis (G).
 
 ---
 
@@ -495,9 +537,9 @@ source and measurement, not assumption.
 
 | Hypothesis | Verdict | Evidence |
 | --- | --- | --- |
-| **H1 — official cost-aware MTP scheduling** (DeepInfer's performance-aware width selection improves settled tokens per cost) | **Partly transferable, not a new algorithm.** The objective (expected settled / expected cost) and the machinery (measured per-depth cost, measured marginal, probes, score gate) already exist in the payload as oMLX's generic `_DepthController`; V4.1 bypasses it. DeepInfer's genuinely new input is the per-position confidence prior, which the local drafter already computes but the policy ignores. Bounded at ~2-4 % pending a live policy A/B; ranked C3. | B.1-B.2, B.7, E.3 |
-| **H2 — fused Target Verify execution** (upstream has fused decode/multi-row verify absent locally) | **Confirmed, and it is the largest gap.** oMLX #4658/#4722 shipped the fused decode + verify family in v0.7.1/v0.7.2 for the official checkpoint, validated on M3 Ultra; the payload is v0.7.0 plus four v0.7.1 overlays, so it is missing exactly this. The one numerically exact slice (the head) measures −8.1 to −8.4 % per token locally. Ranked C1/C2, primary. | C.2-C.6, F.1 |
-| **H3 — few-row MoE weight reuse** (repeated expert weight reads across verify rows) | **Real but second-order.** Measured four-row occupancy is 1.352 (26 % duplicate assignments), ~15-20 % at production widths, so the ceiling is 3-5 % of the pass; sorting alone is a measured null; TensorFold's released kernel reports 2-5 %. Ranked C4, deferred. | D.1-D.5 |
+| **H1 — official cost-aware MTP scheduling** (DeepInfer's performance-aware width selection improves settled tokens per cost) | **Partly transferable, not a new algorithm.** The objective (expected settled / expected cost) and the machinery (measured per-depth cost, measured marginal, probes, score gate) already exist in the payload as oMLX's generic `_DepthController`; V4.1 bypasses it. DeepInfer's genuinely new input is the per-position confidence prior, which is computed only in the separate `forward_spec` entry (`dspark.py:141-190`), not on the production `proposal_forward` path, so adopting it needs one extra head call per cycle. Bounded at a few percent pending a live policy A/B; ranked C3. | B.1-B.2, B.7, E.3 |
+| **H2 — fused Target Verify execution** (upstream has fused decode/multi-row verify absent locally) | **Confirmed, and it is the largest gap.** oMLX #4658/#4722 shipped the fused decode + verify family in v0.7.1/v0.7.2 for the official checkpoint, validated on M3 Ultra; the payload is v0.7.0 plus four v0.7.1 overlays, so it is missing exactly this. The one numerically exact slice (the head) measures −8.1 to −8.4 % per token locally; the fused path's local incremental effect is unmeasured, and upstream's MTP depth-3 row spans 3-30 % per token across three prompts. Ranked C2 primary, C1 conditional next. | C.2-C.6, F.1 |
+| **H3 — few-row MoE weight reuse** (repeated expert weight reads across verify rows) | **Real but second-order.** Measured four-row occupancy is 1.352, i.e. 7,991 duplicate *references* of 30,720 assignments (26 %); production mixes 2-4 rows so the effective bound is lower but is not derivable from the aggregate histogram. An ideal-dedup bandwidth estimate is 2.5-3.6 GB/pass; sorting alone is a measured null; TensorFold's released kernel reports 2-5 % at 3-4 *concurrent streams*, which is not the verify row count. Ranked C4, deferred. | D.1-D.5 |
 | **H4 — few-row projections and Hyper-Connections** (small-row paths less efficient than prefill) | **No separate gap found.** The dense MXFP8 projections already use MLX's four-row wide qmv (weights read once for the block); the only per-row weight re-read in the pass was the BF16 head, which is H2's measured slice; the HC projection is fused only at ≥256 rows, but the HC share did not appear as a large term and its pre/post kernels are already fused. | A.3, D.3, C.6 |
 | **H5 — verification graph and synchronization** (DeepInfer's target-sampling, input-prep, graph-reuse, output-buffer changes) | **Mostly already equivalent or hardware-specific.** One host sync per cycle, deferred draft consumption under `async_eval`, and E11's layer pipelining already exist; CUDA-graph capture, pinned/mapped output and event timers have no MLX counterpart. The remaining host encode is addressed by H2's dispatch reduction, not by a new synchronization scheme. | B.3-B.4, B.7 |
 
@@ -512,55 +554,65 @@ heterogeneous speculative expert routing via ultra-low-bit shadow layers (G.1).
 | Current gap | entire fused decode/verify family absent from the payload | installed head re-reads the 1.323 GB weight per query row, ≤5 rows | V4.1 bypasses the cost-aware controller; per-position confidence unused; `cycle_ms` ignored | routes are per-assignment gather matvecs; duplicates not shared | the 496-slot case selects fused, not MMA, at 1.65× | no 16-row verify; local copy overlay narrow | `qmv_mma` absent from 0.32.2 |
 | Target workload | every verify pass | every verify pass (target + draft head) | every verify cycle | 2-4-row verify blocks | verify attention, 496 ≤ slots < 512 | verbatim re-output turns only | dense projections |
 | Bottleneck contribution | ~150 → ~15 dispatches/layer; the un-decomposed outside-capture term plus capture encode | 5.8 GB/pass of redundant head reads (target 3.1 + draft 2.7; measured 6 % of pass) | 12.7-13.0 ms per extra row vs 0.31-0.48 tokens; measured fixed-arm spread 3.5-7 % | ≤26 % of routed reads = 2.5-4.5 ms/pass | isolated leaf 0.900 vs 0.546 ms at 496 slots (1.65×); pass share unmeasured (per-call submission is included, so the values must not be summed) | incidence 0.593 % of drafts | none for MoE; possibly dense leaf |
-| Expected improvement | **−12 to −18 % per-token decode** (pass −15 to −23 %), analytical from upstream's +13.1 tok/s at one request on M3 | **−8.13 / −8.25 / −8.21 % per token** (2K/8K/32K), **−8.44 %** at 8K with E11 — measured | −2 to −4 % if context classification is good; bounded by the fixed-arm matrix; possibly more after C1 | 3-5 % of pass (2-5 % reported at 3-4 streams) | unknown; if the 0.35 ms/layer ratio were GPU time it would be up to ~14 ms/pass (17 %), but the isolated per-call sync inflates it — needs one targeted diagnostic, and WP-V1's fused attention kernels subsume the mechanism | <0.1 % session; −8.3 % on a copy turn | 0 (not reachable) |
-| Evidence quality | upstream-measured (M3 Ultra, original checkpoint) + local analytical | **measured**, 3/3 pairs at four conditions, canonical identical | measured fixed-arm matrix + preliminary cost model (E.3), no live policy test | upstream-reported + local analytic bound, not test-verified | measured leaf, output not bit-identical | measured incidence + upstream implementation | source-level containment facts |
+| Expected improvement | **unmeasured locally**; upstream MTP depth-3 on the official checkpoint: 28.6/40.3/30.3 → 40.9/41.6/42.3 tok/s (1.0-1.4×, i.e. −3 to −30 % per token across three prompts), and that row includes the numerics change; the 150 → 15 dispatch figure is single-token decode | **−8.13 / −8.25 / −8.21 % per token** (2K/8K/32K), **−8.44 %** at 8K with E11 — measured | no measured value; the descriptive model (E.3) prefers 4 rows at 2K/8K/8K+E11 and 3 rows at 32K, from a selection-biased sample; needs a live A/B | ideal-dedup bandwidth estimate 3-5 % of pass; TensorFold reports 2-5 % at 3-4 concurrent streams | unknown; if the 0.35 ms/layer ratio were GPU time it would be up to ~14 ms/pass (17 %), but the isolated per-call sync inflates it — needs one targeted diagnostic, and WP-V1's fused attention kernels subsume the mechanism | <0.1 % session; −8.3 % on a copy turn | 0 (not reachable) |
+| Evidence quality | upstream-measured MTP depth-3 row (M3 Ultra, original checkpoint), prompt-confounded and including the numerics change; no local measurement | **measured**, 3/3 pairs at four conditions, canonical identical | measured fixed-arm matrix + preliminary cost model (E.3), no live policy test | upstream-reported + local descriptive occupancy, not a measured speedup | measured leaf, output not bit-identical | measured incidence + upstream implementation | source-level containment facts |
 | M3 applicability | yes (plain Metal; NAX optional) | yes | yes | yes (not NAX-only) | yes | yes | yes but unreachable shape |
 | Numerical fidelity | reference rounding points; fp32 order free; **changes the qualified profile** | none — per-row arithmetic identical; measured identical canonical output | discrete policy change only; width changes can change logits at ties | per-row chain identical by construction; must be test-verified | **not identical** (max output diff 0.015625) | target-verified copy output | decoder/rounding changes |
 | State correctness | rollback state rebuilt from the same rows; 283-slot gate applicable | post-layer only; cannot touch KV; canonical+cycles identical | width changes alter cycle counts, not state contract | output identical → state identical if bytes equal | no state-contract change; the numeric path differs | output-preserving by construction | n/a |
 | Implementation scope | large: ~3.8k lines upstream across 12+ modules + verify-state seam | tiny: one function (`head.py:38-66`) | small: controller selection + p-vector + tests | medium: route-plan kernel + two tiered kernels + layout gate | tiny dispatch threshold | medium (unreleased base) | dependency upgrade |
 | Upstream alignment | **reduces** divergence: retires all four local overlays; adds no new kernel invention | exactly upstream v0.7.1 code | uses upstream controller; confidence prior is DeepInfer-derived | new local kernel family (TensorFold port) | local divergence | upstream HEAD only | upgrade divergence |
 | License | MIT | MIT | MIT / Apache-2.0 | Apache-2.0 | MIT | MIT | MIT |
-| Validation | candidate payload; 64-token greedy at 2K/8K/32K/128K; canonical identity; 283-slot gate; pass and per-token time | done; re-confirm on the production payload after install | live A/B off/on policy, 4 contexts | bit-exact per-row tests + 64-token benchmark | not adoptable without numerics campaign | copy-bearing turn benchmark | shape gate |
-| Recommendation | **Proceed — primary** | **Proceed — step 0 of C1** | **Investigate after C1** | **Defer (second-order)** | **Investigate inside WP-V1 only** | **Defer** | **Reject as a MoE lever** |
-
-### E.2 Amdahl view
+| Validation | incremental A/B on a candidate payload: E11 → head → head+fused at 2K/8K/32K/128K; decode and whole-request reported separately | done; re-confirm on the production payload after install | live A/B off/on policy, 4 contexts | bit-exact per-row tests + 64-token benchmark | not adoptable without numerics campaign | copy-bearing turn benchmark | shape gate |
+| Recommendation | **Next candidate — conditional** | **Proceed — primary** | **Investigate after C1** | **Defer (second-order)** | **Investigate inside WP-V1 only** | **Defer** | **Reject as a MoE lever** |
+### E.2 Amdahl view and what may be claimed
 
 The verify pass is 79.7-87.8 % of `decode_s` (76.1-87.8 % including
 continuations). With E11, the pass is 75.2 ms at 8K and per-token decode
-34.5 ms. C2's measured 4.7 ms pass saving is 6.1 % of the pass → 8.2-8.4 % of
-decode because the draft head is included. C1's dispatch/drain mechanism targets
-the same pass, so its gain and C2's are not additive: C2 is a subset of C1, and
-after C1 the head is already fixed. If C1 delivers the analytical 15-23 % pass
-reduction, per-token decode falls 12-18 %, i.e. ≈+14-21 % tokens/s on top of
-E11. Anything below ~5 % of decode is not worth a numerical re-qualification;
-that threshold excludes C6 and C7. C5 is not excluded by magnitude — its isolated
-1.65× could be large — but it is not a standalone candidate: the accounting is
-per-call submission-inflated, its output is not bit-identical, and C1's fused
-attention kernels already replace the dispatch, so it is evaluated as part of
-C1 rather than reopened on its own.
+34.5 ms. The only measured end-to-end effect in this audit is WP-V1: a 4.7-5.0 ms
+pass reduction (6.1-6.2 %) becomes 8.1-8.4 % of decode per token because the
+draft head is included.
+
+No additive claim is made for the fused family. Its local incremental effect over
+E11 and over the head is **unmeasured**; the upstream MTP depth-3 row on the
+official checkpoint spans 1.0-1.4× across three unidentified prompts (3-30 % less
+time per token) and includes the reference-numerics commit, so it cannot be used
+as a local estimate. The measurement ladder in F.2 exists to produce that number
+before any adoption decision.
+
+For scale: anything below ~5 % of decode is not worth a numerical
+re-qualification. That threshold excludes C6 and C7. C5 is not excluded by
+magnitude — its isolated 1.65× could be large — but it is not a standalone
+candidate: its accounting is per-call submission-inflated, its output is not
+bit-identical, and the fused path's attention kernels replace the dispatch, so it
+is evaluated inside that work rather than reopened on its own.
 
 ### E.3 Preliminary cost model for the depth question (C3)
 
-From the same runs, the measured per-cycle data (25-26 cycles per context,
-production policy) gives conditional acceptance and a linear cycle cost:
+From the same runs, the per-cycle data (25-26 cycles per context, production
+policy) gives acceptance probabilities and a linear cycle cost. The estimator is
+`P(m ≥ j | k ≥ w)` on the **same observation set for every j at that width**;
+this probability is already cumulative over positions (m ≥ j requires the first j
+matches), so the expected settled tokens for width w is
+`1 + Σ_{j≤w} P(m ≥ j | k ≥ w)` and no cumprod is applied again.
 
-| Context | rows/pass | p1 | p2 | p3 | cycle fit fixed + per-row (ms) | model best width (settled/ms) | WP-1 fixed-arm best |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2K | 3.23 | 0.808 | 0.524 | 0.364 | 39.0 + 12.99·rows | rows 3 (0.0286) | not measured |
-| 8K | 3.36 | 0.800 | 0.571 | 0.385 | 40.6 + 12.67·rows | rows 3 (0.0287) | rows 3 = 34.40 ms/token |
-| 32K | 3.40 | 0.840 | 0.545 | 0.308 | 40.1 + 12.95·rows | rows 3 (0.0291) | rows 4 = 35.37 ms/token |
-| 8K + E11 | 3.36 | 0.800 | 0.571 | 0.385 | 35.1 + 12.97·rows | rows 3 (0.0305) | — |
+| Context | E[settled] rows 2 / 3 / 4 | cycle fit (ms) | settled/ms rows 2 / 3 / 4 | best |
+| --- | --- | --- | --- | --- |
+| 2K | 1.808 / 2.333 / 2.727 | 39.0 + 12.99·rows | 0.02781 / 0.02991 / 0.02997 | rows 4 by 0.2 % |
+| 8K | 1.800 / 2.381 / 2.846 | 40.6 + 12.67·rows | 0.02730 / 0.03029 / 0.03118 | rows 4 by 2.9 % |
+| 32K | 1.840 / 2.409 / 2.692 | 40.1 + 12.95·rows | 0.02786 / 0.03050 / 0.02928 | rows 3 by 4.0 % |
+| 8K + E11 | 1.800 / 2.381 / 2.846 | 35.1 + 12.97·rows | 0.02951 / 0.03219 / 0.03274 | rows 4 by 1.7 % |
 
-The model is **preliminary and biased**: the p-vector is estimated on cycles whose
-width the acceptance controller chose, so p3 is conditioned on post-full-accept
-cycles; widening the window changes unobserved matches and cannot be replayed
-offline. The 32K row already disagrees with the fixed-arm measurement (which
-prefers 4 rows), which is exactly why C3 needs a live A/B and cannot be decided
-by simulation. Two robust observations survive: the cycle cost is cleanly linear
-(12.7-13.0 ms per row at every context, matching WP-1's 12.25 ms), and **E11
-compresses the fixed term much more than the marginal term** (40.6 → 35.1 ms,
-per-row unchanged), so after C1 the optimal width will move and the WP-2 depth
-verdicts must be re-measured rather than reused.
+This is a **descriptive** model, not a policy result. The width was chosen by the
+acceptance controller, so the width-3 probabilities are conditioned on
+post-full-accept cycles: E[rows 4] = 2.846 is close to the WP-1 fixed-4 arm's
+2.95, while E[rows 3] = 2.381 is biased above the fixed-2 arm's 2.138. It also
+disagrees with the fixed-arm measurements across contexts (32K prefers 3 rows
+here; WP-1's fixed corners prefer more), which is exactly why C3 needs a live A/B
+and cannot be decided by simulation. Two robust observations survive: the cycle
+cost is cleanly linear (12.7-13.0 ms per row at every context, matching WP-1's
+12.25 ms), and **E11 compresses the fixed term much more than the marginal term**
+(40.6 → 35.1 ms, per-row unchanged), so the optimal width will move on a fused
+path and the WP-2 depth verdicts must be re-measured there rather than reused.
 
 The five policy classes the brief asks to compare resolve as follows. Current
 production, fixed depths and acceptance-driven caps are *measured*; the two
@@ -571,184 +623,165 @@ cost-aware classes are not, and cannot be replayed offline:
 | Current production (`cur = min(3, accepted+1)`) | measured: 3.23-3.40 rows/pass, 2.46-2.56 settled/pass, 36.3-37.4 ms/token |
 | Fixed depth 1-5 | measured at 8K/32K (WP-1) and fixed width 4 at 2K/128K (WP-2); no constant width wins at four lengths |
 | Acceptance-driven adaptive with another cap | measured at four lengths (WP-2 G3): cap 4 is −4.55 % at 8K but slower at 2K/32K/128K |
-| DeepInfer-inspired cost-aware (settled/cost with a measured marginal) | not measured; the model above prefers rows 3 at all three contexts, but the p-vector is selection-biased and the 32K row disagrees with the fixed-arm measurement |
+| DeepInfer-inspired cost-aware (settled/cost with a measured marginal) | not measured; the corrected model above prefers 4 rows at 2K/8K/8K+E11 and 3 rows at 32K — a context-dependent answer from a selection-biased sample |
 | Context-dependent cost-aware (per-request/per-cycle width) | not measurable offline: widening changes unobserved matches and can change logits; needs a live A/B on a fused path |
 
 An offline comparison can therefore bound the *space* (a few percent, strongly
-context-dependent) but cannot claim a speedup, which is why C3 is a live policy
-experiment and not a simulation result.
+context-dependent) but cannot claim a speedup. The earlier "all contexts prefer
+3 rows" and "−2 to −4 %" statements were wrong (the estimator double-counted the
+prefix, and the confidence prior is not on the production path); they are
+withdrawn.
 
-### E.4 Why the unresolved GPU attribution did not block the selection
+### E.4 Why the unresolved GPU attribution does not block the narrowed decision
 
-Phase F of the brief asks whether the missing host/GPU split prevents a
-justified selection. It does not, because the selected candidate is justified by
-a *measured* end-to-end effect of its exact sub-change, not by an attribution
-model: the head kernel removes 5.8 GB of redundant DRAM traffic per cycle and
-measures −8.1 to −8.4 % per token at four conditions with identical canonical
-output. The larger step's estimate is anchored on upstream's measured M3 Ultra
-fused-vs-unfused difference for the same model and checkpoint layout (21.0 →
-34.1 tok/s), cross-checked against the local unfused one-row cost (~50 ms derived
-from WP-1 versus ~48 ms implied by 21.0 tok/s). A narrow diagnostic (forcing the
-two attention paths inside a real pass, or timing `host_arr.tolist()`) would
-improve the *magnitude* estimate for step 1, but it would not change the ranking:
-no other audited candidate has comparable measured or upstream-measured
-evidence, and the numerics gate dominates the decision instead.
+Phase F of the brief asks whether the missing host/GPU split prevents a justified
+selection. It does not, because the selected task is justified by a *measured*
+end-to-end effect and not by an attribution model: the head kernel removes
+5.8 GB of redundant DRAM traffic per cycle and measures −8.1 to −8.4 % per token
+at four conditions, with an identical canonical sequence at every context and
+bit-identical 283-slot checkpoints at 8K (C.6, F.1). The fused family is not
+selected; it is a conditional next candidate whose incremental effect must be
+measured (F.2), so no attribution estimate is needed to justify it either.
 
----
+A narrow diagnostic (forcing the two attention paths inside a real pass, or
+timing `host_arr.tolist()`) would improve a *magnitude* estimate for the fused
+work. It is not a prerequisite: the fused decision is gated on the ladder effect
+and on the profile re-certification, both of which are measured directly.
 
 ## F. Recommended Implementation Plan
 
-### F.1 Primary work package — WP-V1: adopt the upstream fused verify execution family, head first
+### F.1 Primary work package — WP-V1: adopt the upstream few-row BF16 head, alone
 
-**Objective.** Replace the installed unfused Target Verify execution with the
-upstream oMLX v0.7.1/v0.7.2 fused verify path for the official checkpoint, in two
-gated steps, so that one verify pass runs in ~15 dispatches per layer instead of
-~150 with reference-faithful rounding points, and canonical greedy output is
-preserved or its change is explicitly qualified.
+**Objective.** Replace the installed per-query BF16 vocabulary-head kernel with
+upstream oMLX #4658's weight-once NQ kernel (same per-row accumulation order, up
+to 8 rows), so a verify block reads the 129,280 × 5,120 matrix once instead of
+once per row, without changing a rounding point, the acceptance/sampling rule,
+any cache/rollback path, or the numerical profile.
 
-**Target execution path.** `batch_generator._run_verify_cycle_chain` →
-`_call_backbone_captured` → `language.Block.__call__` → `decode_fused.decode_block_verify`
-(`R` rows) → `decode_layer`/`decode_moe` kernels → `head.project_logits`.
+**Target execution path.** `_run_verify_cycle_chain` → `_call_backbone_captured`
+→ the last `language.Block.__call__` → `language.project_logits` (`head.py:38`),
+and `_dspark_next_drafts` → `dspark.proposal_forward` → `project_logits` for the
+three-row draft head.
 
-**Measured bottleneck.** The pass is 76-88 % of decode; the capture side is
-~30 ms and the outside side ~49 ms without E11 (63/12 with E11); host build is on
-the critical path 1:1; upstream measures the same unfused layer shape at ~47 ms
-per token versus ~29 ms fused on M3 Ultra. The head slice alone is a measured
-6.1 % of the pass.
+**Measured bottleneck.** 1.323 GB per query row; 5.8 GB per cycle across the
+target block (3.2-3.4 rows) and the three-row draft head; measured 7.2-8.0 ms
+saved per cycle and −8.1 to −8.4 % per token (C.6).
 
-**Relevant upstream implementation.** oMLX #4658 `3bb91628` (v0.7.1) and #4722
-`3e2316f0` (v0.7.2); files listed in C.1; `decode_fused.py:934` for verify,
-`language.py:994-1010` for dispatch, `mtp.py:69-74` for the exactness flag.
+**Relevant upstream implementation.** oMLX `3bb91628` (PR #4658),
+`omlx/patches/deepseek_v41/head.py:13-16,47`; first released in v0.7.1; up to
+8 rows there (16 from v0.8.0).
 
-**Proposed changes.**
+**Proposed changes.** A single-file overlay carrying the v0.7.1 `head.py` (or only
+its kernel and `project_logits`). The >MAX_ROWS/CPU/non-BF16 matmul fallback is
+kept; upstream also drops the local `rows < 4096` weight guard, which never fires
+for this checkpoint's 129,280-row head but should be re-added if the overlay is
+ever used for a smaller vocabulary. The production depth cap (≤4 rows) keeps the
+NQ path well below its row limit.
 
-1. **Step 0 (independent, exact).** Add the upstream `head.py` NQ kernel
-   (`project_logits` weight-once, up to 8 rows) as a minimal overlay. No protocol
-   change, no numerics change. Expected: −8.2 to −8.4 % per token (measured).
-2. **Step 1 (execution).** Bring the v41 fused family to the v0.7.2 state — new
-   `decode_fused.py`, `decode_layer.py`, `decode_moe.py`, `fused_attention.py`,
-   `packed_kv.py`; updated `language.py`, `cache.py`, `quantization.py`,
-   `activation.py`, `kernels.py`, `head.py`, `mtp.py`, `dspark.py`, `engram.py`,
-   `packed_attention.py` — and add the minimal `mlx_lm_mtp/batch_generator.py`
-   seam that sets the verify-state row flag and passes `mtp_verify_states` into
-   `shared` (the upstream protocol is `cache._mtp_verify_state` +
-   `shared["_verify_rows"]`). Keep the local engine/scheduler at 0.7.0.
-   Resolve the two local seams by hand: the `pre_woa` injection at the `wo_a`
-   boundary and the semantic-horizon/committed-context wrappers.
-   Route to evaluate first: upgrade the *v41 patch family only* (not the engine),
-   because all four local overlays are already upstream v0.7.1 code and the
-   semantic-horizon subsystem is locked to the 0.7.0 batch generator.
+**Files and components.** `third_party/mtp/` (new overlay and
+`execution_manifest.json` provenance), the wheel build. No `ds41f_mlx` source
+change.
 
-**Files and components affected.** `third_party/mtp/` (new fifth overlay +
-`execution_manifest.json` provenance), the oMLX payload build, `ds41f_mlx`
-numerical-profile selection (only if F.4 option (a) is chosen),
-`docs/correctness.md` (profile statement), `docs/performance.md` (new measured
-numbers), the roadmap.
+**Expected performance benefit.** Measured in-process: −8.128 / −8.245 / −8.208 %
+per token at 2K / 8K / 32K and −8.443 % at 8K with E11; a fixed-driver rerun at
+8K+E11 gives −8.202 % (2/2 pairs), and the verify pass falls 6.1-6.2 %. These are
+warm-cache, greedy, 64-token decode figures; they are not whole-request or
+Harness-session numbers, and the built-overlay effect is still to be measured.
 
-**Expected performance benefit.** Step 0 measured −8.2 to −8.4 % per token; step 1
-analytical −12 to −18 % per token (pass −15 to −23 %), to be replaced by a
-measurement. Combined target: one verify pass in roughly 60-65 ms at 8K against
-75.2 ms today with E11.
+**Evidence.** C.6, A.3, `head-experiment.json` (all contexts plus the rerun and
+the per-arm slot dumps).
 
-**Evidence supporting that expectation.** PR #4658's original-checkpoint M3 Ultra
-result (21.0 → 34.1 tok/s at one request); the local unfused one-row cost derived
-from WP-1 (62.67 − 12.25 ≈ 50.4 ms) matching upstream's unfused 21.0 tok/s
-(47.6 ms/token), which cross-checks that the base costs are comparable; the local
-head measurement (bandwidth arithmetic within 3 % of the observed saving).
+**Numerical and state risks.** Low. The kernel keeps each query's dot/reduction
+order (upstream comment, and the October real-operand test measured
+`max_abs_error = 0.0`), runs after the last layer, and cannot touch KV; canonical
+identity held in every measured arm, and the 8K+E11 rerun's four arms have
+bit-identical 283-slot checkpoints at frontier 8,246. Residual risks: the
+fallback contract for >8 rows, and the fact that "identical logits" is a contract
+plus canonical/slot evidence rather than a direct logits dump.
 
-**Numerical and state risks.**
+**Dependencies.** None beyond the build; works with or without E11.
 
-- The fused path changes the qualified numerical profile (C.5). It is
-  reference-faithful but not bit-identical to `flash-1017-pre-woa-fp8-v1`; greedy
-  text may diverge at fp32 ties after longer generations. Mitigation: F.4.
-- The fused MoE kernel embeds the reference activation quantization, while the
-  local `pre_woa` boundary and the P6/P7 prefill path keep the older rule; the
-  two can disagree on near-zero groups. Mitigation: decide F.4 before step 1.
-- The verify-state protocol changes how rollback snapshots are recorded; a
-  mis-wired seam could silently corrupt the committed frontier. Mitigation: the
-  283-slot gate and post-rollback continuation test from the upstream suite.
-- Removing the four overlays in favour of upstream code changes cache-growth,
-  template and benchmark-adjacent code paths that were locally qualified.
-  Mitigation: overlay-by-overlay equivalence check before the swap.
+**Minimal decisive experiment.** Build the overlay into a candidate wheel; run the
+E11-on paired A/B (off = installed, on = candidate) at 2K/8K/32K/128K, 64 greedy
+tokens; compare canonical tokens, both arms' 283-slot checkpoints and frontier,
+and the per-row head outputs; report `decode_ms_per_token` and whole-request wall
+time separately; then one live two-turn session.
 
-**Dependencies.** oMLX v0.7.2 source; MLX 0.32.2 unchanged; no checkpoint,
-Recipe, or client change; an isolated candidate environment and KV root.
+**Acceptance criteria.** (i) bit-identical canonical tokens at all contexts and on
+the session; (ii) bit-identical 283-slot checkpoints and equal frontier on the
+built overlay; (iii) per-row head outputs bit-identical to the installed kernel at
+the measured row counts; (iv) decode ms/token improved at all four contexts with
+E11 on; (v) no TTFT, capacity, admission, multimodal, thinking-control or
+streaming change; (vi) no peak-memory or stability regression.
 
-**Minimal decisive experiment.** A candidate payload carrying step 0 only, then
-step 0+1, served through the production application
-(`ProductionMTPBackend` + `create_app` + `TestClient`, E11 installed): 64 greedy
-tokens at 2K/8K/32K/128K against the current payload, measuring `decode_ms_per_token`,
-`backbone_per_chain_ms`, cycles/rows/settled, canonical sequence equality, and
-the 283-slot checkpoint comparison. Stop at step 0 if step 1's numerics cannot be
-qualified.
+**Rollback.** Single-file overlay; rebuild without it. The deployed `0af0910`
+wheel and the 2026-12-02 rollback archive remain the rollback truth.
 
-**Acceptance criteria.** Identical canonical greedy sequences at 2K/8K/32K/128K
-and on a live two-turn session, or an explicitly justified tolerance with
-reference-model agreement; identical prompt/cached-token accounting; correct MTP
-acceptance and rollback; identical committed frontier (283 slots, bit-identical)
-for step 0 and for step 1 if it is claimed numerically exact; correct
-non-greedy sampling; long-context continuation and image workloads unchanged;
-Flash-1017 thinking controls unchanged; no hidden replay; no weakened admission;
-no peak-memory or stability regression; pass latency and per-token decode
-improved.
+**Explicit non-goals.** No fused verify, no numerical-profile change, no
+MLX/dependency change, no depth-policy change, no engine/scheduler change, no
+multi-row expert work.
 
-**Rollback.** Step 0: a single-file overlay, revert by rebuilding without it.
-Step 1: a new overlay + a profile switch; the deployed `0af0910` wheel and
-`/Volumes/SDXC-512/ds41f-1017-0af0910-rollback-20261202T042825Z` archive remain
-the rollback truth; `--no-decode-pipeline` is orthogonal and unchanged.
+### F.2 Next candidate — WP-V2: fused verify, behind an incremental measurement
 
-**Explicit non-goals.** No engine/scheduler upgrade, no MLX upgrade, no
-deepening beyond the block size, no 16-row verify, no re-quantization, no
-second scheduler, no DeepInfer DP port, no ragged per-request widths.
+Entry conditions: WP-V1 is landed and measured. Then:
 
-### F.2 Follow-on candidates (ordered, not part of WP-V1)
+1. Build the candidate payload described in C.4 (v41 family at the v0.7.2 state
+   plus the minimal batch-generator verify seam), keeping the engine at 0.7.0.
+2. Measure the ladder in one process where possible — current E11 → head only →
+   head + fused — at 2K/8K/32K/128K, 64 greedy tokens; report the verify pass,
+   `decode_s` per token and whole-request wall time **separately**; dump both
+   arms' 283 slots and frontier.
+3. Only after the incremental effect and the numerical diff are known, select the
+   profile route (F.3) and decide adoption.
 
-1. **WP-V2 — cost/confidence depth policy after fusion.** Use the upstream
-   `_DepthController` (already in the payload) or extend
-   `AcceptanceDepthController` with the measured marginal cost and the DSpark
-   confidence prior; re-measure the four-context depth matrix on the *fused*
-   path. Gate: canonical correctness and state consistency, not identical cycle
-   counts. Expected 2-4 % if the context classification is good.
-2. **WP-V3 — TensorFold-style multi-row MXFP4 expert execution.** Only if WP-V1
-   leaves MoE dominant; port the tiered kernel and route plan with bit-exact
-   per-row tests. Expected 3-5 % of pass.
-3. **WP-V4 — narrow 16-row copy verify.** Only if copy incidence rises on real
-   sessions; needs the unreleased Engram exactness work, so re-audit then.
+The upstream justification is the PR's own MTP depth-3 row on the official
+checkpoint: 28.6 / 40.3 / 30.3 → 40.9 / 41.6 / 42.3 tok/s (1.0-1.4×, i.e. −3 to
+−30 % time per token across three prompts). That row includes the reference
+numerics commit, does not identify the prompts, and says nothing about E11 or the
+head; the single-token 21.0 → 34.1 tok/s and the 150 → 15 dispatches/layer
+figures are not verify measurements and are not used as a local estimate.
 
-### F.3 Numerical-profile decision required before step 1
+### F.3 Companion work package — WP-V3: numerical-profile re-certification (required before fused verify ships)
 
-The fused path's activation quantization follows the 1017 reference
-(`amax` floor 1e-4, `fast_round_scale` from IEEE bits, exponent-bit E4M3 binade);
-the local `pre_woa` boundary and the P6/P7 prefill path use the older rule.
-Because a quantized activation rounding change can move an argmax after dozens of
-tokens (upstream's own #4722 note), step 1 must choose one of:
+The fused family changes more than FP8 rounding: FP4 activation/KV packing, the
+indexer's dtype/precision, Engram weighting and RoPE table construction are all
+part of commit 3 of #4658. The Runtime also keys image behaviour to the profile
+string, so a new profile is an **admission and capacity change**, not only a
+numerics change:
 
-- **(a) Adopt the reference rules at both boundaries** (v41 decode + `pre_woa`
-  used by prefill and `wo_a`), define `flash-1017-pre-woa-fp8-v2`, and re-qualify
-  the whole profile. Upstream-aligned; larger validation surface.
-- **(b) Keep the deployed rounding at the local `pre_woa` boundary** and accept a
-  mixed rule inside decode. Smaller validation surface; diverges from upstream
-  and is harder to justify as "reference-faithful".
-- **(c) Parameterise the fused kernels' activation quantization** to the deployed
-  profile. Largest maintenance divergence; not recommended.
+- `production_mtp.py:105` refuses any profile other than
+  `flash-1017-pre-woa-fp8-v1` when the aggregate image patch budget is exceeded
+  (`aggregate image patch budget exceeded (unqualified numerical profile)`);
+- `multimodal.py:370` and `capacity.py:47` switch `sequential_pixels`,
+  `max_request_pixels` and the source-pixel validation mode on the same equality.
 
-Recommendation: (a), staged after step 0 ships, because it is the only option
-whose numerics can be defended against the official reference.
+WP-V3 must: (i) enumerate each reference deviation of #4658 against the installed
+profile and classify it (bitwise, bounded fp32 order, behaviour change); (ii)
+define the new profile or the mixed rule and replace the string equalities with
+capability registration where a capability, not a name, is meant; (iii) test
+history-image continuation, the aggregate-patch-budget refusal, pixel
+validation/capacity advertisement, admission, and canonical/slot/sampling
+equivalence on the new profile; (iv) keep v1 selectable for rollback.
 
-### F.4 Proportional acceptance gates (for any future implementation)
+### F.4 Later — WP-V4: depth policy on the fused path
+
+Use the corrected E.3 model only as a prior. Re-measure the four-context depth
+matrix on the fused path, include the `forward_spec` confidence-head computation
+and its dispatch in the policy cost, and judge by canonical correctness and state
+consistency, not identical cycle counts.
+
+### F.5 Proportional acceptance gates (for any future implementation)
 
 G0 diagnostic / G1 leaf / G2 state / G3 serving / G4 integration as in the
-roadmap, plus the audit-specific requirements: (i) step 0 and any
-"numerically exact" claim require bit-identical canonical tokens **and** the
-283-slot comparison; (ii) any arithmetic change without bit identity requires a
-stated tolerance, reference-model agreement and a canonical-token comparison at
-2K/8K/32K/128K; (iii) width-changing policies are judged on canonical
-correctness, state consistency and sampling semantics, not identical cycle
-counts; (iv) microbenchmarks never substitute for `decode_ms_per_token`,
-end-to-end request latency and a Harness session; (v) the measured E11
-configuration (`DecodePipeline(8)`, installed and enabled) is the baseline.
-
----
+roadmap, plus: (i) a "numerically exact" claim requires bit-identical canonical
+tokens **and** bit-identical 283 slots and equal frontier on the **built overlay**;
+(ii) an arithmetic change without bit identity requires a stated tolerance,
+reference-model agreement, canonical tokens at 2K/8K/32K/128K and the profile
+decision of F.3; (iii) width-changing policies are judged on canonical
+correctness, state consistency and sampling semantics, not identical cycle counts;
+(iv) microbenchmarks never substitute for `decode_ms_per_token`, whole-request
+latency and a Harness session; (v) the measured E11 configuration
+(`DecodePipeline(8)`, installed) is the baseline and both arms run it.
 
 ## G. Deferred Research and Rejected Candidates
 
@@ -763,20 +796,22 @@ Sequence if pursued: (1) oracle routing from recorded exact expert IDs; (2) an
 upper bound from a concrete preparation mechanism (prefetch, residency, placement);
 (3) delayed and imperfect prediction simulation; (4) a lightweight predictor;
 (5) optional RTX 4090 integration. The audit's routing statistics — 17.76 active
-experts per four-row layer call, occupancy 1.352, 26 % duplicate assignments — are
-the quantifiable local input and are retained in `AUD`. Nothing was implemented.
+experts per four-row layer call, occupancy 1.352, 26 % duplicate *references* (and
+1.40 shared experts per row pair) — are the quantifiable local input and are
+retained in `AUD`. Nothing was implemented.
 
 ### G.2 Rejected
 
 | Candidate | Reason |
 | --- | --- |
-| Attention dispatch below 512 slots (fused → MMA) | measured 1.65× on the isolated leaf (0.900 → 0.546 ms at 496 slots) but outputs are **not bit-identical** (max diff 0.015625) and the pass share is unmeasured: per-call submission is inside those numbers, so they cannot be summed (the R1 investigation's own warning). Not a standalone change; WP-V1's `split_attention`/`window_attention_bq` already replace the dispatch, so evaluate it there. |
+| Attention dispatch below 512 slots (fused → MMA) | measured 1.65× on the isolated leaf (0.900 → 0.546 ms at 496 slots) but outputs are **not bit-identical** (max diff 0.015625) and the pass share is unmeasured: per-call submission is inside those numbers, so they cannot be summed (the R1 investigation's own warning). Not a standalone change; the fused path's `split_attention`/`window_attention_bq` replace the dispatch, so evaluate it there. |
 | Sorted/flattened expert replay as a speedup | measured 0.495 vs 0.481 ms — sorting alone does not create a multi-row expert GEMM |
 | MLX `qmv_mma` / gather_qmm waiting | `gather_qmm` never reaches `qmv_mma`; the shape fails its gate; NAX is M5-only |
 | MLX SDPA / `TK=4` register-spill fix | MLX 0.32.2/0.32.5 reject `head_dim 512` / `q_len×GQA = 64 > 32`; unreachable for this attention layout |
 | DeepInfer DP coordination, CUDA graphs, pinned/mapped H2D | hardware-specific or architecturally excluded; single-device `disable` branch equals the pre-December algorithm |
 | Per-request ragged verification width (DeepInfer #4) | the Runtime admits one active generation, so the global budget has no counterpart; ragged rows unverified against the installed path |
 | Re-quantization / a different checkpoint profile | breaks checkpoint fidelity; no measured bottleneck requires it |
+| Using the single-token 21.0 → 34.1 tok/s as the verify estimate | the PR's own MTP depth-3 row is 1.0-1.4× across three unidentified prompts and includes the numerics commit; 150 → 15 dispatches/layer is single-token decode. The fused family's local effect is unmeasured (F.2) |
 
 ### G.3 Deferred (not rejected)
 
@@ -784,15 +819,15 @@ the quantifiable local input and are retained in `AUD`. Nothing was implemented.
 | --- | --- |
 | 16-row verbatim-copy verify (#5779) | copy incidence measured 0.593 % of drafts (<0.1 % session); implementation is HEAD-only and 9-16-row Engram exactness is unreleased |
 | Engram `madvise` / verify-batch advise | E11 already changed the engram-boundary eval (18.83 → 11.86 ms); remaining advise path unmeasured |
-| Sampler/forward cost split, median-of-medians estimator | small, no semantic effect; bundle with WP-V2 rather than a standalone task |
+| Sampler/forward cost split, median-of-medians estimator | small, no semantic effect; bundle with WP-V4 (depth policy) rather than a standalone task |
 | Weight page-cache residency / prefetch | stability/variance work, not throughput; unchanged from the roadmap |
 | oMLX upgrade to ≥v0.7.2 wholesale | would also subsume the overlays, but changes 979 files and the engine/scheduler seam (including a locally required semantic-horizon subsystem locked to 0.7.0); revisit only after WP-V1 if maintenance cost matters |
 
 ### G.4 Insufficient evidence / open
 
-- The fused path's end-to-end effect on this payload is **analytical** until the
-  candidate payload is measured; upstream's 21.0 → 34.1 tok/s is a different
-  build and (likely) non-speculative decode.
+- The fused path's incremental local effect is **unmeasured**. Upstream's MTP
+  depth-3 row spans 1.0-1.4× across three unidentified prompts and includes the
+  numerics commit; it is not a local estimate.
 - Whether the local verify forward can express per-request ragged rows was not
   inspected (moot while the Runtime is singleton).
 - DeepInfer's vendor submodules (DeepGEMM/FlashMLA) were not fetched; only pin
@@ -806,25 +841,40 @@ the quantifiable local input and are retained in `AUD`. Nothing was implemented.
 
 - **Tracked**, `docs/dspark-target-verify-audit-20261202/`: `README.md` (method,
   identities, reproduction), `head_paired.py` (paired A/B driver, adapted from the
-  tracked WP-1 driver), `analyse_cycles.py`, `head-experiment.json`
-  (all four contexts, per-pair deltas, cycle statistics), and the three upstream
-  fact files `deepinfer-facts.json`, `omlx-facts.json`,
-  `independent-facts.json`; `sha256sums.txt`.
+  tracked WP-1 driver, with per-pair validity, per-arm checkpoint dumps and the
+  restore-path fix), `analyse_cycles.py` (corrected acceptance estimator),
+  `head-experiment.json` (four contexts, the 8K+E11 rerun, per-pair deltas, cycle
+  statistics, per-arm slot comparison), and the three upstream fact files
+  `deepinfer-facts.json`, `omlx-facts.json`, `independent-facts.json`;
+  `sha256sums.txt`.
 - **Untracked but retained on this host**, `AUD/`: the full reports
   `deepinfer-report.md` (511 lines), `omlx-gap-matrix.md` (323 lines),
   `independent-kernels.md` (380 lines); raw receipts `head-paired-2k.json`,
   `head-paired-8k.json`, `head-paired-32k.json`, `head-paired-8k-e11.json`,
-  `smoke-head.json`; `cycle-analysis.json`; upstream source copies under
+  `head-paired-8k-e11-rerun.json`, `smoke-head.json`; the four per-arm checkpoint
+  dumps under `slots-rerun/`; `cycle-analysis.json`; upstream source copies under
   `sources/`.
-- Reproduction (one model instance at a time; the Production Runtime was stopped
-  before these runs and was not restarted):
+- Reproduction uses the **tracked** driver and a fixed corpus (upstream oMLX
+  client tree `jundot/omlx@17fce1d9`, `admin/bench_corpora/code_mixed.txt`,
+  sha256 `ac3fbc6b16bf18cbc76fd022c1d9ff1b1c4484587815ea6a882b9c7731b2277a`), with
+  `VERIFY_AUDIT_CORPUS_DIR` as the override (not a `DS41F_*` name — the Runtime
+  rejects unknown `DS41F_*` settings). One model instance at a time; the
+  Production Runtime was stopped before these runs and was not restarted.
 
 ```sh
-cd artifacts/dspark-verify-audit-20261202
+cd docs/dspark-target-verify-audit-20261202
+mkdir -p /tmp/verify-audit-kv
 DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017 \
-DS41F_KV_ROOT=<isolated empty dir> \
+DS41F_KV_ROOT=/tmp/verify-audit-kv \
+VERIFY_AUDIT_CORPUS_DIR=/tmp/omlx-client/omlx/admin/bench_corpora \
   /Volumes/SDXC-512/ds41f-1017/bin/python -I head_paired.py \
-  --output head-paired-8k-e11.json --target-tokens 8192 --generation 64 \
-  --repeats 0 --arms adaptive --paired-head 3 --decode-pipeline
-python3 analyse_cycles.py
+  --output /tmp/head-paired-8k-e11-rerun.json --target-tokens 8192 \
+  --generation 64 --repeats 0 --arms adaptive --paired-head 2 \
+  --decode-pipeline --dump-checkpoint-dir /tmp/verify-audit-slots
+python3 analyse_cycles.py --dir /tmp   # received receipts in /tmp
 ```
+
+  The four original receipts were produced by the earlier copy of the driver; the
+  rerun (2/2 valid pairs, −8.202 %) reproduces the effect with the corrected
+  driver. The fixed lines (restore target, per-pair validity, per-arm dumps) run
+  after or around the requests and cannot change a recorded timing.

@@ -1,4 +1,12 @@
-"""WP-1 — decode step economics: forced verify-depth sweep on the production path.
+"""DSpark Target Verify audit — paired BF16-head A/B on the production path.
+
+Derived from the tracked WP-1 driver (`docs/performance-wp1-decode-step/
+wp1_depth_sweep.py`) and extended for this audit: `--paired-head` swaps only
+`omlx.patches.deepseek_v41.head.project_logits` for the upstream #4658
+weight-once kernel between paired requests, `--decode-pipeline` installs the
+shipped E11 `DecodePipeline(8)`, every cycle's `(rows, accepted, cycle_ms)` is
+recorded from the production depth controller, and `--dump-checkpoint-dir`
+writes one checkpoint slot dump per measured arm.
 
 Diagnostic only. No `ds41f_mlx/` or installed-oMLX file is modified:
 
@@ -20,6 +28,7 @@ row counts explain the result; they do not decide it.
 """
 import argparse
 import json
+import os
 import statistics
 import sys
 import threading
@@ -27,7 +36,13 @@ import time
 from unittest.mock import patch
 from pathlib import Path
 
-CORPUS_DIR = Path('/tmp/omlx-client/omlx/admin/bench_corpora')
+# The benchmark corpus is the unmodified upstream oMLX client tree
+# (jundot/omlx@17fce1d9, admin/bench_corpora); `load_corpus` takes the first
+# *code* file, i.e. code_mixed.txt (sha256 ac3fbc6b...b2277a). Override for a
+# different host with VERIFY_AUDIT_CORPUS_DIR (not DS41F_*: the Runtime's
+# mtp_identity.config rejects unknown DS41F_* settings).
+CORPUS_DIR = Path(os.environ.get(
+    'VERIFY_AUDIT_CORPUS_DIR', '/tmp/omlx-client/omlx/admin/bench_corpora'))
 
 
 def slot_hashes(cp) -> list:
@@ -111,6 +126,8 @@ def main() -> int:
                          'per row, so canonical tokens and slot state must not move')
     ap.add_argument('--dump-checkpoint', default=None,
                     help='write the newest published checkpoint slot hashes to this path')
+    ap.add_argument('--dump-checkpoint-dir', default=None,
+                    help='write one checkpoint slot dump per measured request label to this directory')
     ap.add_argument('--strict-async', action='store_true',
                     help='re-raise an async_eval failure instead of recording it')
     ap.add_argument('--host-stress-ms', type=float, default=0.0,
@@ -502,7 +519,7 @@ def main() -> int:
             # record which request the checkpoint belongs to.
             slot_captured: list[dict] = []
             slot_restore = None
-            if args.dump_checkpoint:
+            if args.dump_checkpoint or args.dump_checkpoint_dir:
                 scheduler = getattr(backend, 'scheduler', None)
                 authority = (getattr(scheduler, 'checkpoints', None)
                              if scheduler is not None else None)
@@ -521,14 +538,20 @@ def main() -> int:
                                 print(f'checkpoint dump: hashing failed '
                                       f'({type(exc).__name__}: {exc})', flush=True)
                             else:
-                                slot_captured.append(dict(
+                                dump = dict(
                                     request=slot_state['label'],
                                     tokens=len(checkpoint.tokens),
                                     prompt_tokens=prompt_len,
                                     target_layers=len(checkpoint.target),
                                     slots_per_layer=(len(checkpoint.target[0].cache)
                                                      if checkpoint.target else 0),
-                                    rings=len(checkpoint.rings), slots=slots))
+                                    rings=len(checkpoint.rings), slots=slots)
+                                slot_captured.append(dump)
+                                if args.dump_checkpoint_dir:
+                                    out_dir = Path(args.dump_checkpoint_dir)
+                                    out_dir.mkdir(parents=True, exist_ok=True)
+                                    (out_dir / f"{slot_state['label']}.json").write_text(
+                                        json.dumps(dump, indent=1) + '\n')
                         return original_publish(checkpoint, *a, **kw)
 
                     authority.publish = publish_and_dump
@@ -580,6 +603,11 @@ def main() -> int:
                         with head_installer():
                             interv = run(f'head{i}-on', 'adaptive')
                         base = run(f'head{i}-off', 'adaptive')
+                    canonical_identical = (
+                        base['canonical_generated'] == interv['canonical_generated'])
+                    cycles_match = base['verify_chains'] == interv['verify_chains']
+                    rows_match = base['mean_rows'] == interv['mean_rows']
+                    settled_match = base['settled_per_chain'] == interv['settled_per_chain']
                     hpairs.append(dict(
                         off_ms_per_token=base['decode_ms_per_token'],
                         on_ms_per_token=interv['decode_ms_per_token'],
@@ -591,8 +619,13 @@ def main() -> int:
                         off_settled=base['settled_per_chain'],
                         on_settled=interv['settled_per_chain'],
                         off_generated=base['generated'], on_generated=interv['generated'],
-                        off_canonical_ok=None, on_canonical_ok=None))
-                valid = [p for p in hpairs if p['off_generated'] == p['on_generated']]
+                        canonical_identical=canonical_identical,
+                        cycles_match=cycles_match, rows_match=rows_match,
+                        settled_match=settled_match,
+                        valid=(base['generated'] == interv['generated']
+                               and canonical_identical and cycles_match
+                               and rows_match and settled_match)))
+                valid = [p for p in hpairs if p['valid']]
                 receipt['paired_head'] = dict(
                     kernel='upstream-oMLX-4658-NQ-weight-once, per-row arithmetic unchanged',
                     pairs=hpairs, pairs_valid=len(valid),
@@ -603,7 +636,7 @@ def main() -> int:
                     run(f'{arm}-{_ + 1}', arm)
 
             if slot_restore is not None:
-                slot_restore[0].capture = slot_restore[1]
+                slot_restore[0].publish = slot_restore[1]
             if args.dump_checkpoint:
                 measured = [c for c in slot_captured if c['request'] != 'warmup']
                 if not measured:

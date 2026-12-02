@@ -45,8 +45,11 @@ The [DSpark Target Verify upstream audit](dspark-target-verify-upstream-audit.md
 (2026-12-02) resolves the official DeepInfer December updates, the oMLX #4658 /
 #4722 fused verify gap, the independent Apple-Silicon implementations and the
 few-row MoE bound, and selects the next implementation task: adopt the upstream
-fused verify execution family, head kernel first (that sub-change is measured at
-−8.1 to −8.4 % per token with an identical canonical sequence). Supporting
+few-row BF16 head alone (measured −8.1 to −8.4 % per token with identical
+canonical sequences and bit-identical 283-slot checkpoints at 8K). The fused
+verify family is kept as a conditional next candidate — its local incremental
+effect is unmeasured, and it needs a separate numerical-profile re-certification
+because the profile string also gates image admission and capacity. Supporting
 scripts and machine-readable summaries are in
 [the audit evidence directory](dspark-target-verify-audit-20261202/README.md).
 It is investigation evidence and a plan; no optimization was implemented.

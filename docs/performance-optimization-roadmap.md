@@ -236,13 +236,18 @@ bottleneck map and §1.2 ranking above are unchanged.
   **−8.128 / −8.245 / −8.208 % per token at 2K / 8K / 32K**, **−8.443 %** at 8K
   with E11 installed, identical canonical sequence, cycles and rows in every arm.
   The pass falls 6.1-6.2 %; the draft head is included.
-- **The largest upstream gap is the fused verify execution family.** oMLX #4658
-  (`3bb91628`, **v0.7.1**) and #4722 (`3e2316f0`, **v0.7.2**) provide
-  `decode_fused.decode_block_verify` (~15 dispatches per layer instead of ~150)
-  for the official MXFP8/MXFP4 checkpoint, validated on M3 Ultra; the installed
-  payload is v0.7.0 plus four overlays that are themselves v0.7.1 commits, so
-  #4658 is precisely the missing V4.1 piece. Analytical local estimate:
-  **−12 to −18 % per token** (pass −15 to −23 %), to be measured.
+- **The largest upstream gap is the fused verify execution family, but its local
+  incremental effect is unmeasured.** oMLX #4658 (`3bb91628`, **v0.7.1**) and
+  #4722 (`3e2316f0`, **v0.7.2**) provide `decode_fused.decode_block_verify`
+  (~15 dispatches per layer instead of ~150) for the official MXFP8/MXFP4
+  checkpoint, validated on M3 Ultra; the installed payload is v0.7.0 plus four
+  overlays that are themselves v0.7.1 commits, so #4658 is precisely the missing
+  V4.1 piece. The PR's own MTP depth-3 row on that checkpoint is
+  28.6/40.3/30.3 → 40.9/41.6/42.3 tok/s (1.0-1.4×, −3 to −30 % per token across
+  three unidentified prompts) and includes the reference-numerics commit; the
+  21.0 → 34.1 tok/s and 150 → 15 figures describe single-token decode, not verify.
+  Treat the local effect as unmeasured until the incremental A/B (E11 → head →
+  head+fused) is run.
 - **DeepInfer adds no new scheduling algorithm.** Its objective is expected
   settled tokens / estimated time with measured bucket costs and a confidence
   prior; oMLX's generic `_DepthController` already implements that objective and
@@ -250,19 +255,29 @@ bottleneck map and §1.2 ranking above are unchanged.
   `deepseek_v41/mtp.py:AcceptanceDepthController`. The adoptable delta is the
   confidence prior (the local drafter already computes it), not the algorithm.
 - **Few-row MoE is second order.** 384 experts / top-6 confirmed; measured
-  four-row occupancy is 1.352 (26 % duplicate assignments), ~15-20 % at production
-  widths = 3-5 % of the pass; sorting alone is a measured null; TensorFold's
-  released multi-row MXFP4 kernel reports 2-5 % at three or four streams.
-- **Decision.** Primary implementation task: adopt the upstream fused verify
-  family, head kernel first (WP-V1 in the audit). The depth policy moves *after*
-  fusion — E11 compressed the cycle's fixed cost 40.6 → 35.1 ms while the per-row
-  marginal stayed 12.7-13.0 ms, so the WP-2 depth verdicts must be re-measured on
-  the fused path, not reused. Multi-row expert dedup is deferred; the 0.4 %
-  attention-dispatch leaf stays rejected (output not bit-identical).
+  four-row occupancy is 1.352 (26 % duplicate references; pair overlap is a
+  different quantity, 1.40 per row pair) and production mixes 2-4 rows, so the
+  effective bound is lower but not derivable from the aggregate counts. An
+  ideal-dedup bandwidth estimate is up to ~5 % of the pass, not a measured
+  ceiling; sorting alone is a measured null; TensorFold's released multi-row
+  MXFP4 kernel reports 2-5 % at three or four concurrent streams.
+- **Decision.** Primary implementation task: adopt the upstream **few-row BF16
+  head alone** (WP-V1 in the audit; measured, exact, one function). The fused
+  verify family is a *conditional* next candidate (WP-V2): it is adopted only
+  after its own incremental measurement over E11 and over the head, and only
+  after a separate numerical-profile re-certification (WP-V3). The depth policy
+  (WP-V4) moves after that — E11 compressed the cycle's fixed cost
+  40.6 → 35.1 ms while the per-row marginal stayed 12.7-13.0 ms, so the WP-2
+  depth verdicts must be re-measured on the fused path, not reused. Multi-row
+  expert dedup is deferred; the attention-dispatch leaf stays rejected as a
+  standalone change (output not bit-identical).
 - **Numerical gate.** The fused path reproduces the 1017 reference rounding points
-  but changes the qualified `flash-1017-pre-woa-fp8-v1` profile (activation
-  quantization floors/scale/binade); a candidate profile and canonical/slot
-  re-qualification are required before step 1.
+  but changes the qualified `flash-1017-pre-woa-fp8-v1` profile across FP8
+  activation quantization, FP4/KV packing, the indexer dtype, Engram weighting
+  and RoPE tables. The profile name is also an admission/capacity switch
+  (`production_mtp.py:105`, `multimodal.py:370`, `capacity.py:47`), so a new
+  profile needs its own re-certification task and history-image, patch-budget,
+  pixel-validation and capacity tests before the fused path ships.
 
 ## 2. Identities, configuration and scope
 

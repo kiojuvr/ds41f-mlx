@@ -1,7 +1,7 @@
 {
   "schema": "ds41f.verify-audit.head-experiment.v1",
   "date": "2026-12-02",
-  "method": "paired same-process requests, only omlx deepseek_v41 head.project_logits swapped for the upstream #4658 NQ weight-once kernel; 3 pairs per context, alternating order, 64 greedy tokens, temperature 0; the 8k-e11 context runs the shipped E11 DecodePipeline(8) (production default since 0af0910) in both arms",
+  "method": "paired same-process requests, only omlx deepseek_v41 head.project_logits swapped for the upstream #4658 NQ weight-once kernel; 3 pairs per context, alternating order, 64 greedy tokens, temperature 0; the 8k-e11 context runs the shipped E11 DecodePipeline(8) (production default since 0af0910) in both arms. Acceptance probabilities are P(m>=j | k>=w) on one observation set per width (no cumprod).",
   "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
   "kernel": {
     "source": "jundot/omlx 3bb91628 (PR #4658), omlx/patches/deepseek_v41/head.py",
@@ -51,11 +51,30 @@
         "3": 30,
         "4": 33
       },
-      "conditional_acceptance": {
-        "1": 0.8077,
-        "2": 0.5238,
-        "3": 0.3636
+      "acceptance_by_width": {
+        "1": {
+          "n": 78,
+          "p": [
+            0.8077
+          ]
+        },
+        "2": {
+          "n": 63,
+          "p": [
+            0.8095,
+            0.5238
+          ]
+        },
+        "3": {
+          "n": 33,
+          "p": [
+            0.8182,
+            0.5455,
+            0.3636
+          ]
+        }
       },
+      "acceptance_note": "P(m >= j | k >= w) is cumulative over positions and is estimated on the width-w observation set; the model is descriptive because k was chosen by the acceptance controller, so wide-width probabilities are conditioned on post-full-accept cycles.",
       "cycle_cost_fit": {
         "fixed_ms": 39.018,
         "per_row_ms": 12.994
@@ -67,14 +86,14 @@
           "settled_per_ms": 0.02781
         },
         "2": {
-          "expected_settled": 2.231,
+          "expected_settled": 2.333,
           "modelled_cost_ms": 77.999,
-          "settled_per_ms": 0.0286
+          "settled_per_ms": 0.02991
         },
         "3": {
-          "expected_settled": 2.385,
+          "expected_settled": 2.727,
           "modelled_cost_ms": 90.993,
-          "settled_per_ms": 0.02621
+          "settled_per_ms": 0.02997
         }
       },
       "mean_cycle_ms": 80.998,
@@ -122,11 +141,30 @@
         "3": 24,
         "4": 39
       },
-      "conditional_acceptance": {
-        "1": 0.8,
-        "2": 0.5714,
-        "3": 0.3846
+      "acceptance_by_width": {
+        "1": {
+          "n": 75,
+          "p": [
+            0.8
+          ]
+        },
+        "2": {
+          "n": 63,
+          "p": [
+            0.8095,
+            0.5714
+          ]
+        },
+        "3": {
+          "n": 39,
+          "p": [
+            0.8462,
+            0.6154,
+            0.3846
+          ]
+        }
       },
+      "acceptance_note": "P(m >= j | k >= w) is cumulative over positions and is estimated on the width-w observation set; the model is descriptive because k was chosen by the acceptance controller, so wide-width probabilities are conditioned on post-full-accept cycles.",
       "cycle_cost_fit": {
         "fixed_ms": 40.586,
         "per_row_ms": 12.673
@@ -138,14 +176,14 @@
           "settled_per_ms": 0.0273
         },
         "2": {
-          "expected_settled": 2.257,
+          "expected_settled": 2.381,
           "modelled_cost_ms": 78.605,
-          "settled_per_ms": 0.02871
+          "settled_per_ms": 0.03029
         },
         "3": {
-          "expected_settled": 2.433,
+          "expected_settled": 2.846,
           "modelled_cost_ms": 91.279,
-          "settled_per_ms": 0.02665
+          "settled_per_ms": 0.03118
         }
       },
       "mean_cycle_ms": 83.168,
@@ -193,11 +231,30 @@
         "3": 27,
         "4": 39
       },
-      "conditional_acceptance": {
-        "1": 0.84,
-        "2": 0.5455,
-        "3": 0.3077
+      "acceptance_by_width": {
+        "1": {
+          "n": 75,
+          "p": [
+            0.84
+          ]
+        },
+        "2": {
+          "n": 66,
+          "p": [
+            0.8636,
+            0.5455
+          ]
+        },
+        "3": {
+          "n": 39,
+          "p": [
+            0.8462,
+            0.5385,
+            0.3077
+          ]
+        }
       },
+      "acceptance_note": "P(m >= j | k >= w) is cumulative over positions and is estimated on the width-w observation set; the model is descriptive because k was chosen by the acceptance controller, so wide-width probabilities are conditioned on post-full-accept cycles.",
       "cycle_cost_fit": {
         "fixed_ms": 40.134,
         "per_row_ms": 12.951
@@ -209,14 +266,14 @@
           "settled_per_ms": 0.02786
         },
         "2": {
-          "expected_settled": 2.298,
+          "expected_settled": 2.409,
           "modelled_cost_ms": 78.986,
-          "settled_per_ms": 0.0291
+          "settled_per_ms": 0.0305
         },
         "3": {
-          "expected_settled": 2.439,
+          "expected_settled": 2.692,
           "modelled_cost_ms": 91.936,
-          "settled_per_ms": 0.02653
+          "settled_per_ms": 0.02928
         }
       },
       "mean_cycle_ms": 84.166,
@@ -264,11 +321,30 @@
         "3": 24,
         "4": 39
       },
-      "conditional_acceptance": {
-        "1": 0.8,
-        "2": 0.5714,
-        "3": 0.3846
+      "acceptance_by_width": {
+        "1": {
+          "n": 75,
+          "p": [
+            0.8
+          ]
+        },
+        "2": {
+          "n": 63,
+          "p": [
+            0.8095,
+            0.5714
+          ]
+        },
+        "3": {
+          "n": 39,
+          "p": [
+            0.8462,
+            0.6154,
+            0.3846
+          ]
+        }
       },
+      "acceptance_note": "P(m >= j | k >= w) is cumulative over positions and is estimated on the width-w observation set; the model is descriptive because k was chosen by the acceptance controller, so wide-width probabilities are conditioned on post-full-accept cycles.",
       "cycle_cost_fit": {
         "fixed_ms": 35.058,
         "per_row_ms": 12.967
@@ -280,14 +356,14 @@
           "settled_per_ms": 0.02951
         },
         "2": {
-          "expected_settled": 2.257,
+          "expected_settled": 2.381,
           "modelled_cost_ms": 73.959,
-          "settled_per_ms": 0.03052
+          "settled_per_ms": 0.03219
         },
         "3": {
-          "expected_settled": 2.433,
+          "expected_settled": 2.846,
           "modelled_cost_ms": 86.926,
-          "settled_per_ms": 0.02799
+          "settled_per_ms": 0.03274
         }
       },
       "mean_cycle_ms": 78.627,
@@ -299,11 +375,101 @@
     "head-paired-8k.json": "25a9e53650092813955d20a4c6831faf2855f08101a73401b17672ed17abd2a1",
     "head-paired-32k.json": "6093d5ce558f0c3f46ac7caca2cd4a43feccb6809688f11adee9dfb8190032a9",
     "head-paired-8k-e11.json": "a445efe7e8cea17e2fe6b1bab35595938d9fc131cad25ac40df34671149e61e8",
+    "head-paired-8k-e11-rerun.json": "2c8f28e69dc54aa2d629b522e71f538157a17cc271f2f6768d674157a7d9d83b",
+    "slots-rerun/head0-off.json": "2b3bb417c92ec61d51e4fc3672327528a5cc4a22e901ff0bdcf4b2fe9f602793",
+    "slots-rerun/head0-on.json": "1f7256ab2cd326dfe7330902706bec9dfae12e9bf887d21dada7123d073fdd52",
+    "slots-rerun/head1-off.json": "9a7db4dce89078769b66de54b66f17ed433f7c59ce055439bd464d81bc63bc16",
+    "slots-rerun/head1-on.json": "6ef34d6738627ec94b080351c84b973f6bec7cd120736074141934724a55b3ff",
     "deepinfer-report.md": "aeb8ada5c338df9ce0980c4d74a45fe56c141025495550730dc8be5836027ebb",
     "omlx-gap-matrix.md": "65ac70cd4160589399c52dc4a91ffe7b0a5caae4920f3ece3e1a8760f4a73268",
     "independent-kernels.md": "02342f01748c65982063c2d7d9073fce9ed5d472034d1d31bb337a10e9566108",
     "deepinfer-facts.json": "c4bea59cb9ee6bd682c74351d71bf8db17c67a6c217935fcea234f6c6ae5c97c",
     "omlx-facts.json": "c1ccb5f29fb6324ba44ed137d4c1f13a7ea8d317c35a5a18ec83cd2f70b4bbdd",
     "independent-facts.json": "1098e524c959c20b3c9ae4a29d4f19efc4700e66e4d0cbb96fac105b62a6c8af"
+  },
+  "reproduction": {
+    "receipt": "head-paired-8k-e11-rerun.json",
+    "driver": "head_paired.py after the restore/validity/dump fixes; corpus env VERIFY_AUDIT_CORPUS_DIR",
+    "pairs": [
+      {
+        "off_ms_per_token": 34.147,
+        "on_ms_per_token": 31.316,
+        "delta_pct": -8.291,
+        "off_pass_ms": 74.508,
+        "on_pass_ms": 70.011,
+        "off_settled": 2.56,
+        "on_settled": 2.56,
+        "off_generated": 64,
+        "on_generated": 64,
+        "canonical_identical": true,
+        "cycles_match": true,
+        "rows_match": true,
+        "settled_match": true,
+        "valid": true
+      },
+      {
+        "off_ms_per_token": 34.167,
+        "on_ms_per_token": 31.395,
+        "delta_pct": -8.113,
+        "off_pass_ms": 74.548,
+        "on_pass_ms": 70.215,
+        "off_settled": 2.56,
+        "on_settled": 2.56,
+        "off_generated": 64,
+        "on_generated": 64,
+        "canonical_identical": true,
+        "cycles_match": true,
+        "rows_match": true,
+        "settled_match": true,
+        "valid": true
+      }
+    ],
+    "pairs_valid": 2,
+    "mean_delta_pct": -8.202,
+    "pipeline": {
+      "interval": 8,
+      "installed": true,
+      "blocks": 5840,
+      "attempts": 730,
+      "failures": 0,
+      "first_error": null,
+      "threads": {
+        "ds41f-recipe-infer_0": 5840
+      }
+    },
+    "canonical_identical": true,
+    "slot_dumps": {
+      "files": [
+        "slots-rerun/head0-off.json",
+        "slots-rerun/head0-on.json",
+        "slots-rerun/head1-off.json",
+        "slots-rerun/head1-on.json"
+      ],
+      "frontier_tokens": 8246,
+      "slots_per_dump": [
+        283,
+        283,
+        283,
+        283
+      ],
+      "pairwise_differing": {
+        "head0-off|head0-off": 0,
+        "head0-off|head0-on": 0,
+        "head0-off|head1-off": 0,
+        "head0-off|head1-on": 0,
+        "head0-on|head0-off": 0,
+        "head0-on|head0-on": 0,
+        "head0-on|head1-off": 0,
+        "head0-on|head1-on": 0,
+        "head1-off|head0-off": 0,
+        "head1-off|head0-on": 0,
+        "head1-off|head1-off": 0,
+        "head1-off|head1-on": 0,
+        "head1-on|head0-off": 0,
+        "head1-on|head0-on": 0,
+        "head1-on|head1-off": 0,
+        "head1-on|head1-on": 0
+      }
+    }
   }
 }

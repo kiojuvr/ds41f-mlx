@@ -12,6 +12,7 @@ running a width larger than the observed one is NOT extrapolated: widening the
 verify window changes the unobserved rows, so those counterfactuals are marked
 unavailable rather than estimated.
 """
+import argparse
 import json
 import statistics
 import sys
@@ -56,25 +57,36 @@ def analyse(path):
     out['settled_per_cycle'] = round(statistics.fmean(m + 1 for m in ms), 3)
     out['mean_cycle_ms'] = round(statistics.fmean(c for _, _, c in cycles), 3)
     out['tokens_per_ms'] = round(out['settled_per_cycle'] / out['mean_cycle_ms'], 5)
-    # conditional acceptance at draft position j (1-based): P(m >= j | k >= j)
-    p = {}
-    for j in (1, 2, 3):
-        seen = [m for k, m, _ in cycles if k >= j]
-        p[str(j)] = (round(sum(1 for m in seen if m >= j) / len(seen), 4)
-                     if seen else None)
-    out['conditional_acceptance'] = p
+    # Acceptance probabilities, with the estimator named.  P(m >= j | k >= w) is
+    # the probability that at least j of the first w drafts matched, estimated on
+    # the *same* observation set for every j at that width.  It is already a
+    # cumulative probability (m >= j requires the first j matches), so the
+    # expected settled tokens for width w is 1 + sum_j P(m >= j | k >= w).
+    # Multiplying a per-position P(m >= j | k >= j) again (a cumprod) would
+    # double-count the prefix and is not done here.
+    def p_at_least(j, w):
+        seen = [m for k, m, _ in cycles if k >= w]
+        return (sum(1 for m in seen if m >= j) / len(seen)) if seen else None
+
+    out['acceptance_by_width'] = {
+        str(w): dict(n=sum(1 for k, _, _ in cycles if k >= w),
+                     p=[None if p_at_least(j, w) is None else round(p_at_least(j, w), 4)
+                        for j in range(1, w + 1)])
+        for w in (1, 2, 3)}
+    out['acceptance_note'] = (
+        'P(m >= j | k >= w) is cumulative over positions and is estimated on the '
+        'width-w observation set; the model is descriptive because k was chosen by '
+        'the acceptance controller, so wide-width probabilities are conditioned on '
+        'post-full-accept cycles.')
     a, b = lsfit([(k + 1, c) for k, _, c in cycles])
     out['cycle_cost_fit'] = dict(fixed_ms=round(a, 3) if a else None,
                                  per_row_ms=round(b, 3) if b else None)
-    # observed marginal: least squares over the cycles' own rows
     if a is not None:
         score = {}
         for w in (1, 2, 3):
-            acc = 1.0
             exp_tok = 1.0
             for j in range(1, w + 1):
-                acc *= p[str(j)] or 0.0
-                exp_tok += acc
+                exp_tok += p_at_least(j, w) or 0.0
             score[str(w)] = dict(expected_settled=round(exp_tok, 3),
                                  modelled_cost_ms=round(a + b * (w + 1), 3),
                                  settled_per_ms=round(exp_tok / (a + b * (w + 1)), 5))
@@ -93,16 +105,21 @@ def analyse(path):
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--dir', default=str(D),
+                    help='directory holding head-paired-*.json receipts (default: this script)')
+    args = ap.parse_args()
+    receipts = Path(args.dir)
     result = dict(schema='ds41f.verify-audit.cycle-analysis.v1',
                   source='head-paired-{2k,8k,32k,8k-e11}.json (head_paired.py, 2026-12-02)',
                   identity='1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545',
                   contexts=[])
     for name in ('head-paired-2k.json', 'head-paired-8k.json', 'head-paired-32k.json',
                  'head-paired-8k-e11.json'):
-        path = D / name
+        path = receipts / name
         if path.exists():
             result['contexts'].append(analyse(path))
-    (D / 'cycle-analysis.json').write_text(json.dumps(result, indent=2) + '\n')
+    (receipts / 'cycle-analysis.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
     return 0
 
