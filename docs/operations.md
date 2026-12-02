@@ -20,9 +20,15 @@ image-carrying Harness E2E. The
 then superseded that with Runtime source **`4d4a9dfe`**: the pi-ai `?beta=true`,
 ephemeral `cache_control` and `eager_input_streaming` admissions plus the aggregate
 unresolved Files-API id rejection, verified through the shipped direct adapter and
-pi-ai transport including a Runtime restart. Each step gracefully stopped the
-acceptance Runtime and retained a verified Runtime-only rollback; prior rollbacks
-are unchanged.
+pi-ai transport including a Runtime restart. The
+[authorized E11 decode-pipeline deployment](../artifacts/production-0af0910/report.md)
+then installed Runtime source **`0af0910`**: ordinary `start` enables
+`DecodePipeline(8)` by default (`--no-decode-pipeline` is the kill switch),
+`/health` reports the pipeline counters, admission identity and the native,
+Recipe and dependency payloads are unchanged, and the Runtime is left running on
+`127.0.0.1:8000` with 315 evals / 0 failures after two real requests. Each step
+gracefully stopped the acceptance Runtime and retained a verified Runtime-only
+rollback; prior rollbacks are unchanged.
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.
@@ -493,7 +499,15 @@ payload failure needs an explicitly qualified package, not a bypass.
 Ordinary `mtp-serving-v1` is the CLI default for `start`, `inspect` and `accept`;
 TUI already selects it. Use the MTP installed package for omitted-profile local
 operation. `--profile standard-off` is rejected by startup, operations, provisioning
-and package construction. Historical OFF `quick/full` campaigns are no longer
+and package construction.
+
+Ordinary `start` enables the E11 decode pipeline by default: the model's lazy
+target graph is handed to MLX every 8 layers (`DecodePipeline(8)`, scheduling
+only). `/health` reports `decode_pipeline` (`interval`, `installed`, `blocks`,
+`attempts`, `failures`, `threads`) so activation is observable without a request;
+attempts grow by five per 40-layer verify pass. `--no-decode-pipeline` is the
+bounded kill switch for a rollback or A/B check and is rejected for the singleton
+profile. Historical OFF `quick/full` campaigns are no longer
 operator CLI commands. No automatic fallback is performed on MTP failure. The [runtime closure](runtime-completeness.md)
 records the promotion review; older installed wheels retain their old CLI defaults. Existing editable
 or source-sealed environments must be migrated, not made usable with

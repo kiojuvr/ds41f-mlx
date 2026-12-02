@@ -102,6 +102,8 @@ Per-pair deltas (median → context value):
   −7.15 %; 256 tokens, −5.09 %; canonical and slots identical).
 - **Implementation trial: the shipped code path is validated below** (production
   application, three arms, all 14 checks pass).
+- **Production: enabled by default and deployed on 2026-12-02** (`0af0910`); the
+  health snapshot after two real requests shows 315 evals with 0 failures.
 
 ## Slot/ring identity gate
 
@@ -250,6 +252,33 @@ fails, changes no canonical/cached/cycle/prompt state, and moves the client's
 warm-turn wait in the expected direction and magnitude through the production
 application. Installing the candidate into the Production venv remains a
 separate migration decision; the launcher's default stays off.
+
+## Production deployment (2026-12-02)
+
+The trial's injection point was merged to `master` and enabled by default in the
+ordinary launcher (`0af0910`: `ds41f_mlx/serve.py` constructs
+`DecodePipeline(8)`; `--no-decode-pipeline` is the explicit kill switch). The
+wheel built from that commit was installed into `/Volumes/SDXC-512/ds41f-1017`
+and the Runtime restarted on `127.0.0.1:8000`.
+
+- Installed admission **PASS**, execution identity unchanged
+  (`1c2c5c38…`), `glm_profile=native`, checkpoint/Recipe/native/dependencies
+  identical; the deployed `decode_pipeline.py`/`production_mtp.py` bytes equal
+  this trial's candidate (`trial.json.candidate`).
+- `/health` now reports `decode_pipeline`; after two real 2,210-token requests
+  (64 greedy tokens, paired hit on the second) it read
+  `{interval: 8, installed: true, blocks: 2520, attempts: 315, failures: 0,
+  threads: {ds41f-recipe-infer_0: 2520}}` — exactly five evals per 40-layer pass
+  and no failure. Both responses were `200`, the second reported 2,208 cached
+  tokens, and the content hash was identical.
+- Rollback: external archive of the previous installed tree, verified against the
+  installed RECORD, at
+  `/Volumes/SDXC-512/ds41f-1017-0af0910-rollback-20261202T042825Z/`.
+- Deployment record (retained, untracked):
+  `artifacts/production-0af0910/report.md` with `evidence/`.
+
+This is activation and correctness evidence on the production instance; the
+effect remains the paired matrix and the three-arm trial above.
 
 ## What the evidence covers, and what it does not
 
