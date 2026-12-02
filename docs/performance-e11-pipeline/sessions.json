@@ -1,0 +1,111 @@
+{
+  "schema": "ds41f.e11.session.v1",
+  "target_tokens": 8192,
+  "generation": 64,
+  "runs": {
+    "off": {
+      "label": "off",
+      "output": "artifacts/wp-e11-session/20261202T004926Z/off.json",
+      "log": "artifacts/wp-e11-session/20261202T004926Z/off.log",
+      "status": "finished",
+      "exit_code": 0,
+      "timed_out": false,
+      "timeout_s": 1800.0,
+      "wall_s": 159.8,
+      "peak_rss_mb": 20238.0,
+      "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
+      "command": [
+        "/Volumes/SDXC-512/ds41f-1017/bin/python",
+        "-I",
+        "./docs/performance-e11-pipeline/session_check.py",
+        "--arm",
+        "off",
+        "--out",
+        "./artifacts/wp-e11-session/20261202T004926Z/off.json"
+      ]
+    },
+    "on": {
+      "label": "on",
+      "output": "artifacts/wp-e11-session/20261202T004926Z/on.json",
+      "log": "artifacts/wp-e11-session/20261202T004926Z/on.log",
+      "status": "finished",
+      "exit_code": 0,
+      "timed_out": false,
+      "timeout_s": 1800.0,
+      "wall_s": 160.1,
+      "peak_rss_mb": 20223.9,
+      "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
+      "command": [
+        "/Volumes/SDXC-512/ds41f-1017/bin/python",
+        "-I",
+        "./docs/performance-e11-pipeline/session_check.py",
+        "--arm",
+        "on",
+        "--out",
+        "./artifacts/wp-e11-session/20261202T004926Z/on.json"
+      ]
+    }
+  },
+  "arms": {
+    "off": {
+      "turns": [
+        {
+          "turn": 1,
+          "generated": 64,
+          "cached": 0,
+          "canonical": "8ccfc019c6bb4205f9b3214af80e653577383caedc744092b530a6a78c88b7fa",
+          "decode_ms_per_token": 38.305
+        },
+        {
+          "turn": 2,
+          "generated": 64,
+          "cached": 9005,
+          "canonical": "1184a9077e0e05e1586e49628a27840fa668d00bcf720153a5319b6ce0d51840",
+          "decode_ms_per_token": 31.888
+        }
+      ],
+      "canonical_sha": [
+        "8ccfc019c6bb4205f9b3214af80e653577383caedc744092b530a6a78c88b7fa",
+        "1184a9077e0e05e1586e49628a27840fa668d00bcf720153a5319b6ce0d51840"
+      ]
+    },
+    "on": {
+      "turns": [
+        {
+          "turn": 1,
+          "generated": 64,
+          "cached": 0,
+          "canonical": "8ccfc019c6bb4205f9b3214af80e653577383caedc744092b530a6a78c88b7fa",
+          "decode_ms_per_token": 35.831
+        },
+        {
+          "turn": 2,
+          "generated": 64,
+          "cached": 9005,
+          "canonical": "1184a9077e0e05e1586e49628a27840fa668d00bcf720153a5319b6ce0d51840",
+          "decode_ms_per_token": 29.609
+        }
+      ],
+      "canonical_sha": [
+        "8ccfc019c6bb4205f9b3214af80e653577383caedc744092b530a6a78c88b7fa",
+        "1184a9077e0e05e1586e49628a27840fa668d00bcf720153a5319b6ce0d51840"
+      ]
+    }
+  },
+  "checks": {
+    "run_succeeded": true,
+    "two_turns_each": true,
+    "canonical_identical": true,
+    "intervention_clean": true,
+    "slots_identical": true
+  },
+  "eligible": true,
+  "reason": null,
+  "slot_comparison": {
+    "identical": true,
+    "reason": null,
+    "compared": 283,
+    "differing": [],
+    "frontier_tokens": 9081
+  }
+}

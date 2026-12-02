@@ -132,6 +132,25 @@ items for E11 at 64 decoded tokens are met. This comparison is cross-process (by
 construction) and one prompt; continuation and longer generations remain
 unverified.
 
+## Live-session check (two turns, off/on)
+
+The matrix covers single requests. This runs the stateful session API: create a
+session, turn 1 (8,192-token code prompt, 64 greedy tokens), then turn 2 in the same
+session with the assistant's turn-1 content and a follow-up, also 64 tokens. Each
+arm is a fresh process; the on arm runs `async_eval` every 8 layers for the whole
+session (287 attempts, 0 failures).
+
+| Turn | off ms/token | on ms/token | Δ | Canonical tokens | Cached tokens |
+| --- | ---: | ---: | ---: | :---: | ---: |
+| 1 (cold) | 38.305 | 35.831 | **−6.459 %** | identical | 0 |
+| 2 (continuation) | 31.888 | 29.609 | **−7.147 %** | identical | 9,005 |
+
+The turn-2 published checkpoint is bit-identical: 283 slots at frontier 9,081 with
+the same None/shape/dtype/sha256. The effect therefore also holds on a real
+continuation turn, not only on the single-request matrix; each turn is still only
+64 tokens. Evidence: `sessions.json` (raw arm receipts under
+`artifacts/wp-e11-session/`; hashes in the summary).
+
 ## What it does not establish
 
 - Continuation turns, other prompts, or a generation longer than 64 tokens from
