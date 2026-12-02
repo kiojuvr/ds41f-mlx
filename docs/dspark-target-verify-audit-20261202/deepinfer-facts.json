@@ -255,16 +255,16 @@
     {
       "mechanism": "MTP confidence head feeds per-position width allocation",
       "path_symbol": "deepinfer/model_executor/layers/target_sampling.py:predict_accept_rates :527-539",
-      "local_equivalent": "omlx/patches/deepseek_v41/dspark.py:confidence_head (computed, unused by policy)",
+      "local_equivalent": "omlx/patches/deepseek_v41/dspark.py:confidence_head, computed only in forward_spec :141-190 (not in proposal_forward :191-214)",
       "classification": "applicable without semantic changes",
-      "note": "Local computes per-position confidence but the depth policy never reads it."
+      "note": "Corrected 2026-12-02 after review: confidence is computed only on the separate forward_spec entry (omlx/patches/deepseek_v41/dspark.py:141-190); the production proposal path host.dspark_forward -> proposal_forward (:191-214) returns (logits, h) only, so adopting confidence for width selection needs one extra head call per cycle."
     },
     {
       "mechanism": "Stop-token zeroing of confidence rows at pool store",
       "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/store_mtp_info.py:store_mtp_info :42-44",
       "local_equivalent": null,
       "classification": "applicable without semantic changes",
-      "note": "Prevents a stopped request from bidding for width."
+      "note": "Prevents a stopped request from bidding for width. Confidence ordering is upstream; the local policy reads none."
     },
     {
       "mechanism": "MTP info pool indexed by scheduler slot with reserved slot 0",
@@ -427,5 +427,8 @@
       "classification": "hardware-specific / not applicable",
       "note": "Vendor kernel."
     }
+  ],
+  "review_corrections": [
+    "Corrected 2026-12-02 after review: confidence is computed only on the separate forward_spec entry (omlx/patches/deepseek_v41/dspark.py:141-190); the production proposal path host.dspark_forward -> proposal_forward (:191-214) returns (logits, h) only, so adopting confidence for width selection needs one extra head call per cycle."
   ]
 }

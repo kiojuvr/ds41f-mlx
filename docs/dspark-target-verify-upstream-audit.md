@@ -379,7 +379,8 @@ Logits equality is not dumped directly; it rests on the kernel's per-row order
 contract plus canonical and slot identity.
 
 **Measurement scope.** These are warm-cache, greedy, 64-token decode figures on
-one prompt per context. They are not whole-request latency (prefill and TTFT are
+one prompt per context; the runtime patch accepted 1-8 rows, but every measured
+cycle was 2-4 rows, so the numbers describe the 1-5-row band the overlay keeps. They are not whole-request latency (prefill and TTFT are
 not included), not a Harness-session measurement, and not a built-payload
 measurement — the head kernel was injected at runtime. The adopted-overlay number
 is produced by the F.1 experiment.
@@ -554,15 +555,15 @@ heterogeneous speculative expert routing via ultra-low-bit shadow layers (G.1).
 | Current gap | entire fused decode/verify family absent from the payload | installed head re-reads the 1.323 GB weight per query row, ≤5 rows | V4.1 bypasses the cost-aware controller; per-position confidence unused; `cycle_ms` ignored | routes are per-assignment gather matvecs; duplicates not shared | the 496-slot case selects fused, not MMA, at 1.65× | no 16-row verify; local copy overlay narrow | `qmv_mma` absent from 0.32.2 |
 | Target workload | every verify pass | every verify pass (target + draft head) | every verify cycle | 2-4-row verify blocks | verify attention, 496 ≤ slots < 512 | verbatim re-output turns only | dense projections |
 | Bottleneck contribution | ~150 → ~15 dispatches/layer; the un-decomposed outside-capture term plus capture encode | 5.8 GB/pass of redundant head reads (target 3.1 + draft 2.7; measured 6 % of pass) | 12.7-13.0 ms per extra row vs 0.31-0.48 tokens; measured fixed-arm spread 3.5-7 % | ≤26 % of routed reads = 2.5-4.5 ms/pass | isolated leaf 0.900 vs 0.546 ms at 496 slots (1.65×); pass share unmeasured (per-call submission is included, so the values must not be summed) | incidence 0.593 % of drafts | none for MoE; possibly dense leaf |
-| Expected improvement | **unmeasured locally**; upstream MTP depth-3 on the official checkpoint: 28.6/40.3/30.3 → 40.9/41.6/42.3 tok/s (1.0-1.4×, i.e. −3 to −30 % per token across three prompts), and that row includes the numerics change; the 150 → 15 dispatch figure is single-token decode | **−8.13 / −8.25 / −8.21 % per token** (2K/8K/32K), **−8.44 %** at 8K with E11 — measured | no measured value; the descriptive model (E.3) prefers 4 rows at 2K/8K/8K+E11 and 3 rows at 32K, from a selection-biased sample; needs a live A/B | ideal-dedup bandwidth estimate 3-5 % of pass; TensorFold reports 2-5 % at 3-4 concurrent streams | unknown; if the 0.35 ms/layer ratio were GPU time it would be up to ~14 ms/pass (17 %), but the isolated per-call sync inflates it — needs one targeted diagnostic, and WP-V1's fused attention kernels subsume the mechanism | <0.1 % session; −8.3 % on a copy turn | 0 (not reachable) |
+| Expected improvement | **unmeasured locally**; upstream MTP depth-3 on the official checkpoint: 28.6/40.3/30.3 → 40.9/41.6/42.3 tok/s (1.0-1.4×, i.e. −3 to −30 % per token across three prompts), and that row includes the numerics change; the 150 → 15 dispatch figure is single-token decode | **−8.13 / −8.25 / −8.21 % per token** (2K/8K/32K), **−8.44 %** at 8K with E11 — measured | no measured value; the descriptive model (E.3) prefers 4 rows at 2K/8K/8K+E11 and 3 rows at 32K, from a selection-biased sample; needs a live A/B | ideal-dedup bandwidth estimate 3-5 % of pass; TensorFold reports 2-5 % at 3-4 concurrent streams | unknown; if the 0.35 ms/layer ratio were GPU time it would be up to ~14 ms/pass (17 %), but the isolated per-call sync inflates it — needs one targeted diagnostic, and WP-V2's fused attention kernels subsume the mechanism | <0.1 % session; −8.3 % on a copy turn | 0 (not reachable) |
 | Evidence quality | upstream-measured MTP depth-3 row (M3 Ultra, original checkpoint), prompt-confounded and including the numerics change; no local measurement | **measured**, 3/3 pairs at four conditions, canonical identical | measured fixed-arm matrix + preliminary cost model (E.3), no live policy test | upstream-reported + local descriptive occupancy, not a measured speedup | measured leaf, output not bit-identical | measured incidence + upstream implementation | source-level containment facts |
 | M3 applicability | yes (plain Metal; NAX optional) | yes | yes | yes (not NAX-only) | yes | yes | yes but unreachable shape |
 | Numerical fidelity | reference rounding points; fp32 order free; **changes the qualified profile** | none — per-row arithmetic identical; measured identical canonical output | discrete policy change only; width changes can change logits at ties | per-row chain identical by construction; must be test-verified | **not identical** (max output diff 0.015625) | target-verified copy output | decoder/rounding changes |
 | State correctness | rollback state rebuilt from the same rows; 283-slot gate applicable | post-layer only; cannot touch KV; canonical+cycles identical | width changes alter cycle counts, not state contract | output identical → state identical if bytes equal | no state-contract change; the numeric path differs | output-preserving by construction | n/a |
-| Implementation scope | large: ~3.8k lines upstream across 12+ modules + verify-state seam | tiny: one function (`head.py:38-66`) | small: controller selection + p-vector + tests | medium: route-plan kernel + two tiered kernels + layout gate | tiny dispatch threshold | medium (unreleased base) | dependency upgrade |
+| Implementation scope | large: ~3.8k lines upstream across 12+ modules + verify-state seam | tiny: kernel body of one function; guard set unchanged | small: controller selection + p-vector + tests | medium: route-plan kernel + two tiered kernels + layout gate | tiny dispatch threshold | medium (unreleased base) | dependency upgrade |
 | Upstream alignment | **reduces** divergence: retires all four local overlays; adds no new kernel invention | exactly upstream v0.7.1 code | uses upstream controller; confidence prior is DeepInfer-derived | new local kernel family (TensorFold port) | local divergence | upstream HEAD only | upgrade divergence |
 | License | MIT | MIT | MIT / Apache-2.0 | Apache-2.0 | MIT | MIT | MIT |
-| Validation | incremental A/B on a candidate payload: E11 → head → head+fused at 2K/8K/32K/128K; decode and whole-request reported separately | done; re-confirm on the production payload after install | live A/B off/on policy, 4 contexts | bit-exact per-row tests + 64-token benchmark | not adoptable without numerics campaign | copy-bearing turn benchmark | shape gate |
+| Validation | incremental A/B on a candidate payload: E11 → head → head+fused at 2K/8K/32K/128K; decode and whole-request reported separately | in-process measured; adoption gate = built-overlay, E11-on A/B (both arms' slots/logits/frontier, whole-request timing, non-greedy case) | live A/B off/on policy, 4 contexts | bit-exact per-row tests + 64-token benchmark | not adoptable without numerics campaign | copy-bearing turn benchmark | shape gate |
 | Recommendation | **Next candidate — conditional** | **Proceed — primary** | **Investigate after C1** | **Defer (second-order)** | **Investigate inside WP-V1 only** | **Defer** | **Reject as a MoE lever** |
 ### E.2 Amdahl view and what may be claimed
 
@@ -653,10 +654,11 @@ and on the profile re-certification, both of which are measured directly.
 ### F.1 Primary work package — WP-V1: adopt the upstream few-row BF16 head, alone
 
 **Objective.** Replace the installed per-query BF16 vocabulary-head kernel with
-upstream oMLX #4658's weight-once NQ kernel (same per-row accumulation order, up
-to 8 rows), so a verify block reads the 129,280 × 5,120 matrix once instead of
-once per row, without changing a rounding point, the acceptance/sampling rule,
-any cache/rollback path, or the numerical profile.
+upstream oMLX #4658's weight-once NQ kernel (same per-row accumulation order) for
+the inputs the installed function already accepts (1-5 rows, existing guards), so
+a verify block reads the 129,280 × 5,120 matrix once instead of once per row,
+without changing a rounding point, the applicability set, the acceptance/sampling
+rule, any cache/rollback path, or the numerical profile.
 
 **Target execution path.** `_run_verify_cycle_chain` → `_call_backbone_captured`
 → the last `language.Block.__call__` → `language.project_logits` (`head.py:38`),
@@ -668,15 +670,23 @@ target block (3.2-3.4 rows) and the three-row draft head; measured 7.2-8.0 ms
 saved per cycle and −8.1 to −8.4 % per token (C.6).
 
 **Relevant upstream implementation.** oMLX `3bb91628` (PR #4658),
-`omlx/patches/deepseek_v41/head.py:13-16,47`; first released in v0.7.1; up to
-8 rows there (16 from v0.8.0).
+`omlx/patches/deepseek_v41/head.py:13-16,45-66`; first released in v0.7.1 (it
+raises the row limit to 8 there, 16 from v0.8.0 — that widening is **not** part of
+WP-V1).
 
-**Proposed changes.** A single-file overlay carrying the v0.7.1 `head.py` (or only
-its kernel and `project_logits`). The >MAX_ROWS/CPU/non-BF16 matmul fallback is
-kept; upstream also drops the local `rows < 4096` weight guard, which never fires
-for this checkpoint's 129,280-row head but should be re-added if the overlay is
-ever used for a smaller vocabulary. The production depth cap (≤4 rows) keeps the
-NQ path well below its row limit.
+**Proposed changes.** Replace only the kernel body inside the installed
+`project_logits`, keeping the installed applicability contract byte for byte:
+BF16 weights, `x.shape[-1] == width`, **1 ≤ rows ≤ 5**, `width % 4 == 0`,
+`width ≥ 256`, `rows ≥ 4096` (weight rows) and a GPU device; everything outside
+that set keeps the existing FP32 matmul fallback. The v0.7.1 reference
+(`3bb9162`, `head.py:45-57`) still carries the `rows < 4096` guard but widens the
+supported band to `MAX_ROWS = 8`; the later HEAD drops the guard. WP-V1 takes
+neither change: 6-8-row calls — reachable in this Runtime only by a forced depth
+of 5, which is 6 rows — keep the old matmul path, so no caller outside today's
+1-5-row contract changes behaviour. Within 1-5 rows the kernel loops all NQ rows
+with one weight load over the same per-row dot/reduction order. A leaf test pins
+the predicate (5/6/8 rows, small vocabulary, CPU, non-BF16, width guards) to the
+installed function and asserts bit-identical outputs for the 1-5-row band.
 
 **Files and components.** `third_party/mtp/` (new overlay and
 `execution_manifest.json` provenance), the wheel build. No `ds41f_mlx` source
@@ -696,8 +706,9 @@ order (upstream comment, and the October real-operand test measured
 `max_abs_error = 0.0`), runs after the last layer, and cannot touch KV; canonical
 identity held in every measured arm, and the 8K+E11 rerun's four arms have
 bit-identical 283-slot checkpoints at frontier 8,246. Residual risks: the
-fallback contract for >8 rows, and the fact that "identical logits" is a contract
-plus canonical/slot evidence rather than a direct logits dump.
+fallback contract for >5 rows (6-8-row calls keep the matmul path, as today), and
+the fact that "identical logits" is a contract plus canonical/slot evidence rather
+than a direct logits dump.
 
 **Dependencies.** None beyond the build; works with or without E11.
 
@@ -705,14 +716,21 @@ plus canonical/slot evidence rather than a direct logits dump.
 E11-on paired A/B (off = installed, on = candidate) at 2K/8K/32K/128K, 64 greedy
 tokens; compare canonical tokens, both arms' 283-slot checkpoints and frontier,
 and the per-row head outputs; report `decode_ms_per_token` and whole-request wall
-time separately; then one live two-turn session.
+time separately; then one live two-turn session, and one non-greedy case
+(`temperature > 0` with a fixed request `seed`) in both arms.
 
 **Acceptance criteria.** (i) bit-identical canonical tokens at all contexts and on
 the session; (ii) bit-identical 283-slot checkpoints and equal frontier on the
-built overlay; (iii) per-row head outputs bit-identical to the installed kernel at
-the measured row counts; (iv) decode ms/token improved at all four contexts with
-E11 on; (v) no TTFT, capacity, admission, multimodal, thinking-control or
-streaming change; (vi) no peak-memory or stability regression.
+built overlay; (iii) per-row head outputs bit-identical to the installed kernel for
+1-5 rows, and the applicability predicate (6/8 rows, small vocabulary, CPU,
+non-BF16, width guards) selects the same matmul fallback as the installed
+function; (iv) decode ms/token improved at all four contexts with E11 on; (v) no
+TTFT, capacity, admission, multimodal, thinking-control or streaming change;
+(vi) no peak-memory or stability regression; (vii) **non-greedy**: one 8K case
+with `temperature > 0` and a fixed request `seed` (`generation_policy.py` exposes
+`seed` as best-effort) produces the same sampled sequence in both arms with the
+RNG stream fixed, exercises at least one rejection with partial rollback and a
+correct continuation, and keeps the Target/Draft frontier and 283 slots equal.
 
 **Rollback.** Single-file overlay; rebuild without it. The deployed `0af0910`
 wheel and the 2026-12-02 rollback archive remain the rollback truth.
@@ -871,7 +889,7 @@ VERIFY_AUDIT_CORPUS_DIR=/tmp/omlx-client/omlx/admin/bench_corpora \
   --output /tmp/head-paired-8k-e11-rerun.json --target-tokens 8192 \
   --generation 64 --repeats 0 --arms adaptive --paired-head 2 \
   --decode-pipeline --dump-checkpoint-dir /tmp/verify-audit-slots
-python3 analyse_cycles.py --dir /tmp   # received receipts in /tmp
+python3 analyse_cycles.py /tmp/head-paired-8k-e11-rerun.json   # explicit input; empty input exits 2
 ```
 
   The four original receipts were produced by the earlier copy of the driver; the

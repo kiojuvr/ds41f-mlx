@@ -31,13 +31,17 @@ one process, alternating order.
   arms have bit-identical 283-slot checkpoints at frontier 8,246.
 - Isolated KV root; Production was observed stopped before the runs and was not
   restarted.
+- The in-process patch allowed the NQ kernel for 1-8 rows, but every measured
+  production cycle used 2-4 rows (3-row draft head included), so all reported
+  numbers are in the 1-5-row band that the proposed overlay keeps. The overlay
+  itself must not widen the installed applicability predicate (F.1).
 
 ## Files
 
 | File | Contents |
 | --- | --- |
 | `head_paired.py` | Paired A/B driver: copy of the tracked WP-1 driver plus the head installer, the per-cycle controller recorder, `--decode-pipeline`, per-pair validity, per-arm checkpoint dumps and the restore-path fix (the WP-1 copy restores `.capture` instead of `.publish`). Corpus is selected from `VERIFY_AUDIT_CORPUS_DIR` (default `/tmp/omlx-client/omlx/admin/bench_corpora`, upstream `jundot/omlx@17fce1d9`). |
-| `analyse_cycles.py` | Derives per-pair deltas, width histogram, `P(m ≥ j \| k ≥ w)` on one observation set per width (no cumprod), the linear cycle-cost fit and the descriptive settled/ms model. Reads only recorded integers. |
+| `analyse_cycles.py` | Derives per-pair deltas, width histogram, `P(m ≥ j \| k ≥ w)` on one observation set per width (no cumprod), the linear cycle-cost fit and the descriptive settled/ms model. Takes explicit receipt paths (or `--dir` to scan `head-paired-*.json`); an empty or missing input set is an error (exit 2), never an empty summary. Reads only recorded integers. |
 | `head-experiment.json` | Tracked summary: four contexts, the 8K+E11 rerun, per-pair deltas, pass times, canonical identity, cycle statistics, the descriptive cost model, the per-arm slot comparison, and SHA-256 of every raw receipt. |
 | `deepinfer-facts.json` | DeepInfer `68f0edbe` audit: revision facts, scheduling model, classification of 44 mechanisms. |
 | `omlx-facts.json` | oMLX gap matrix: identity, resolved leads, `decode_fused` status, 15 optimisation rows. |
@@ -84,7 +88,7 @@ VERIFY_AUDIT_CORPUS_DIR=/tmp/omlx-client/omlx/admin/bench_corpora \
   --output /tmp/head-paired-8k-e11-rerun.json --target-tokens 8192 \
   --generation 64 --repeats 0 --arms adaptive --paired-head 2 \
   --decode-pipeline --dump-checkpoint-dir /tmp/verify-audit-slots
-python3 analyse_cycles.py --dir /tmp
+python3 analyse_cycles.py /tmp/head-paired-8k-e11-rerun.json
 ```
 
 The corpus is `code_mixed.txt` from the upstream oMLX client tree

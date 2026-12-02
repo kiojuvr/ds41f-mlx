@@ -253,7 +253,10 @@ bottleneck map and §1.2 ranking above are unchanged.
   prior; oMLX's generic `_DepthController` already implements that objective and
   is present in the payload but bypassed for V4.1 by
   `deepseek_v41/mtp.py:AcceptanceDepthController`. The adoptable delta is the
-  confidence prior (the local drafter already computes it), not the algorithm.
+  confidence prior, not the algorithm — and it is not free: the production
+  `proposal_forward` path does not compute confidence (`deepseek_v41/dspark.py:
+  191-214`); it exists only in the separate full-block `forward_spec` entry
+  (`:141-190`), so using it needs one extra head call per cycle.
 - **Few-row MoE is second order.** 384 experts / top-6 confirmed; measured
   four-row occupancy is 1.352 (26 % duplicate references; pair overlap is a
   different quantity, 1.40 per row pair) and production mixes 2-4 rows, so the

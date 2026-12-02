@@ -4,6 +4,9 @@
 Input: the head_paired.py receipts (head-paired-2k/8k/32k.json). Reads only
 recorded integers/ms values; no model, no MLX import.
 
+Inputs are explicit receipt paths (or --dir to scan head-paired-*.json); an
+empty input set is an error, never a silent empty summary.
+
 For the cost-aware-scheduling question the trace gives, per verify cycle, the
 verification width actually run (k drafts -> k+1 rows), the accepted draft count
 (m), and the measured cycle time. Conditional acceptance p_j and a linear cycle
@@ -106,20 +109,38 @@ def analyse(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--dir', default=str(D),
-                    help='directory holding head-paired-*.json receipts (default: this script)')
+    ap.add_argument('files', nargs='*',
+                    help='head_paired.py receipts to analyse (explicit input; '
+                         'any name is accepted)')
+    ap.add_argument('--dir', default=None,
+                    help='directory to scan for head-paired-*.json when no file is '
+                         'given (default: this script)')
     args = ap.parse_args()
-    receipts = Path(args.dir)
+    if args.files:
+        paths = [Path(f) for f in args.files]
+        out_dir = paths[0].parent
+    else:
+        receipts = Path(args.dir or D)
+        paths = sorted(receipts.glob('head-paired-*.json'))
+        out_dir = receipts
+    missing = [str(p) for p in paths if not p.exists()]
+    if missing:
+        print(f'error: receipt(s) not found: {", ".join(missing)}', file=sys.stderr)
+        return 2
+    if not paths:
+        print(f'error: no head-paired-*.json receipts under {Path(args.dir or D)}',
+              file=sys.stderr)
+        return 2
     result = dict(schema='ds41f.verify-audit.cycle-analysis.v1',
-                  source='head-paired-{2k,8k,32k,8k-e11}.json (head_paired.py, 2026-12-02)',
+                  source=[p.name for p in paths],
                   identity='1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545',
                   contexts=[])
-    for name in ('head-paired-2k.json', 'head-paired-8k.json', 'head-paired-32k.json',
-                 'head-paired-8k-e11.json'):
-        path = receipts / name
-        if path.exists():
-            result['contexts'].append(analyse(path))
-    (receipts / 'cycle-analysis.json').write_text(json.dumps(result, indent=2) + '\n')
+    for path in paths:
+        result['contexts'].append(analyse(path))
+    if not result['contexts']:
+        print('error: no receipt produced a cycle context', file=sys.stderr)
+        return 2
+    (out_dir / 'cycle-analysis.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
     return 0
 
