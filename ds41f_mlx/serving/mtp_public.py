@@ -174,8 +174,10 @@ class LocalBoundary:
             ct = values(b'content-type')
             if len(ct) != 1 or len(ct[0]) > 1024 or not ct[0].lower().startswith(b'multipart/form-data;'):
                 return await deny(400, 'multipart_required')
-        elif file_delete:
-            pass  # rc.2 DELETE has no Content-Type or body.
+        elif method == 'DELETE' and self.ordinary:
+            # Ordinary DELETE carries no body (the ingress loop rejects one), so
+            # the JSON Content-Type used to frame POST bodies is not required.
+            pass
         elif method in ('POST','DELETE'):
             if values(b'content-type') != [b'application/json'] or values(b'content-encoding'):
                 return await deny(400, 'json_uncompressed_required')

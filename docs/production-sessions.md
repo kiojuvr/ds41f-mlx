@@ -61,7 +61,7 @@ optimization, never session truth. Budget preview does not reserve or generate.
 | `POST /v1/sessions/{id}/chat/completions` | Text **streaming only**; mandatory single expected-count and canonical application-UUID headers |
 | `POST /v1/sessions/{id}/budget` | Ordinary recipe tokenization, capacity and exact-prefix validation without native mutation; optional expected-count header checked |
 | `POST /v1/sessions/{id}/cancel` | Body `{"request_id":"known-active-id"}`; stop that Scheduler ID and reconcile canonical retirement/publication |
-| `DELETE /v1/sessions/{id}` | Empty body/application-json under production ingress policy; active work rejects, stop/reconcile first |
+| `DELETE /v1/sessions/{id}` | Bodyless and no JSON Content-Type required on the ordinary boundary (a request body is still rejected); active work rejects, stop/reconcile first |
 
 Generation headers are `X-DS41F-Expected-Request-Count` and
 `X-DS41F-Application-Request-ID`; response supplies `X-DS41F-Request-ID`.

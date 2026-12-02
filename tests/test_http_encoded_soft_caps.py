@@ -173,3 +173,20 @@ def test_ingress_cleanup(mode):
             assert sent[0]['status'] == 408
         assert not boundary.preparing and not boundary.preparation_lock.locked()
     asyncio.run(run())
+
+
+def test_session_delete_needs_no_json_body(http):
+    client, _, prepared = http
+    sid = client.post('/v1/sessions', json={'id': 'bodyless-delete'}).json()['id']
+    path = '/v1/sessions/' + sid
+    # Session cleanup is a bodyless DELETE; a JSON Content-Type is not required.
+    assert client.delete(path).status_code == 200
+    assert client.get(path).status_code == 404
+    # A DELETE body remains unsupported under the ingress bound.
+    sid = client.post('/v1/sessions', json={'id': 'body-delete'}).json()['id']
+    path = '/v1/sessions/' + sid
+    rejected = client.request('DELETE', path, content=b'{}', headers={'Content-Type': 'application/json'})
+    assert rejected.status_code == 400
+    assert rejected.json()['error']['code'] == 'delete_body_unavailable'
+    assert client.delete(path).status_code == 200
+    assert not prepared

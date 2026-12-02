@@ -46,7 +46,8 @@ def http(monkeypatch):
     previous = dict(os.environ)
     backend = ProductionMTPBackend(runtime_config=config(profile='mtp-serving-v1'))
     backend.dependency_identity = 'controlled-model-free'
-    backend.scheduler = NS(requests={}, close_serving=lambda: None)
+    backend.scheduler = NS(requests={}, close_serving=lambda: None,
+                            release_session=lambda session_id: None)
     prepared = []
 
     async def respond(request, **kwargs):
