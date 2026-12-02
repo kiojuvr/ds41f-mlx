@@ -1,16 +1,19 @@
 # E11 acceptance matrix — paired async_eval scheduling at 2K / 8K / 32K / 128K
 
-**Measured 2026-12-01.** E11 is the pipeline change: evaluate the lazy graph every
-8 layers so graph submission/encode overlaps the GPU wait instead of preceding it.
-It changes scheduling only, so its gate is that the token stream is unchanged
-while `decode_s` per token falls. This run applies the same paired comparison at
-the four serving contexts: **all 12 pairs are eligible and the change is
-−4.98 % to −5.82 % per token**, with an identical canonical sequence and verify
-cycle count in every pair, and the published checkpoints of the two arms are
-bit-identical in every slot at all four contexts.
+**Measured 2026-12-01; implementation trial 2026-12-02.** E11 is the pipeline
+change: evaluate the lazy graph every 8 layers so graph submission/encode
+overlaps the GPU wait instead of preceding it. It changes scheduling only, so
+its gate is that the token stream is unchanged while `decode_s` per token falls.
+The paired matrix is **−4.98 % to −5.82 % per token** across 12/12 eligible
+pairs, with identical canonical sequences, cycle counts and bit-identical
+published checkpoints at all four contexts. The implementation trial then runs
+the shipped code path — an injected `DecodePipeline` served through the
+production application — and reproduces the effect end-to-end on the client
+(−7.7 % per token, −6.6 % end-to-end on warm turns versus an A/B/A control).
 
 Evidence: `results.json` (derived from the raw receipts by
-`run_e11.py --summarise-only`), the WP-1 driver
+`run_e11.py --summarise-only`), `trial.json` (the implementation trial, derived
+by `trial.py --summarise-only`), the WP-1 driver
 `../performance-wp1-decode-step/wp1_depth_sweep.py` (paired mode, unchanged), and
 the raw receipts `artifacts/wp-e11/{2k,8k,32k,128k}.json` (untracked; hashes in
 `results.json`), and the slot/ring gate `slots.json` (raw checkpoint dumps under
@@ -91,11 +94,14 @@ Per-pair deltas (median → context value):
 - **Canonical tokens: identical in 12/12 pairs at all four contexts.**
 - **Verify-cycle count and rows/pass: identical in 12/12 pairs**, so the change
   is not buying time by settling fewer tokens.
-- **Slot/ring state at the common frontier is NOT compared.** The change is
-  scheduling-only, which lowers the expected numerical risk (the op graph is
-  unchanged), but the runtime's depth experiments show that an apparently
-  benign scheduling change can still coincide with a state difference, so this
-  remains an open acceptance item before shipping.
+- **Slot/ring state at the common frontier: bit-identical at all four contexts**
+  (283 slots each; see the next section), so the depth experiments' warning — a
+  benign-looking scheduling change can still coincide with a state difference —
+  is answered for this change at this coverage.
+- **Live session and a longer generation: confirmed** (two turns, −6.46 % /
+  −7.15 %; 256 tokens, −5.09 %; canonical and slots identical).
+- **Implementation trial: the shipped code path is validated below** (production
+  application, three arms, all 14 checks pass).
 
 ## Slot/ring identity gate
 
@@ -129,8 +135,8 @@ checkpoint; that dump was discarded and the gate re-ran with the measured
 request's capture.) Together with the
 canonical-sequence and cycle-count identity in the paired matrix, the acceptance
 items for E11 at 64 decoded tokens are met. This comparison is cross-process (by
-construction) and one prompt; continuation and longer generations remain
-unverified.
+construction) and one prompt; the continuation and 256-token checks below use
+the same identity tools.
 
 ## Live-session check (two turns, off/on)
 
@@ -166,14 +172,100 @@ request per arm at 8K with `--generation 256`, a fresh process per arm:
 in all 283 slots at frontier 8,438. Evidence: `long-generation.json` (raw receipts
 under `artifacts/wp-e11-long/`; hashes in the summary).
 
-## What it does not establish
+## Implementation trial (production path)
 
-- Continuation turns, other prompts, or a generation longer than 64 tokens from
-  the changed checkpoint.
-- Other prompts or a generation longer than 64 tokens; only the four code-corpus
-  prompts at temperature 0 were run.
-- The absolute gain on a real agent turn: the per-token effect is measured on
-  64-token generations, and the first cycle/turn costs are not included.
+The matrix, session and generation checks above used the driver's in-process
+intervention. This trial runs the change that would ship: `ds41f_mlx/serving/
+decode_pipeline.py` plus one explicit injection point in `ProductionMTPBackend`.
+`ds41f-serve` still constructs no pipeline, so Production's default is unchanged.
+
+- **Candidate payload.** The working-tree wheel (built with
+  `tools/build_execution_package.py`) installed into a copy of the production
+  venv (`/Volumes/SDXC-512/ds41f-1017-e11`).
+  `mtp_identity.inspect` passes with the same dependency identity as Production
+  (`1c2c5c38…`) because the MTP manifest pins native payloads and dependency
+  versions, not Python source; the two changed files' sha256 are recorded in
+  `trial.json.candidate` and match the working tree.
+- **Arms, one fresh process each (one model at a time):** off
+  (`ProductionMTPBackend(runtime_config=cfg)`), on
+  (`..., decode_pipeline=DecodePipeline(8)`), and control (the unchanged payload
+  again, after on) — A/B/A, so order/page-cache/thermal drift is bounded instead
+  of being read as an effect.
+- **Requests per arm** (temperature 0): one first request of 64 tokens at
+  2K/8K/32K/128K, the byte-identical request repeated (paired-prefix hit,
+  `cached = prompt − 2`), one 256-token request from the warm 8K prefix, and a
+  live two-turn stateful session at 8K. Client timings are the HTTP/SSE view;
+  canonical tokens, cached tokens, verify cycles and server timings come from
+  the settled serving trace.
+- **Eligibility** is checked before any comparison: target prompt length ±2 %,
+  `generated == requested`, warm requests cached `prompt − 2`, the 2K first
+  request cached 0 (deeper first requests may reuse a 2,038-token corpus prefix
+  published by the 2K request — the paired cache is real production behaviour),
+  positive verify cycles, identical prompt tokens, canonical tokens, cached
+  tokens and cycle counts across arms, the on arm's `async_eval` attempts > 0
+  with 0 failures, and the off/control arms' attempts = 0.
+
+| Label | prompt | cached | cycles | off ms/tok | control ms/tok | on ms/tok | on−off | on−control | control drift | off e2e s | on e2e s | e2e on−off |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cold-2k | 2,040 | 0 | 30 | 41.02 | 40.65 | 37.24 | −9.22 % | −8.38 % | −0.92 % | 10.55 | 10.02 | −5.04 % |
+| warm-2k | 2,040 | 2,038 | 30 | 39.94 | 40.33 | 36.95 | −7.48 % | −8.37 % | +0.97 % | 2.77 | 2.56 | −7.80 % |
+| cold-8k | 8,182 | 2,038 | 27 | 38.79 | 39.07 | 35.91 | −7.44 % | −8.11 % | +0.73 % | 17.07 | 16.51 | −3.28 % |
+| warm-8k | 8,182 | 8,180 | 27 | 38.57 | 38.99 | 35.92 | −6.87 % | −7.89 % | +1.11 % | 2.68 | 2.50 | −6.82 % |
+| cold-32k | 32,877 | 2,038 | 27 | 39.63 | 39.69 | 36.53 | −7.81 % | −7.95 % | +0.15 % | 46.56 | 44.86 | −3.65 % |
+| warm-32k | 32,877 | 32,875 | 27 | 39.16 | 39.50 | 36.47 | −6.87 % | −7.68 % | +0.88 % | 2.79 | 2.62 | −6.13 % |
+| cold-128k | 132,864 | 2,038 | 27 | 41.05 | 42.18 | 39.75 | −3.17 % | −5.76 % | +2.75 % | 170.11 | 168.75 | −0.80 % |
+| warm-128k | 132,864 | 132,862 | 27 | 40.08 | 41.83 | 39.70 | −0.94 % | −5.09 % | +4.38 % | 2.98 | 2.93 | −1.62 % |
+| warm-8k-long (256 tokens) | 8,182 | 8,180 | 97 | 34.05 | 34.91 | 32.79 | −3.71 % | −6.08 % | +2.52 % | 8.96 | 8.64 | −3.65 % |
+| session-turn1 | 8,182 | 8,180 | 27 | 38.13 | 39.24 | 36.71 | −3.73 % | −6.45 % | +2.91 % | 2.67 | 2.56 | −3.91 % |
+| session-turn2 (continuation) | 8,258 | 8,246 | 23 | 34.27 | 34.69 | 32.50 | −5.18 % | −6.31 % | +1.21 % | 2.58 | 2.46 | −4.77 % |
+
+Drift = `(control − off) / off`; `on−off` and `on−control` use the same
+convention. `on−control` is reported because the later run was the slower one.
+
+- **Medians:** warm 64-token turns are **−6.87 % per token off→on and −7.68 %
+  against the control**, and **−6.13 % / −6.59 % end-to-end**; the 256-token
+  warm turn is −3.71 % / −6.08 %
+  per token; the continuation turn is −5.18 % / −6.31 %. The verify-pass total
+  (`backbone_ms` per chain) falls from 73.7–82.0 ms to 68.2–76.8 ms, i.e. −2.8 to
+  −8.5 %, at every context, including 128K (−2.8 %) where the token-level
+  `off → on` delta is masked by drift.
+- **The control is why the trial does not read its own 128K outlier as a
+  regression:** the control run (third) drifted −0.92 % to +4.38 % against the
+  first off run, and the largest drift is exactly the 128K rows. The
+  matrix (same process, alternating arms) remains the effect authority at
+  −4.98 % for 128K; the trial's on−control and pass-total deltas agree with it.
+- **Activation evidence:** the on arm attempted **2,150** `async_eval` calls with
+  **0 failures** over 17,200 `Block` calls, all on the single inference thread
+  `ds41f-recipe-infer_0`; every measured request attempted 140–505 evals. (The
+  receipt's `installed` field is false there because the application's shutdown
+  handler closes the backend — and uninstalls the patch — before the final save;
+  the counters are unaffected.)
+- **Eligibility:** all 14 checks pass; the raw receipts' sha256 are in
+  `trial.json.raw`.
+
+The trial is **not** an effect-size measurement: arms run sequentially, at
+temperature 0 on code prompts, and the control only brackets the drift. What it
+establishes is that the shipped code path activates on every decode pass, never
+fails, changes no canonical/cached/cycle/prompt state, and moves the client's
+warm-turn wait in the expected direction and magnitude through the production
+application. Installing the candidate into the Production venv remains a
+separate migration decision; the launcher's default stays off.
+
+## What the evidence covers, and what it does not
+
+- Covered: four code-corpus prompts at temperature 0 (2,040 / 8,182 / 32,877 /
+  132,864 prompt tokens), 64 greedy tokens per request in the paired matrix,
+  a two-turn stateful session, a 256-token generation, and the production-path
+  implementation trial (first and paired-hit requests at the same contexts plus
+  the live session, off/on/control).
+- Not covered: stochastic sampling (temperature > 0 changes acceptance and the
+  token stream, so canonical identity would no longer be the gate), other prompt
+  families, concurrent sessions (`max_active_generations` is 1), and the GPU
+  overlap itself, which host timers cannot observe.
+- The absolute wall-clock gain on a turn depends on how much of that turn is
+  decode: at 128K a cold turn is prefill-bound (169.7 s prefill against a 2.7 s
+  decode), so a 5 % decode improvement is invisible end-to-end there. The
+  production-path trial reports the two regimes separately.
 
 ## Reproduction
 
@@ -183,6 +275,26 @@ python3 run_e11.py            # fresh artifacts/wp-e11-runs/<UTC>/ directory, ~1
 python3 run_e11.py --summarise-only --raw-dir ../../artifacts/wp-e11 --out results.json
 python3 test_e11_summary.py   # 6 summary cases, no model
 ```
+
+The implementation trial needs a candidate payload (a copy of the production
+venv; nothing in Production is modified) and one model process at a time:
+
+```sh
+# from the repository root, once
+python3 tools/build_execution_package.py --checkpoint-variant flash-1017 \
+    --output artifacts/e11-trial/wheels
+cp -a /Volumes/SDXC-512/ds41f-1017 /Volumes/SDXC-512/ds41f-1017-e11
+uv pip install --python /Volumes/SDXC-512/ds41f-1017-e11/bin/python --no-deps \
+    --reinstall artifacts/e11-trial/wheels/ds41f_mlx-*.whl
+
+cd docs/performance-e11-pipeline
+python3 trial.py --raw-dir ../../artifacts/wp-e11-trial --out trial.json   # off, on (~18 min)
+python3 trial.py --arms control --raw-dir ../../artifacts/wp-e11-trial    # A/B/A control (~9 min)
+python3 trial.py --summarise-only --raw-dir ../../artifacts/wp-e11-trial --out trial.json
+python3 test_trial.py         # 16 summary cases, no model
+```
+
+`E11_CANDIDATE_PREFIX` points the trial at a different candidate venv.
 
 One model instance at a time. The tracked summary is derived from the raw
 receipts; `sha256` of each receipt is in `results.json`.

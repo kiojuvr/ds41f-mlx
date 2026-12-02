@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from omlx.scheduler import Scheduler, SchedulerConfig, SchedulerOutput
 from omlx.request import Request, RequestOutput, RequestStatus, SamplingParams
 
+from .decode_pipeline import DecodePipeline
 from .internal_mtp import InternalMTPQualificationBackend, QualificationSession
 from .paired_checkpoint import PairedCheckpointAuthority
 from .capacity import context_envelope, validate_ordinary_capacity
@@ -451,8 +452,12 @@ class ProductionScheduler(Scheduler):
 
 
 class ProductionMTPBackend(InternalMTPQualificationBackend):
-    def __init__(self, **kwargs):
+    def __init__(self, *, decode_pipeline: DecodePipeline | None = None, **kwargs):
+        if decode_pipeline is not None and not isinstance(decode_pipeline, DecodePipeline):
+            raise TypeError('decode_pipeline must be a DecodePipeline')
         super().__init__(**kwargs)
+        # Off unless injected explicitly; `ds41f-serve` never passes one.
+        self.decode_pipeline = decode_pipeline
         self.scheduler = None
         self._deliveries = {}
         self._settled = {}
@@ -462,6 +467,16 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         from .production_sessions import ProductionSessions
         self.production_sessions = ProductionSessions(self)
         self.sessions = self.production_sessions.records
+
+    def load(self):
+        super().load()
+        if self.decode_pipeline is not None and not self.decode_pipeline.installed:
+            self.decode_pipeline.install()
+
+    def close(self):
+        if self.decode_pipeline is not None and self.decode_pipeline.installed:
+            self.decode_pipeline.uninstall()
+        super().close()
 
     def _encode_new_images(self, multimodal, frontier):
         import mlx.core as mx
