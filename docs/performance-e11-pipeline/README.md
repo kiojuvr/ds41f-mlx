@@ -151,6 +151,21 @@ continuation turn, not only on the single-request matrix; each turn is still onl
 64 tokens. Evidence: `sessions.json` (raw arm receipts under
 `artifacts/wp-e11-session/`; hashes in the summary).
 
+## Longer generation (256 tokens)
+
+The matrix and the live session use 64 tokens per generation. One measured
+request per arm at 8K with `--generation 256`, a fresh process per arm:
+
+| Arm | 256-token decode | Canonical | Checkpoint |
+| --- | ---: | :---: | :---: |
+| off | 36.986 ms/token | reference | reference |
+| on | 35.102 ms/token | identical | identical |
+
+Δ = **−5.094 %**; both arms have 107 verify cycles, the on arm attempted 1,115
+`async_eval` calls with 0 failures, and the published checkpoint is bit-identical
+in all 283 slots at frontier 8,438. Evidence: `long-generation.json` (raw receipts
+under `artifacts/wp-e11-long/`; hashes in the summary).
+
 ## What it does not establish
 
 - Continuation turns, other prompts, or a generation longer than 64 tokens from
