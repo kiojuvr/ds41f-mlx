@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Summarise the paired head experiment and the per-cycle verify traces.
+
+Input: the head_paired.py receipts (head-paired-2k/8k/32k.json). Reads only
+recorded integers/ms values; no model, no MLX import.
+
+For the cost-aware-scheduling question the trace gives, per verify cycle, the
+verification width actually run (k drafts -> k+1 rows), the accepted draft count
+(m), and the measured cycle time. Conditional acceptance p_j and a linear cycle
+cost fit are derived from those observations only. Anything that would require
+running a width larger than the observed one is NOT extrapolated: widening the
+verify window changes the unobserved rows, so those counterfactuals are marked
+unavailable rather than estimated.
+"""
+import json
+import statistics
+import sys
+from pathlib import Path
+
+D = Path(__file__).resolve().parent
+
+
+def lsfit(pairs):
+    n = len(pairs)
+    if n < 2:
+        return None, None
+    mx = sum(x for x, _ in pairs) / n
+    my = sum(y for _, y in pairs) / n
+    den = sum((x - mx) ** 2 for x, _ in pairs)
+    if not den:
+        return None, None
+    b = sum((x - mx) * (y - my) for x, y in pairs) / den
+    return my - b * mx, b
+
+
+def analyse(path):
+    d = json.loads(path.read_text())
+    rows = [r for r in d['rows'] if r['label'] != 'warmup']
+    off = [r for r in rows if r['label'].endswith('-off')]
+    on = [r for r in rows if r['label'].endswith('-on')]
+    out = dict(context=path.stem, prompt_tokens=d['prompt_tokens'],
+               canonical_distinct=d.get('canonical_distinct_sequences_across_arms'),
+               canonical_identical_repeats=d.get('canonical_tokens_identical_across_repeats'),
+               paired_head=d.get('paired_head'))
+    cycles = []
+    for r in off:
+        cycles.extend(r['cycles_detail'])
+    if not cycles:
+        return out
+    ks = [k for k, _, _ in cycles]
+    ms = [m for _, m, _ in cycles]
+    out['cycles'] = len(cycles)
+    out['width_rows_histogram'] = {str(k + 1): ks.count(k) for k in sorted(set(ks))}
+    out['mean_rows'] = round(statistics.fmean(k + 1 for k in ks), 3)
+    out['mean_accepted'] = round(statistics.fmean(ms), 3)
+    out['settled_per_cycle'] = round(statistics.fmean(m + 1 for m in ms), 3)
+    out['mean_cycle_ms'] = round(statistics.fmean(c for _, _, c in cycles), 3)
+    out['tokens_per_ms'] = round(out['settled_per_cycle'] / out['mean_cycle_ms'], 5)
+    # conditional acceptance at draft position j (1-based): P(m >= j | k >= j)
+    p = {}
+    for j in (1, 2, 3):
+        seen = [m for k, m, _ in cycles if k >= j]
+        p[str(j)] = (round(sum(1 for m in seen if m >= j) / len(seen), 4)
+                     if seen else None)
+    out['conditional_acceptance'] = p
+    a, b = lsfit([(k + 1, c) for k, _, c in cycles])
+    out['cycle_cost_fit'] = dict(fixed_ms=round(a, 3) if a else None,
+                                 per_row_ms=round(b, 3) if b else None)
+    # observed marginal: least squares over the cycles' own rows
+    if a is not None:
+        score = {}
+        for w in (1, 2, 3):
+            acc = 1.0
+            exp_tok = 1.0
+            for j in range(1, w + 1):
+                acc *= p[str(j)] or 0.0
+                exp_tok += acc
+            score[str(w)] = dict(expected_settled=round(exp_tok, 3),
+                                 modelled_cost_ms=round(a + b * (w + 1), 3),
+                                 settled_per_ms=round(exp_tok / (a + b * (w + 1)), 5))
+        out['model_scores'] = score
+    # head effect, per pair
+    if off and on:
+        out['off_ms_per_token_mean'] = round(statistics.fmean(r['decode_ms_per_token'] for r in off), 3)
+        out['on_ms_per_token_mean'] = round(statistics.fmean(r['decode_ms_per_token'] for r in on), 3)
+        out['off_pass_ms_mean'] = round(statistics.fmean(r['backbone_per_chain_ms'] for r in off), 3)
+        out['on_pass_ms_mean'] = round(statistics.fmean(r['backbone_per_chain_ms'] for r in on), 3)
+        out['pass_delta_pct'] = round(100 * (out['on_pass_ms_mean'] - out['off_pass_ms_mean'])
+                                      / out['off_pass_ms_mean'], 3)
+        out['settled_identical'] = (sorted({r['settled_per_chain'] for r in off})
+                                    == sorted({r['settled_per_chain'] for r in on}))
+    return out
+
+
+def main():
+    result = dict(schema='ds41f.verify-audit.cycle-analysis.v1',
+                  source='head-paired-{2k,8k,32k,8k-e11}.json (head_paired.py, 2026-12-02)',
+                  identity='1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545',
+                  contexts=[])
+    for name in ('head-paired-2k.json', 'head-paired-8k.json', 'head-paired-32k.json',
+                 'head-paired-8k-e11.json'):
+        path = D / name
+        if path.exists():
+            result['contexts'].append(analyse(path))
+    (D / 'cycle-analysis.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

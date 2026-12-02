@@ -41,6 +41,16 @@ patched runtime with DwarfStar, oMLX through 0.7.4.dev1 and DeepInfer at the
 2026-11-04 cutoff. It is investigation evidence and decision options, not an
 approved optimization plan or dependency upgrade.
 
+The [DSpark Target Verify upstream audit](dspark-target-verify-upstream-audit.md)
+(2026-12-02) resolves the official DeepInfer December updates, the oMLX #4658 /
+#4722 fused verify gap, the independent Apple-Silicon implementations and the
+few-row MoE bound, and selects the next implementation task: adopt the upstream
+fused verify execution family, head kernel first (that sub-change is measured at
+−8.1 to −8.4 % per token with an identical canonical sequence). Supporting
+scripts and machine-readable summaries are in
+[the audit evidence directory](dspark-target-verify-audit-20261202/README.md).
+It is investigation evidence and a plan; no optimization was implemented.
+
 The [official Harness 0.2.2-alpha.2 Native Messages audit](../artifacts/harness-alpha2-compatibility/report.md)
 preserves source/installed identities, the compatibility matrix, dynamic-tool gaps
 and prior rc.2 execution evidence. It is source-scoped evidence and recommendations,

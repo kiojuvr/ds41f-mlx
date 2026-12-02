@@ -1,0 +1,431 @@
+{
+  "head_sha": "68f0edbe7f273b2465303b014a5b763b0d3643df",
+  "head_date": "2026-12-02T11:25:51+08:00",
+  "head_subject": "fix: disable NPU task queue during initialization",
+  "head_moved_past_68f0edbe": false,
+  "previous_reference_sha": "a679bb86ce36e883a98a97733492b686e5b9a08e",
+  "previous_reference_date": "2026-11-03T15:31:40+08:00",
+  "remote_tags": [],
+  "commits": [
+    {
+      "sha": "68f0edbe7f273b2465303b014a5b763b0d3643df",
+      "subject": "fix: disable NPU task queue during initialization",
+      "date": "2026-12-02T11:25:51+08:00"
+    },
+    {
+      "sha": "700814822b63fd04b73146b7deb346380cd90351",
+      "subject": "update: inference runtime, dependencies and docs",
+      "date": "2026-12-01T19:09:44+08:00"
+    }
+  ],
+  "commits_range": "a679bb86ce36e883a98a97733492b686e5b9a08e..68f0edbe7f273b2465303b014a5b763b0d3643df",
+  "commit_count": 2,
+  "license": {
+    "id": "Apache-2.0",
+    "path": "LICENSE",
+    "lines": 201,
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "notice_file": false,
+    "other_spdx_headers": false,
+    "reuse_restriction": "none beyond Apache-2.0 found in-tree; vendor submodule licenses not verified"
+  },
+  "scheduling_widths": {
+    "candidate_set": "the decode performance curve, i.e. every captured graph bucket (not a search, not all widths up to a cap)",
+    "anchor": "csrc/engine/mtp_varlen.hpp:246-265",
+    "bucket_source": "deepinfer/worker/cuda_graph_runner.py:build_graph_batch_sizes:42-52",
+    "feasibility": "skip buckets with target_q < num_seqs; cap the walk at local_max_q = num_seqs + total draft tokens",
+    "per_request_assignment": "one extra token per request in descending acceptance-rate order, round robin (mtp_varlen.hpp:329-333)",
+    "depth_ceiling_env": {
+      "name": "DEEPINFER_USE_NEXTN_DECODE",
+      "default": 5,
+      "anchor": "deepinfer/environ.py:130-131"
+    },
+    "enable_env": {
+      "name": "DEEPINFER_ENABLE_MTP_VARLEN",
+      "default": false,
+      "anchor": "deepinfer/environ.py:132"
+    },
+    "curve_points_are": "pairs of (batch_size, forward_ms) with strictly increasing batch_size (mtp_varlen.hpp:338-339)"
+  },
+  "cost_model_formula": {
+    "formula": "time_ms(i) = baseline_ms(curve[graph_idx]) + slope_ms * graph_size(graph_idx) + sampler_ms",
+    "anchor": "csrc/engine/mtp_varlen.hpp:264",
+    "baseline_ms": "profiled replay time of that graph bucket (model_runner.py:606-675)",
+    "slope_ms": "max(0.0, ForwardRuntimeEstimator::get()); residual fed as (forward_ms - baseline_ms)/graph_size (mtp_varlen.hpp:153,:236-238)",
+    "sampler_ms": "median sampler time for this num_seqs else the global sampler median else 0.0 (mtp_varlen.hpp:228-235)",
+    "objective": "argmax over buckets of expected_tokens / time_ms, strict > with zero default (mtp_varlen.hpp:266-278)",
+    "flops_used_in_decision": false,
+    "flops_note": "FlopsEstimator is stats/MFU only, gated on log_stats (scheduler.hpp:71)"
+  },
+  "acceptance_model": {
+    "source": "MTP confidence head, cumulatively multiplied over depth (sequence.hpp:124)",
+    "per_width_expected_tokens": "num_seqs + sum_{j < target_q - num_seqs} rate_j (mtp_varlen.hpp:241-257)",
+    "no_closed_form_p_accept_given_width": true,
+    "pad_rule": "1.0 when a real draft exists, 0.0 otherwise (mtp_varlen.hpp:184-196)",
+    "ordering": "rate descending, ties by ascending seq index (mtp_varlen.hpp:221-225)",
+    "settled_tokens_modelled": false,
+    "in_graph_acceptance_rule": "greedy equality with golden token when present, gated by the chain-prefix alive flag (tilelang_ops/cuda/sampler.py:196-221)"
+  },
+  "update_rule": {
+    "entry": "Scheduler::update_mtp_runtime -> MTPVarlen::update_runtime(num_seqs, graph_size, forward_ms, sampler_ms) (mtp_varlen.hpp:146-158)",
+    "caller": "deepinfer/engine/llm_engine.py:1018-1023",
+    "timing_source": "CUDA event pairs around the forward and sample launches (worker.py:140,:164)",
+    "forward_estimator": {
+      "name": "ForwardRuntimeEstimator",
+      "anchor": "csrc/engine/mtp_varlen.hpp:48-135",
+      "window_size": 5000,
+      "min_samples_per_graph": 10,
+      "statistic": "two-level median: median of the per-graph-size medians, each graph weighted equally",
+      "ema": false,
+      "sample": "(forward_ms - baseline_ms) / graph_size"
+    },
+    "sampler_estimator": {
+      "name": "SamplerRuntimeEstimator",
+      "anchor": "csrc/engine/mtp_varlen.hpp:24-42",
+      "window_size": 9,
+      "min_samples": 5,
+      "statistic": "median",
+      "ema": false,
+      "keys": "one per num_seqs (std::unordered_map) plus a global fallback"
+    },
+    "staleness": "batch total uses round N-2 acceptance rates, per-request split uses round N-1; in-flight pads gated on prev_step_is_decode (mtp_varlen.hpp:172-219)"
+  },
+  "graph_buckets": {
+    "builder": "deepinfer/worker/cuda_graph_runner.py:build_graph_batch_sizes:42-52",
+    "rule": "powers of two strictly below interval, then range(interval, max_size, interval), then max_size",
+    "interval_env": {
+      "name": "DEEPINFER_CUDAGRAPH_BATCH_SIZE_INTERVAL",
+      "default": 8,
+      "anchor": "deepinfer/environ.py:171"
+    },
+    "dflash_interval_env": {
+      "name": "DEEPINFER_DFLASH_CUDAGRAPH_BATCH_SIZE_INTERVAL",
+      "default": 8,
+      "anchor": "deepinfer/environ.py:174"
+    },
+    "max_size": "max_num_seqs * (1 + nextn) for the main and target-sampling runners (model_runner.py:78-81,:88-90)",
+    "replay_selection": "bisect_left, raising when total_q exceeds the largest bucket (cuda_graph_runner.py:145-148)",
+    "equal_weights_in_curve": true,
+    "role": "both the candidate width set and the cost index"
+  },
+  "distributed_scope_note": "DP coordination (mtp_varlen.hpp:280-324, scheduler.hpp:112-120) is data-parallel only and is not part of the single-device algorithm",
+  "classification_counts": {
+    "already equivalent": 8,
+    "applicable without semantic changes": 6,
+    "applicable with Apple-Silicon adaptation": 13,
+    "hardware-specific / not applicable": 15,
+    "incompatible with local invariants": 0,
+    "insufficient evidence": 2,
+    "total": 44
+  },
+  "classification": [
+    {
+      "mechanism": "Empty-curve fallback verifies all draft tokens and stops estimator updates",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule/update_runtime",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:BatchPolicy(fixed=)/batch_generator.py:_mtp_depth_fixed",
+      "classification": "already equivalent",
+      "note": "Fixed-depth mode also skips the search, so it is strictly stronger than the empty-curve fallback."
+    },
+    {
+      "mechanism": "Candidate verification widths are the captured graph buckets, scored exhaustively",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :246-265",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:BatchPolicy.score over depth 1..max_depth",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Bucketed key is total_q there and draft depth here."
+    },
+    {
+      "mechanism": "Expected verified tokens = num_seqs + sum of cumprod acceptance rates",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :241-257",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:BatchPolicy.score :80-84",
+      "classification": "already equivalent",
+      "note": "Same geometric prefix sum, 1 + sum of reach products."
+    },
+    {
+      "mechanism": "Per-request verification width by rate-ranked round robin",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :329-333",
+      "local_equivalent": null,
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Local state.drafts is (depth,) and uniform; ragged per-request rows not verified feasible."
+    },
+    {
+      "mechanism": "Cost model baseline + slope*graph_size + sampler_ms",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :262-264",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:BatchPolicy.score + batch_generator.py:MARGINAL_MS",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Local has a marginal-cost term but no measured launch curve."
+    },
+    {
+      "mechanism": "Two-level median forward-slope estimator, window 5000, min 10 samples",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:ForwardRuntimeEstimator :48-135",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:BatchPolicy.costs deque(maxlen=8)",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Same median statistic, different key (graph size vs depth) and window."
+    },
+    {
+      "mechanism": "Sampler-cost estimator, window 9, min 5, per num_seqs plus global fallback",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:SamplerRuntimeEstimator :24-42,:228-235",
+      "local_equivalent": null,
+      "classification": "applicable without semantic changes",
+      "note": "Local times one whole cycle, so sampler cost is currently attributed to depth."
+    },
+    {
+      "mechanism": "Throughput argmax with strict > and zero default",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:select_index :266-278",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:BatchPolicy.score + hysteresis 1.03",
+      "classification": "already equivalent",
+      "note": "Local adds a 3% switch hysteresis."
+    },
+    {
+      "mechanism": "N-2 batch / N-1 per-request staleness rule keyed on schedule_cnt-process_cnt",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :172-219",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:observe_mtp time_sample/stable and last_seen ages",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Counters there, ages here."
+    },
+    {
+      "mechanism": "In-flight draft pad rule gated on prev_step_is_decode",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :211-212",
+      "local_equivalent": null,
+      "classification": "applicable without semantic changes",
+      "note": "Only needed if the local cycle is pipelined across prefill."
+    },
+    {
+      "mechanism": "Decode performance curve profiled per bucket with trimmed mean and TTL cache",
+      "path_symbol": "deepinfer/worker/model_runner.py:profile_decode_perf :606-675",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_generator.py:_warmup sweep and batch_policy.py:standard_warmup",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Cache idea transfers; CUDA-event timing does not."
+    },
+    {
+      "mechanism": "Runtime feedback from CUDA event pairs on the device timeline",
+      "path_symbol": "deepinfer/engine/llm_engine.py:1018-1023",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_policy.py:cycle_time_ms wall clock",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "mx.eval timing is host-visible; no device event equivalent needed."
+    },
+    {
+      "mechanism": "Graph bucket construction pow2 then interval 8 then max",
+      "path_symbol": "deepinfer/worker/cuda_graph_runner.py:build_graph_batch_sizes :42-52",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Requires CUDA graph capture; MLX builds lazily with no capture."
+    },
+    {
+      "mechanism": "Verification captured inside one device graph (norm+matmul+mask+accept)",
+      "path_symbol": "deepinfer/worker/target_sampling_cuda_graph_runner.py:TargetSamplingCudaGraphRunner :33-105",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_generator.py:_run_verify_cycle_chain eager fused forward",
+      "classification": "hardware-specific / not applicable",
+      "note": "No graph capture API in MLX."
+    },
+    {
+      "mechanism": "Deferred result consumption: outputs consumed next cycle before overwrite",
+      "path_symbol": "deepinfer/model_executor/layers/target_sampling.py:TargetSamplingOutput.as_result :146-158",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_generator.py:mx.async_eval drafts with one sync next cycle",
+      "classification": "already equivalent",
+      "note": "Same overlap at a different layer."
+    },
+    {
+      "mechanism": "Pinned / mapped host output alias for kernel-direct host writes",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/mapped_host_memory.py:MappedHostMemoryTensor :12-50",
+      "local_equivalent": null,
+      "classification": "already equivalent",
+      "note": "Apple Silicon unified memory makes host output natively visible; no H2D copy to hide."
+    },
+    {
+      "mechanism": "Persistent pre-allocated sampling output narrowed per bucket",
+      "path_symbol": "deepinfer/model_executor/layers/target_sampling.py:TargetSamplingOutput.allocate/narrow :67-144",
+      "local_equivalent": null,
+      "classification": "applicable without semantic changes",
+      "note": "Avoid per-cycle allocation."
+    },
+    {
+      "mechanism": "In-graph greedy acceptance with chain-prefix gating (alive)",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/cuda/sampler.py:get_accept_result :196-221",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/cache_rollback.py:rollback_speculative_cache",
+      "classification": "already equivalent",
+      "note": "Chain-prefix semantics match."
+    },
+    {
+      "mechanism": "Rejection sampling on sampler-corrected draft logprobs",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/fused_sample.py:fused_sample :19-60",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_generator.py:_accept_lp_for",
+      "classification": "already equivalent",
+      "note": "Same ratio/residual-distribution requirement."
+    },
+    {
+      "mechanism": "MTP confidence head feeds per-position width allocation",
+      "path_symbol": "deepinfer/model_executor/layers/target_sampling.py:predict_accept_rates :527-539",
+      "local_equivalent": "omlx/patches/deepseek_v41/dspark.py:confidence_head (computed, unused by policy)",
+      "classification": "applicable without semantic changes",
+      "note": "Local computes per-position confidence but the depth policy never reads it."
+    },
+    {
+      "mechanism": "Stop-token zeroing of confidence rows at pool store",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/store_mtp_info.py:store_mtp_info :42-44",
+      "local_equivalent": null,
+      "classification": "applicable without semantic changes",
+      "note": "Prevents a stopped request from bidding for width."
+    },
+    {
+      "mechanism": "MTP info pool indexed by scheduler slot with reserved slot 0",
+      "path_symbol": "deepinfer/model_executor/layers/mtp_info_pool.py:MTPInfoPool :15-58",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batched_head.py:_HeadCache/flush",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Slot indirection is host-indexed; local keeps a per-UID head cache."
+    },
+    {
+      "mechanism": "Per-request sampling params kept [req_cnt] and expanded to [total_q] on device",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/prepare_verification_input.py:prepare_verification_input :34-59",
+      "local_equivalent": null,
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Avoids host per-row expansion work."
+    },
+    {
+      "mechanism": "GPU-side seqlens_q from cumprod(confidence) with rank-based top-k budget split",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/schedule_mtp_varlen.py:compute_seqlens_q_by_confidence_rates :12-42",
+      "local_equivalent": null,
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Needs a Metal reduce/sort kernel locally."
+    },
+    {
+      "mechanism": "Mapped-host read-back of the corrected seqlens_q",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/schedule_mtp_varlen.py :30-34",
+      "local_equivalent": null,
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Consumed by deepinfer csrc/engine/zos.cpp:update_metadata_for_sampling_zos (279-304); unified memory makes the read-back cheaper locally."
+    },
+    {
+      "mechanism": "Fused transform+sample+verify+logprobs in one device kernel",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/fused_sample.py:fused_sample :19-60",
+      "local_equivalent": null,
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Metal kernel work, not a code port."
+    },
+    {
+      "mechanism": "RNG stream separation by position hash DRAFT_POS_HASH_MUL=10000019",
+      "path_symbol": "deepinfer/model_executor/layers/tilelang_ops/common.py:DRAFT_POS_HASH_MUL :33",
+      "local_equivalent": null,
+      "classification": "insufficient evidence",
+      "note": "Local per-row key derivation was not inspected."
+    },
+    {
+      "mechanism": "DFlash fixed-stride draft metadata including swa_block_size",
+      "path_symbol": "deepinfer/model_executor/input_metadata/dflash.py:build_dflash_input :36-82",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/deepseek_v4_dspark.py:DSparkContextCache",
+      "classification": "hardware-specific / not applicable",
+      "note": "Tied to varlen SWA / FlashMLA scheduling."
+    },
+    {
+      "mechanism": "V41F fused qkv-LoRA and wv-o projections (DeepGEMM experimental, SM10, shape-locked)",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/v41f_projections.py:init_v41f_*/v41f_* :23-122",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Requires props.major==10 and exact V4.1-Flash shapes."
+    },
+    {
+      "mechanism": "Mega gate / mega MoE replaces the tile_kernels top-k gate fallback",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/mlp.py:DeepseekMoE.gate :399-402",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "DeepGEMM-only."
+    },
+    {
+      "mechanism": "Scale-factor column-major packing for packed K=1",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/mlp.py:_copy_column_major_sf :40-45",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "FP8 block-scaling layout concern."
+    },
+    {
+      "mechanism": "Shifted-HC identity pre-mix applied eagerly as a stream-0 slice",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/hc.py:HCLayerMixin :212-218",
+      "local_equivalent": "omlx/patches/deepseek_v41/language.py:hc_pre/hc_post",
+      "classification": "already equivalent",
+      "note": "Algebraic identity, not new semantics."
+    },
+    {
+      "mechanism": "HCLazyPostData.clear() collapses the post/pre release paths",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/hc_lazy.py:HCLazyPostData.clear :24-31",
+      "local_equivalent": null,
+      "classification": "applicable without semantic changes",
+      "note": "Memory-release ordering only."
+    },
+    {
+      "mechanism": "MHC split-K count sourced from tile_kernels keyed on mhc_fn width",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/mhc_ops.py:mhc_pre_norm_fn :118-121",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "CUDA/Ascend mhc kernels."
+    },
+    {
+      "mechanism": "Dedicated KV store stream overlapping SWA transform with Q projection",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/attn.py:_get_kv_stream :64-67",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "CUDA stream prioritisation model."
+    },
+    {
+      "mechanism": "Prefill KV-index caching across layers",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/attn.py:_get_prefill_kv_index :624-640",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Context-parallel prefill path."
+    },
+    {
+      "mechanism": "Context-parallel all-gather byte accounting per rank",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/attn.py:get_max_ag_bytes_per_rank :108,:395-414",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Distributed context parallel."
+    },
+    {
+      "mechanism": "Data-parallel Q coordination (simple upper-median / complex SUM-MAX allreduce)",
+      "path_symbol": "csrc/engine/mtp_varlen.hpp:MTPVarlen::schedule :280-324",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Single device has no data-parallel peer group; out of scope."
+    },
+    {
+      "mechanism": "FLOPs estimator for MFU statistics",
+      "path_symbol": "csrc/engine/flops_estimator.hpp:FlopsEstimator :19-52",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Stats-only (scheduler.hpp:71, log_stats gated); not in the width decision."
+    },
+    {
+      "mechanism": "ZOS deferred post-processing overlap",
+      "path_symbol": "deepinfer/worker/worker.py:execute_model_step :188-196",
+      "local_equivalent": "omlx/patches/mlx_lm_mtp/batch_generator.py:mx.async_eval deferral",
+      "classification": "applicable with Apple-Silicon adaptation",
+      "note": "Same overlap idea, one-step depth."
+    },
+    {
+      "mechanism": "Batched H2D copy stream for sampler inputs",
+      "path_symbol": "deepinfer/copy_streams.py:h2d_batch :14-45",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "No discrete H2D on Apple Silicon."
+    },
+    {
+      "mechanism": "Vendor submodule pins (DeepGEMM/FlashMLA/DeepEP-*/DeepSelect)",
+      "path_symbol": "vendor/* gitlinks in .gitmodules",
+      "local_equivalent": null,
+      "classification": "insufficient evidence",
+      "note": "Submodule contents and licenses were not fetched."
+    },
+    {
+      "mechanism": "Engram n-gram hash routing with rank-seeded load-balance ids",
+      "path_symbol": "deepinfer/model_executor/models/v4_modules/engram.py:EngramRuntime :169-190",
+      "local_equivalent": "omlx/patches/deepseek_v41/engram.py",
+      "classification": "hardware-specific / not applicable",
+      "note": "Userbuffer + FP8 sharded embedding path."
+    },
+    {
+      "mechanism": "deep_select.interface.topk in the MTP draft head",
+      "path_symbol": "deepinfer/model_executor/models/mtp/dflash.py:DFlash.sample_drafts :324-334",
+      "local_equivalent": null,
+      "classification": "hardware-specific / not applicable",
+      "note": "Vendor kernel."
+    }
+  ]
+}

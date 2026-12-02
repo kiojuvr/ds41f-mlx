@@ -1,0 +1,398 @@
+{
+  "audit": {
+    "phase": "D",
+    "title": "Independent Target Verify and Kernel Implementations",
+    "date": "2026-12-02",
+    "timezone": "Asia/Tokyo",
+    "mode": "research-only",
+    "benchmarks_run": false,
+    "models_run": false,
+    "writes": "/Volumes/SDXC-512/ds41f-mlx/artifacts/dspark-verify-audit-20261202/",
+    "clone_root": "/tmp/indep",
+    "target_under_study": {
+      "runtime": "ds41f-mlx",
+      "model": "DeepSeek-V4.1-Flash-1017 (official checkpoint)",
+      "host": "Mac Studio M3 Ultra 512 GB",
+      "gpu": "applegpu_g15d",
+      "gpu_generation": 15,
+      "mlx": "0.32.2",
+      "omlx": "0.7.0 (pinned)",
+      "dspark": {
+        "block_size": 5,
+        "verify_rows": "2-4",
+        "depth_cap": 3,
+        "routed_experts": 384,
+        "top_k": 6,
+        "shared_experts": 1,
+        "expert_format": "MXFP4 group 32 (E2M1 + E8M0)",
+        "dense_format": "MXFP8 E4M3, E8M0 32x32 tile scales row-replicated",
+        "engram": "SSD"
+      },
+      "measured": {
+        "target_verify_share_of_decode": "76-88 %",
+        "verify_ms_per_pass": "82-86",
+        "settled_tokens_per_pass": "2.5-2.7",
+        "host_graph_build_share_of_pass": "36-41 %"
+      }
+    },
+    "nax_constraint": {
+      "rule": "MLX is_nax_available() requires macOS >= 26.2 and GPU generation >= 17 ('p' -> 18)",
+      "source": "mlx/backend/metal/device.cpp:1052-1070 @ b16ae445",
+      "consequence": "M3 Ultra (g15d) can never take a NAX kernel from any audited project"
+    }
+  },
+  "summary_table": [
+    {
+      "repo": "ashhart/TensorFold",
+      "url": "https://github.com/ashhart/TensorFold",
+      "revision": {
+        "sha": "da397fddfb615ad9d9cfa941a2ae87a35d909cec",
+        "date": "2026-12-02",
+        "tag": "v1.3.8-14-gda397fddf",
+        "released_upgrade_tag": "v1.3.2 = b472b9f84ca9505d1d31020bed8fb4b5c7fdc33a (2026-11-20)"
+      },
+      "license": "Apache-2.0",
+      "license_evidence": "LICENSE:1; NOTICE says pre-0.6.0 code keeps MIT in LICENSES/MIT.txt",
+      "hardware": "Apple Metal; M3 Ultra and M5 Ultra measured upstream; no NAX in the multi-row expert path",
+      "checkpoint_format": "official DSV4.1 release weights as published (MXFP4 experts, FP8/MXFP8 dense)",
+      "technique": "multi-row MXFP4 expert decode; one E2M1 group decode shared by 2-16 rows; pass tiers 2/4/6/8 gate-up and 2/4 down; padding rows unwritten",
+      "transferable_to_m3": true,
+      "evidence_quality": "highest: source + kernel-contract bit-equality requirement + changelog with M3 Ultra numbers; upstream-reported",
+      "recommendation": "adopt the technique; port the Metal source selectively; do not vendor the repo",
+      "key_symbols": [
+        "zig/kernels/metal/deepseek_v41/experts.metal:239-278 ds_rows_chains",
+        "zig/kernels/metal/deepseek_v41/experts.metal:281 ds_tier",
+        "zig/kernels/metal/deepseek_v41/experts.metal:284-294 ds_upc_pass",
+        "zig/kernels/metal/deepseek_v41/experts.metal:297-320 tf_dsv41_xp_upc_rows",
+        "zig/kernels/metal/deepseek_v41/experts.metal:352-365 ds_down_pass",
+        "zig/kernels/metal/deepseek_v41/experts.metal:368-386 tf_dsv41_xp_down_rows",
+        "zig/kernels/metal/deepseek_v41/experts.metal:179-186 ds_fp4_word",
+        "zig/kernels/metal/deepseek_v41/experts.metal:192-237 tf_dsv41_xp_upc_one",
+        "zig/kernels/metal/deepseek_v41/experts.metal:414-435 tf_dsv41_xp_down_one",
+        "zig/kernels/metal/deepseek_v41/experts_kimi.metal:6-10 k3_fp4_pair",
+        "zig/kernels/metal/deepseek_v41/experts_kimi.metal:13-15 k3_e8m0",
+        "zig/kernels/metal/deepseek_v41/experts_kimi.metal:18-23 k3_scaled_fma",
+        "zig/kernels/metal/deepseek_v41/experts_kimi.metal:145-150 k3_xtree8",
+        "zig/kernels/metal/deepseek_v41/experts_kimi.metal:41 tf_dsv41_route_plan",
+        "zig/src/families/deepseek_v41/metal/experts.zig:6-9 dims hidden 5120 width 2304 experts 384 topk 6",
+        "zig/src/families/deepseek_v41/metal/experts.zig:92 rows 1..16",
+        "zig/src/core/contract/dsv41_experts_records.zig:10-13 launch records tg_memory 13568 vs 1024"
+      ],
+      "release_status": "merged and released: CHANGELOG.md:1508 under the 1.3.2 heading CHANGELOG.md:1419 (PR #2983, part of #2984)",
+      "upstream_perf_claim": "M3 Ultra: decode 5-17 % faster at 1-2 streams and 2-5 % at 3-4; M5 Ultra 6-17 % and 2-3 %; every token unchanged",
+      "correctness_claim": "each row's bits equal the one-row kernel's (source comments experts.metal:239,296,367 + changelog); kernel contract can enforce spec.replaces bit-equality (core/contract/gates.zig:226-227,253) but NO registration declaring replaces for tf_dsv41_xp_upc_rows/tf_dsv41_xp_down_rows was found in zig/src; high confidence, not proven",
+      "measured_by_auditor": false
+    },
+    {
+      "repo": "IngeniousIdiocy/ds4-v41-m3ultra",
+      "url": "https://github.com/IngeniousIdiocy/ds4-v41-m3ultra",
+      "revision": {
+        "sha": "43f6851c25ca304dd1442e86c6201013b0560039",
+        "date": "2026-11-02",
+        "branch": "v41-m3ultra",
+        "tag": "v41-oct-release = eb0c342ea1ca4a69c50b1e5ce19f6026bb0906b5 (2026-10-21)",
+        "commits_since_tag": 213
+      },
+      "license": "MIT",
+      "license_evidence": "LICENSE:1 'MIT License', holders ds4.c authors, ggml authors, DeepSeek",
+      "hardware": "M3 Ultra 512 GB, 80-core (README.md:4-5,38); NAX used only for prefill with >= 16 tokens (ds4_metal.m:19428)",
+      "checkpoint_format": "GGUF; routed experts MXFP4 preserved from native checkpoint (ds4.c:1058, block_mxfp4 ds4.c:1106-1116, 17 B per 32 values); dense Q8_0/F16",
+      "technique": "verify-stack fusion, distinct-expert dedup across rows, row matmuls, batched verify attention, async Engram reads, one queued command stream",
+      "transferable_to_m3": "partial",
+      "evidence_quality": "high for idle/launch claims (per-group switches, encoder timeline, in-repo bit-equality tests); upstream-reported",
+      "recommendation": "adopt idle-time and Engram techniques first; skip Q8_0 math kernels",
+      "identifiers_verified": {
+        "VERIFY_STACK": "ds4_gpu.h:142 (1ull<<23)",
+        "VERIFY_COPIES": "ds4_gpu.h:141 (1ull<<24)",
+        "VERIFY_DECODE": "ds4_gpu.h:140 (1ull<<25)",
+        "VERIFY_INDEXED": "ds4_gpu.h:89 (1ull<<41)",
+        "ROWS_MMA": "ds4_gpu.h:70 (1ull<<22), listed in DS4_GPU_V41_NOT_EXACT ds4_gpu.h:148",
+        "also_present": {
+          "VERIFY_BATCH": "ds4_gpu.h:77 (1ull<<29)",
+          "ROW_MATMULS": "ds4_gpu.h:69 (1ull<<21)",
+          "MOE_DEDUP": "docs/METAL-V41.md:521",
+          "VERIFY_KERNELS": "docs/METAL-V41.md:480",
+          "PUBLIC_CONTROLLER": "docs/METAL-V41.md:497"
+        },
+        "not_found": []
+      },
+      "upstream_measurements": {
+        "verify_block_median_ms": {
+          "before": 79.8,
+          "with_VERIFY_STACK": 70.1,
+          "with_VERIFY_STACK_and_VERIFY_DECODE": 72.5,
+          "note": "60 replayed real agent requests, 134K-278K context, one stream; the 72.5 configuration is the exact one",
+          "source": "docs/METAL-V41.md:1305-1312"
+        },
+        "decode_speedup": "+3.7 % (95 % interval +1.8 to +5.9)",
+        "VERIFY_COPIES": "-0.51 ms per verify at short depth and 300K; +0.2 % and +0.6 % t/s",
+        "ENGRAM_ASYNC": "~30 ms of idle GPU time removed in front of each six-row verify block; DSpark code 32.6 -> 39.8 t/s",
+        "DECODE_QUEUE": "8K decode 48.6 -> 36.2 ms per token, almost all idle time; 8K 20.6 -> 27.6 t/s",
+        "MOE_DEDUP": "six-row verify block repeats 31-34 % of its experts; one threadgroup per distinct expert",
+        "VERIFY_STACK_pass_counts": "1756 passes per step vs 684 for independent rows (598 of them one small copy each), ~7 us idle per extra pass"
+      },
+      "correctness_evidence_in_repo": [
+        "tests/test_deepseek41_metal.c:3342 VERIFY_BATCH 2-8 rows vs each row alone, bit for bit",
+        "tests/test_deepseek41_metal.c:3842 VERIFY_INDEXED index rows vs batch scorer",
+        "docs/METAL-V41.md:1316-1320 0 differing logits and 0 differing state bytes; exact verify on 44 saved sessions"
+      ],
+      "not_transferable": [
+        "ROWS_MMA (not bit-exact, docs/METAL-V41.md:461-479)",
+        "VERIFY_INDEXED (verified logits are not serial decoding's bits, docs/METAL-V41.md:580-603)",
+        "Q8_0/F16 dense math kernels (ROW_MATMULS, PREFILL_MATMUL, SHORT_MMA)"
+      ],
+      "measured_by_auditor": false
+    },
+    {
+      "repo": "ml-explore/mlx",
+      "url": "https://github.com/ml-explore/mlx",
+      "revision": {
+        "sha": "b16ae44524713ebcb6399b63cdde1541acaeb1bd",
+        "date": "2026-12-02",
+        "releases": {
+          "v0.32.2": "1f8e74e3 2026-08-25 (our pin)",
+          "v0.32.3": "64ea011c 2026-09-28",
+          "v0.32.4": "36969c09 2026-10-14",
+          "v0.32.5": "cfc675e9 2026-11-25"
+        }
+      },
+      "license": "MIT",
+      "license_evidence": "mlx/LICENSE",
+      "hardware": "all Apple GPUs; NAX paths require generation >= 17 (M5) and macOS >= 26.2",
+      "checkpoint_format": "mxfp4/mxfp8 (group 32, E8M0) and affine",
+      "technique": "gather_qmm, qmv/qmv_wide/qmv_mma, steel-MMA gather; no small-M MoE gather kernel",
+      "transferable_to_m3": "partial",
+      "evidence_quality": "high for version/containment facts; performance claims are third-party measurements",
+      "recommendation": "do not wait on MLX for MoE gather; version bump matters only for qmv_mma/dense paths",
+      "version_facts": [
+        "v0.32.2 has zero occurrences of qmv_mma in mlx/backend/metal/quantized.cpp (only qmv and qmv_wide)",
+        "PR #4712 c6abf0db qmv_mma/qmv_nax 6-16 rows and PR #4787 ba8c005c affine qmv_mma 3-16 rows first appear in v0.32.5",
+        "PR #4860 6d38ff93 bits 2/3/5/6, #4728 007478f1 qmv_wide row tiles 8, #4709 52a6c234 fp4->half, #4682 bff10220 and #4781 91473241 NAX staged: all v0.32.5",
+        "PR #4567 a2a09fd5 and #4572 90089440 gather_mm improvements: first in v0.32.3",
+        "HEAD-only, no release: #4977 6f84a1fc fp32 gemv_wide small M; #4993 f2a32fd9 NAX gather_qmm K-tail bound"
+      ],
+      "dispatch_facts": [
+        "use_qmv_mma mlx/backend/metal/quantized.cpp:635-705; min_rows 3 (gen<=14 non-ultra) / 4 (ultra or gen>=15) for affine non-NAX, 4 for 4-bit affine, else 6",
+        "use_qmv_mma called only from dispatch_qmm_t :2384-2387 (dense transposed matmul, non_batched, M<=16); gather_qmm :1780 and gather_qmm_rhs :2166 never call it",
+        "non-NAX fp-mode qmv_mma predicate on a 'd' part requires N >= 4096 and K >= 4096 (:678-682); our expert gate/up is N=2304 K=5120 so it would not be selected",
+        "fp gather kernels instantiated at 32x32 tiles mlx/backend/metal/kernels/fp_quantized.metal:65-66",
+        "non-NAX grouped-RHS gather uses int bm = 16, bn = 32, bk = 32 under a TODO: Tune the block sizes (quantized.cpp:2238-2239); lhs-index gather uses bm=32 bn=32 (:1824-1825)",
+        "is_nax_available mlx/backend/metal/device.cpp:1052-1070: macOS 26.2+ and generation >= 17 ('p' -> 18)"
+      ],
+      "format_interop_unverified": {
+        "claim": "MLX mxfp8 (default group_size 32, bits 8, mlx/ops.cpp:4854-4857) can host the official dense weights losslessly because the official 32x32 tile scale broadcast along rows equals MLX's per-row per-32 scale",
+        "status": "analysis only; no checkpoint bytes read; must be validated before reliance",
+        "requantization": "none required for payload E4M3 bytes; only the scale tensor is expanded"
+      },
+      "measured_by_auditor": false
+    },
+    {
+      "repo": "anicaise-ai/moe-small-l-bench",
+      "url": "https://github.com/anicaise-ai/moe-small-l-bench",
+      "revision": {
+        "sha": "bc96a516452a04c0ae8d632b98cb7297d7357fa0",
+        "date": "2026-07-17",
+        "commits": 2
+      },
+      "license": "none",
+      "license_evidence": "no LICENSE* file present in the repository tree",
+      "hardware": "M3 Ultra 512 GB",
+      "checkpoint_format": "GLM-5.2 mxfp4 banks, measurement only",
+      "technique": "methodology: occupancy vs indirection vs dequant decomposition; adjacent-token expert overlap recorder",
+      "transferable_to_m3": "methodology only",
+      "evidence_quality": "medium; the discussion later retracts the ~0.3 ms/dispatch floor it published as a ~3x measurement artifact",
+      "recommendation": "reuse the method, not the code (no licence grant)",
+      "measured_by_auditor": false
+    },
+    {
+      "repo": "bstnxbt/dflash-mlx",
+      "url": "https://github.com/bstnxbt/dflash-mlx",
+      "revision": {
+        "sha": "60803233af4589e18588b9bacbb03880801c828a",
+        "date": "2026-08-20",
+        "tag": "v0.1.9",
+        "commits": 125
+      },
+      "license": "Apache-2.0",
+      "license_evidence": "LICENSE:1",
+      "hardware": "M5 Max measured (README benchmarks, MLX 0.31.1); steel simdgroup-MMA fallback for older GPUs; NAX gated on applegpu_g17*",
+      "checkpoint_format": "MLX affine 4-bit only; every resolver returns None unless bits == 4",
+      "technique": "verify_qmm: BM=16 ktmpl JIT kernels, M=4 k-split kernel, deterministic super-tree fp16 reduction, explicit NAX probe with portable fallback",
+      "transferable_to_m3": "technique only",
+      "evidence_quality": "medium: shipped and benchmarked, but on M5 and not for MXFP4",
+      "recommendation": "reference design for verify-width tiling and determinism; not reusable code for our checkpoint",
+      "variants": {
+        "m16_nax_ktmpl": "verify_qmm.py:74-190, constexpr int BM = 16 (:83), mpp::tensor_ops (:81,:128), NAX/M5 only",
+        "m4_ksplit_np": "verify_qmm.py:193-334, constexpr int M = 4 (:205)",
+        "m16_combo_ktmpl": "verify_qmm.py:336-437",
+        "m16_super_tree_fp16_ktmpl": "verify_qmm.py:439-586",
+        "mma2big": "verify_qmm.py:588-687",
+        "mma2big_8bit": "verify_qmm.py:689-786"
+      },
+      "hardware_gate": "verify_qmm.py:59-61 _nax_verify_available requires architecture startswith applegpu_g17",
+      "quantization_gate": "verify_qmm.py:31,37,49 reject any bits != 4",
+      "verify_width": "16 tokens (block-diffusion draft, arXiv 2602.06036); an M=4 k-split kernel also exists",
+      "measured_by_auditor": false
+    }
+  ],
+  "discussion_3801": {
+    "url": "https://github.com/ml-explore/mlx/discussions/3801",
+    "title": "Small-L fused expert gather for fine-grained MoE decode",
+    "hardware": "M3 Ultra 512 GB, GLM-5.2 mxfp4 layer-40 bank, mlx 0.32.0",
+    "measured": {
+      "L1_ms": 0.55,
+      "L2_ms": 0.72,
+      "L2_speedup": 1.3,
+      "L2_union_floor": 1.16,
+      "L4_speedup": 1.89,
+      "L4_union_floor": 1.71,
+      "L6_speedup": 2.54,
+      "L6_union_floor": 2.23,
+      "recoverable": "~10 % at L=2, ~8-12 % at L=4-6",
+      "k_scaling_effective_BW_GBs": {
+        "1": 20,
+        "8": 155,
+        "32": 389,
+        "128": 558,
+        "256": 640
+      },
+      "peak_BW_GBs": 819,
+      "indirection_penalty_pct": 14,
+      "mxfp4_vs_affine_dequant_penalty_pct": 6,
+      "in_graph_dispatch_us": 105,
+      "in_graph_effective_BW_GBs": 509,
+      "in_graph_pct_of_peak": 62,
+      "eval_per_call_artifact": "~3x"
+    },
+    "conclusion_quoted": "current gather_qmm is already within ~10 % of the union-bytes floor at every small L",
+    "verify_relevant_quote": "a verify cycle at M~2-3 still costs ~100 ms vs ~40-50 ms single-row - the residual ~2x is in the DSA attention/indexer path and per-cycle sync, not expert bytes",
+    "corroboration": {
+      "url": "https://github.com/jundot/omlx/issues/2160",
+      "hardware": "M3 Ultra 512 GB, oMLX",
+      "observation": "MTP TG -24.8 % at 131K and -33.6 % at 200K vs non-MTP",
+      "caveat": "used an oQ4e checkpoint (inadmissible here); indexer attribution is second-hand and unverified"
+    }
+  },
+  "transferable_techniques": [
+    {
+      "rank": 1,
+      "name": "Engram reads off the verify critical path",
+      "source": "ds4-v41-m3ultra ENGRAM_ASYNC, docs/METAL-V41.md:132-168",
+      "why": "each verify row starts its Engram reads on a worker, early layers encode meanwhile, each table joins just before its layer; upstream measured ~30 ms of idle removed in front of each six-row verify block",
+      "fits": "Engram on SSD plus an 82-86 ms verify pass with a large host-side share",
+      "hardware": "M3 Ultra",
+      "format_dependency": "none"
+    },
+    {
+      "rank": 2,
+      "name": "One queued command stream per verify pass (commit every two layers, not per layer)",
+      "source": "ds4-v41-m3ultra DECODE_QUEUE, docs/METAL-V41.md:101-118",
+      "why": "8K decode 48.6 -> 36.2 ms per token, almost all idle time",
+      "fits": "host graph build is 36-41 % of the pass",
+      "hardware": "M3 Ultra",
+      "format_dependency": "none"
+    },
+    {
+      "rank": 3,
+      "name": "Collapse the per-row kernel count of the verify stack",
+      "source": "ds4-v41-m3ultra VERIFY_STACK + VERIFY_COPIES, docs/METAL-V41.md:1296-1316",
+      "why": "six-row block ran 1756 passes vs 684 for independent rows; fusing the stack and the copies removed 18.9 ms + 0.51 ms",
+      "fits": "per-pass idle ~7 us x many launches",
+      "hardware": "M3 Ultra",
+      "format_dependency": "none"
+    },
+    {
+      "rank": 4,
+      "name": "One MXFP4 weight decode per expert shared by all verify rows, per-row-equal arithmetic",
+      "source": "TensorFold ds_rows_chains + ds_tier, experts.metal:239-320",
+      "why": "4-row verify needs one gate/up pass and one down pass per expert; upstream M3 Ultra 5-17 % at 1-2 streams, 2-5 % at 3-4",
+      "fits": "exactly our 2-4 rows and MXFP4 group-32 experts; shapes hidden 5120 / width 2304 / 384 experts / top-6 match",
+      "hardware": "M3 (no NAX in the path)",
+      "format_dependency": "MXFP4 E2M1 + E8M0 only"
+    },
+    {
+      "rank": 5,
+      "name": "Distinct-expert dedup across verify rows",
+      "source": "ds4-v41-m3ultra MOE_DEDUP, docs/METAL-V41.md:521-534",
+      "why": "31-34 % of a six-row block's experts are repeats; one threadgroup per distinct expert, same bits per row",
+      "fits": "same idea as TensorFold slots, format-independent planning dispatch",
+      "hardware": "M3 Ultra",
+      "format_dependency": "MXFP4 only in their implementation, concept is general"
+    },
+    {
+      "rank": 6,
+      "name": "Read multi-row x from device memory instead of staging it in threadgroup memory",
+      "source": "TensorFold contract records, dsv41_experts_records.zig:10-13 (13568 B -> 1024 B per group)",
+      "why": "more resident threadgroups; cheapest occupancy win found",
+      "hardware": "M3",
+      "format_dependency": "none"
+    },
+    {
+      "rank": 7,
+      "name": "Verify-width-specialised kernel templates with an optional deterministic reduction",
+      "source": "dflash-mlx verify_qmm *_ktmpl and super_tree_fp16 variants",
+      "why": "JIT per (K, group_size, dtype) with an explicit NAX probe and a portable fallback; determinism as a selectable property",
+      "hardware": "pattern, M3-capable through the steel fallback",
+      "format_dependency": "their kernels are affine-4bit; the pattern is not"
+    }
+  ],
+  "not_transferable": [
+    {
+      "item": "ds4 ROWS_MMA",
+      "reason": "explicitly not bit-exact; excluded by the state-consistency and no-semantics-loss constraints",
+      "source": "docs/METAL-V41.md:461-479"
+    },
+    {
+      "item": "ds4 VERIFY_INDEXED",
+      "reason": "batched verify attention whose verified logits are not serial decoding's bits",
+      "source": "docs/METAL-V41.md:580-603"
+    },
+    {
+      "item": "ds4 ROW_MATMULS / PREFILL_MATMUL / SHORT_MMA math kernels",
+      "reason": "Q8_0/F16 GGUF dense format, not our MXFP8",
+      "source": "docs/METAL-V41.md:442-459,654-762"
+    },
+    {
+      "item": "dflash verify_qmm kernels",
+      "reason": "affine int4 only (bits == 4 guards) and the primary BM=16 path is NAX/M5-only",
+      "source": "dflash_mlx/verify_qmm.py:31,37,49,59-61"
+    },
+    {
+      "item": "MLX qmv_mma / qmv_nax / NAX gather kernels",
+      "reason": "generation >= 17 hardware; and qmv_mma is unreachable from gather_qmm",
+      "source": "quantized.cpp:635-705,2384-2387; device.cpp:1052-1070"
+    },
+    {
+      "item": "mlx-stream EXL3 expert streaming",
+      "reason": "re-quantized checkpoint (EXL3 3.0 bpw), inadmissible",
+      "source": "https://github.com/ddalcu/mlx-serve/commit/ecfec7f"
+    },
+    {
+      "item": "moe-small-l-bench scripts as code",
+      "reason": "no LICENSE file, so no grant to reuse",
+      "source": "repository tree"
+    },
+    {
+      "item": "TensorFold Zig engine plumbing",
+      "reason": "the Metal source transfers, the pipeline/contract layer does not",
+      "source": "zig/src/families/deepseek_v41/metal/experts.zig:63-66"
+    }
+  ],
+  "open_items": [
+    "TensorFold rows-vs-one bit-equality: no contract registration with spec.replaces found for tf_dsv41_xp_upc_rows / tf_dsv41_xp_down_rows; claim rests on source structure + changelog, not a test I verified",
+    "MLX mxfp8 scale-broadcast equivalence is reasoning, not measurement; validate against checkpoint header bytes",
+    "All performance figures are upstream-reported; no benchmark was run in this audit",
+    "ds4 pass counts are hardware-independent, but its ~7 us per-pass idle estimate is not",
+    "omlx#2160 indexer attribution is second-hand and used an inadmissible oQ4e checkpoint",
+    "Not inspected: SGLang, lablup/mlxcel, davidtai/mlx-stream, ARahim3/mlx-dspark sources; antirez/ds4 upstream",
+    "License position: TensorFold Apache-2.0, ds4-v41 MIT, MLX MIT, dflash-mlx Apache-2.0 are all permissive; moe-small-l-bench carries no grant and must not be copied; no code was copied in this phase"
+  ],
+  "counts": {
+    "repositories_audited": 5,
+    "material_candidates": 4,
+    "transferable_techniques": 7,
+    "not_transferable_items": 8,
+    "identifiers_claimed_and_verified": 5,
+    "identifiers_claimed_not_found": 0
+  }
+}

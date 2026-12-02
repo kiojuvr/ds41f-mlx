@@ -222,6 +222,48 @@ The cone stays blocked on exactness.
 - **Re-quantising the checkpoint or changing the numerical profile.** No
   measured bottleneck requires it and it would break checkpoint fidelity.
 
+### 1.6 2026-12-02 update — Target Verify upstream audit
+
+The [DSpark Target Verify upstream audit](dspark-target-verify-upstream-audit.md)
+adds source-grounded candidates that this roadmap did not assess; its decisions
+supersede the "no further reorderable experiment" note in §8.1 only in the sense
+that a new first implementation task is now selected. The measured baseline,
+bottleneck map and §1.2 ranking above are unchanged.
+
+- **Measured, exact: the few-row BF16 head.** The installed head re-reads the
+  129,280 × 5,120 BF16 matrix once per query row; the upstream #4658 kernel loads
+  it once for all rows with the same per-row order. Paired, in-process, 3/3 pairs:
+  **−8.128 / −8.245 / −8.208 % per token at 2K / 8K / 32K**, **−8.443 %** at 8K
+  with E11 installed, identical canonical sequence, cycles and rows in every arm.
+  The pass falls 6.1-6.2 %; the draft head is included.
+- **The largest upstream gap is the fused verify execution family.** oMLX #4658
+  (`3bb91628`, **v0.7.1**) and #4722 (`3e2316f0`, **v0.7.2**) provide
+  `decode_fused.decode_block_verify` (~15 dispatches per layer instead of ~150)
+  for the official MXFP8/MXFP4 checkpoint, validated on M3 Ultra; the installed
+  payload is v0.7.0 plus four overlays that are themselves v0.7.1 commits, so
+  #4658 is precisely the missing V4.1 piece. Analytical local estimate:
+  **−12 to −18 % per token** (pass −15 to −23 %), to be measured.
+- **DeepInfer adds no new scheduling algorithm.** Its objective is expected
+  settled tokens / estimated time with measured bucket costs and a confidence
+  prior; oMLX's generic `_DepthController` already implements that objective and
+  is present in the payload but bypassed for V4.1 by
+  `deepseek_v41/mtp.py:AcceptanceDepthController`. The adoptable delta is the
+  confidence prior (the local drafter already computes it), not the algorithm.
+- **Few-row MoE is second order.** 384 experts / top-6 confirmed; measured
+  four-row occupancy is 1.352 (26 % duplicate assignments), ~15-20 % at production
+  widths = 3-5 % of the pass; sorting alone is a measured null; TensorFold's
+  released multi-row MXFP4 kernel reports 2-5 % at three or four streams.
+- **Decision.** Primary implementation task: adopt the upstream fused verify
+  family, head kernel first (WP-V1 in the audit). The depth policy moves *after*
+  fusion — E11 compressed the cycle's fixed cost 40.6 → 35.1 ms while the per-row
+  marginal stayed 12.7-13.0 ms, so the WP-2 depth verdicts must be re-measured on
+  the fused path, not reused. Multi-row expert dedup is deferred; the 0.4 %
+  attention-dispatch leaf stays rejected (output not bit-identical).
+- **Numerical gate.** The fused path reproduces the 1017 reference rounding points
+  but changes the qualified `flash-1017-pre-woa-fp8-v1` profile (activation
+  quantization floors/scale/binade); a candidate profile and canonical/slot
+  re-qualification are required before step 1.
+
 ## 2. Identities, configuration and scope
 
 | Item | Value observed in this investigation |

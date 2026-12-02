@@ -1,0 +1,309 @@
+{
+  "schema": "ds41f.verify-audit.head-experiment.v1",
+  "date": "2026-12-02",
+  "method": "paired same-process requests, only omlx deepseek_v41 head.project_logits swapped for the upstream #4658 NQ weight-once kernel; 3 pairs per context, alternating order, 64 greedy tokens, temperature 0; the 8k-e11 context runs the shipped E11 DecodePipeline(8) (production default since 0af0910) in both arms",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "kernel": {
+    "source": "jundot/omlx 3bb91628 (PR #4658), omlx/patches/deepseek_v41/head.py",
+    "change": "NQ query rows share each weight load; per-row accumulation order unchanged; up to 8 rows",
+    "exactness": "per-row arithmetic identical to the installed kernel (no numerics change expected; canonical tokens checked)"
+  },
+  "contexts": [
+    {
+      "label": "2k",
+      "prompt_tokens": 2033,
+      "pairs": [
+        {
+          "delta_pct": -8.039,
+          "off_ms_per_token": 36.511,
+          "on_ms_per_token": 33.576,
+          "off_pass_ms": 77.338,
+          "on_pass_ms": 72.666,
+          "off_settled": 2.462,
+          "on_settled": 2.462
+        },
+        {
+          "delta_pct": -8.246,
+          "off_ms_per_token": 36.622,
+          "on_ms_per_token": 33.602,
+          "off_pass_ms": 77.541,
+          "on_pass_ms": 72.735,
+          "off_settled": 2.462,
+          "on_settled": 2.462
+        },
+        {
+          "delta_pct": -8.099,
+          "off_ms_per_token": 36.658,
+          "on_ms_per_token": 33.689,
+          "off_pass_ms": 77.548,
+          "on_pass_ms": 72.932,
+          "off_settled": 2.462,
+          "on_settled": 2.462
+        }
+      ],
+      "mean_delta_pct": -8.128,
+      "pairs_valid": 3,
+      "canonical_sequence_identical": true,
+      "mean_rows": 3.231,
+      "settled_per_cycle": 2.385,
+      "width_rows_histogram": {
+        "2": 15,
+        "3": 30,
+        "4": 33
+      },
+      "conditional_acceptance": {
+        "1": 0.8077,
+        "2": 0.5238,
+        "3": 0.3636
+      },
+      "cycle_cost_fit": {
+        "fixed_ms": 39.018,
+        "per_row_ms": 12.994
+      },
+      "model_scores": {
+        "1": {
+          "expected_settled": 1.808,
+          "modelled_cost_ms": 65.005,
+          "settled_per_ms": 0.02781
+        },
+        "2": {
+          "expected_settled": 2.231,
+          "modelled_cost_ms": 77.999,
+          "settled_per_ms": 0.0286
+        },
+        "3": {
+          "expected_settled": 2.385,
+          "modelled_cost_ms": 90.993,
+          "settled_per_ms": 0.02621
+        }
+      },
+      "mean_cycle_ms": 80.998,
+      "cycles": 78
+    },
+    {
+      "label": "8k",
+      "prompt_tokens": 8182,
+      "pairs": [
+        {
+          "delta_pct": -8.056,
+          "off_ms_per_token": 36.285,
+          "on_ms_per_token": 33.362,
+          "off_pass_ms": 79.622,
+          "on_pass_ms": 74.865,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        },
+        {
+          "delta_pct": -8.328,
+          "off_ms_per_token": 36.3,
+          "on_ms_per_token": 33.277,
+          "off_pass_ms": 79.625,
+          "on_pass_ms": 74.674,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        },
+        {
+          "delta_pct": -8.352,
+          "off_ms_per_token": 36.387,
+          "on_ms_per_token": 33.348,
+          "off_pass_ms": 79.711,
+          "on_pass_ms": 74.864,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        }
+      ],
+      "mean_delta_pct": -8.245,
+      "pairs_valid": 3,
+      "canonical_sequence_identical": true,
+      "mean_rows": 3.36,
+      "settled_per_cycle": 2.48,
+      "width_rows_histogram": {
+        "2": 12,
+        "3": 24,
+        "4": 39
+      },
+      "conditional_acceptance": {
+        "1": 0.8,
+        "2": 0.5714,
+        "3": 0.3846
+      },
+      "cycle_cost_fit": {
+        "fixed_ms": 40.586,
+        "per_row_ms": 12.673
+      },
+      "model_scores": {
+        "1": {
+          "expected_settled": 1.8,
+          "modelled_cost_ms": 65.932,
+          "settled_per_ms": 0.0273
+        },
+        "2": {
+          "expected_settled": 2.257,
+          "modelled_cost_ms": 78.605,
+          "settled_per_ms": 0.02871
+        },
+        "3": {
+          "expected_settled": 2.433,
+          "modelled_cost_ms": 91.279,
+          "settled_per_ms": 0.02665
+        }
+      },
+      "mean_cycle_ms": 83.168,
+      "cycles": 75
+    },
+    {
+      "label": "32k",
+      "prompt_tokens": 33009,
+      "pairs": [
+        {
+          "delta_pct": -8.208,
+          "off_ms_per_token": 37.427,
+          "on_ms_per_token": 34.355,
+          "off_pass_ms": 80.479,
+          "on_pass_ms": 75.621,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        },
+        {
+          "delta_pct": -8.24,
+          "off_ms_per_token": 37.368,
+          "on_ms_per_token": 34.289,
+          "off_pass_ms": 80.519,
+          "on_pass_ms": 75.456,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        },
+        {
+          "delta_pct": -8.176,
+          "off_ms_per_token": 37.441,
+          "on_ms_per_token": 34.38,
+          "off_pass_ms": 80.671,
+          "on_pass_ms": 75.587,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        }
+      ],
+      "mean_delta_pct": -8.208,
+      "pairs_valid": 3,
+      "canonical_sequence_identical": true,
+      "mean_rows": 3.4,
+      "settled_per_cycle": 2.48,
+      "width_rows_histogram": {
+        "2": 9,
+        "3": 27,
+        "4": 39
+      },
+      "conditional_acceptance": {
+        "1": 0.84,
+        "2": 0.5455,
+        "3": 0.3077
+      },
+      "cycle_cost_fit": {
+        "fixed_ms": 40.134,
+        "per_row_ms": 12.951
+      },
+      "model_scores": {
+        "1": {
+          "expected_settled": 1.84,
+          "modelled_cost_ms": 66.035,
+          "settled_per_ms": 0.02786
+        },
+        "2": {
+          "expected_settled": 2.298,
+          "modelled_cost_ms": 78.986,
+          "settled_per_ms": 0.0291
+        },
+        "3": {
+          "expected_settled": 2.439,
+          "modelled_cost_ms": 91.936,
+          "settled_per_ms": 0.02653
+        }
+      },
+      "mean_cycle_ms": 84.166,
+      "cycles": 75
+    },
+    {
+      "label": "8k-e11",
+      "prompt_tokens": 8182,
+      "pairs": [
+        {
+          "delta_pct": -8.101,
+          "off_ms_per_token": 34.392,
+          "on_ms_per_token": 31.606,
+          "off_pass_ms": 75.022,
+          "on_pass_ms": 70.487,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        },
+        {
+          "delta_pct": -8.785,
+          "off_ms_per_token": 34.593,
+          "on_ms_per_token": 31.554,
+          "off_pass_ms": 75.415,
+          "on_pass_ms": 70.535,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        },
+        {
+          "delta_pct": -8.444,
+          "off_ms_per_token": 34.474,
+          "on_ms_per_token": 31.563,
+          "off_pass_ms": 75.184,
+          "on_pass_ms": 70.574,
+          "off_settled": 2.56,
+          "on_settled": 2.56
+        }
+      ],
+      "mean_delta_pct": -8.443,
+      "pairs_valid": 3,
+      "canonical_sequence_identical": true,
+      "mean_rows": 3.36,
+      "settled_per_cycle": 2.48,
+      "width_rows_histogram": {
+        "2": 12,
+        "3": 24,
+        "4": 39
+      },
+      "conditional_acceptance": {
+        "1": 0.8,
+        "2": 0.5714,
+        "3": 0.3846
+      },
+      "cycle_cost_fit": {
+        "fixed_ms": 35.058,
+        "per_row_ms": 12.967
+      },
+      "model_scores": {
+        "1": {
+          "expected_settled": 1.8,
+          "modelled_cost_ms": 60.992,
+          "settled_per_ms": 0.02951
+        },
+        "2": {
+          "expected_settled": 2.257,
+          "modelled_cost_ms": 73.959,
+          "settled_per_ms": 0.03052
+        },
+        "3": {
+          "expected_settled": 2.433,
+          "modelled_cost_ms": 86.926,
+          "settled_per_ms": 0.02799
+        }
+      },
+      "mean_cycle_ms": 78.627,
+      "cycles": 75
+    }
+  ],
+  "raw_evidence_sha256": {
+    "head-paired-2k.json": "52729fb281edf226674579b551ab5e29b7a46a58237fb387d1e2b0384dd81e8b",
+    "head-paired-8k.json": "25a9e53650092813955d20a4c6831faf2855f08101a73401b17672ed17abd2a1",
+    "head-paired-32k.json": "6093d5ce558f0c3f46ac7caca2cd4a43feccb6809688f11adee9dfb8190032a9",
+    "head-paired-8k-e11.json": "a445efe7e8cea17e2fe6b1bab35595938d9fc131cad25ac40df34671149e61e8",
+    "deepinfer-report.md": "aeb8ada5c338df9ce0980c4d74a45fe56c141025495550730dc8be5836027ebb",
+    "omlx-gap-matrix.md": "65ac70cd4160589399c52dc4a91ffe7b0a5caae4920f3ece3e1a8760f4a73268",
+    "independent-kernels.md": "02342f01748c65982063c2d7d9073fce9ed5d472034d1d31bb337a10e9566108",
+    "deepinfer-facts.json": "c4bea59cb9ee6bd682c74351d71bf8db17c67a6c217935fcea234f6c6ae5c97c",
+    "omlx-facts.json": "c1ccb5f29fb6324ba44ed137d4c1f13a7ea8d317c35a5a18ec83cd2f70b4bbdd",
+    "independent-facts.json": "1098e524c959c20b3c9ae4a29d4f19efc4700e66e4d0cbb96fac105b62a6c8af"
+  }
+}

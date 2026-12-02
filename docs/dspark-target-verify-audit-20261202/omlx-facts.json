@@ -1,0 +1,545 @@
+{
+  "schema": "ds41f.omlx-audit-facts.v1",
+  "audit": {
+    "date": "2026-12-02",
+    "timezone": "Asia/Tokyo",
+    "mode": "read-only source audit; no model run, no benchmark, no install/payload/repo modification",
+    "fetch": "git -C /tmp/up/omlx fetch --all --tags --prune (2026-12-02T18:26 JST)"
+  },
+  "upstream": {
+    "repo": "https://github.com/jundot/omlx",
+    "head_sha": "a19fe405e0773eeb6dcf971495d0f4ed224f4465",
+    "head_date": "2026-12-02T18:26:06+09:00",
+    "head_subject": "fix(deepseek_v41): report dense projections' output width for LoRA (#5703)",
+    "head_describe": "v0.8.5.dev1-54-ga19fe405",
+    "commits_since_v0_7_0": 1059,
+    "latest_tag": "v0.8.5.dev1",
+    "latest_tag_sha": "158bfe2949ceb271966c9acaa041e5493aef2cdf",
+    "latest_tag_date": "2026-11-28T21:50:16+09:00",
+    "latest_stable_tag": "v0.8.4",
+    "latest_stable_tag_sha": "bc55984ab090682c2ea90876f5e64afe5cfd67a4",
+    "latest_stable_tag_date": "2026-11-26T21:45:55+09:00",
+    "tag_timeline": [
+      {
+        "tag": "v0.7.0",
+        "date": "2026-10-01T00:20:17+09:00",
+        "sha": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+        "note": "installed base"
+      },
+      {
+        "tag": "v0.7.1.dev1",
+        "date": "2026-10-09T23:21:06+09:00",
+        "sha": "c0b1056b41ebde9422af316cf5038a423eb8f24c",
+        "note": "first tag containing the four local-overlay commits (#4354 #4360 #4363 #4365)"
+      },
+      {
+        "tag": "v0.7.1",
+        "date": "2026-10-20T22:08:36+09:00",
+        "sha": "bd1e9b112474862ebed550a9c83b4316038a1d74",
+        "note": "#4658 fused decode + token-exact verify"
+      },
+      {
+        "tag": "v0.7.2",
+        "date": "2026-10-21T18:06:13+09:00",
+        "sha": "23b671f64f0a64f532e38d692a6c480ea704418d",
+        "note": "#4722 affine/MMA + _omlx_verify_exact"
+      },
+      {
+        "tag": "v0.7.3",
+        "date": "2026-11-01T01:24:02+09:00",
+        "sha": "9de79bc39a01c1f3fec1e849903aaf0dd5478d7a",
+        "note": "#4813 (#deepseek_v4, not v41), #4946, #4989, #5025"
+      },
+      {
+        "tag": "v0.7.4.dev1",
+        "date": "2026-11-04T18:59:31+09:00",
+        "sha": "4213c3284abc7b3746a91464a7af7ccc3732b759",
+        "note": "dev tag only; no 0.7.4 GA"
+      },
+      {
+        "tag": "v0.8.0",
+        "date": "2026-11-18T15:37:22+09:00",
+        "sha": "7fad36ca030fa6500a660f3d6f4323b2cd3b0073",
+        "note": "#5154: 16-row MAX_BATCH and vocab head"
+      },
+      {
+        "tag": "v0.8.1",
+        "date": "2026-11-21T01:35:16+01:00",
+        "sha": "13fd0c9d14406fd86598cf9af749695a138dd21c",
+        "note": ""
+      },
+      {
+        "tag": "v0.8.2",
+        "date": "2026-11-21T12:56:20+09:00",
+        "sha": "5eeec7757f83bfc99eeb87abe49686d00a0bba1f",
+        "note": ""
+      },
+      {
+        "tag": "v0.8.3",
+        "date": "2026-11-23T02:57:32+09:00",
+        "sha": "e72868dac12df4be4ced2dc8355f031686283974",
+        "note": "#5525 affine codes two-at-a-time"
+      },
+      {
+        "tag": "v0.8.4",
+        "date": "2026-11-26T21:45:55+09:00",
+        "sha": "bc55984ab090682c2ea90876f5e64afe5cfd67a4",
+        "note": "#5651 batched DSpark drafts, #5549, #5695"
+      },
+      {
+        "tag": "v0.8.5.dev1",
+        "date": "2026-11-28T21:50:16+09:00",
+        "sha": "158bfe2949ceb271966c9acaa041e5493aef2cdf",
+        "note": "last tag before HEAD"
+      },
+      {
+        "tag": null,
+        "date": "2026-11-29",
+        "sha": "54d83c19b4ff4914515749e9a43a5cd216bf47fe",
+        "note": "#5766 M5 NAX, unreleased"
+      },
+      {
+        "tag": null,
+        "date": "2026-11-30",
+        "sha": "5eeb28ddca44e6d64eafd2947571445ce34e9fb6",
+        "note": "#5779 wide context-copy 16-row verify, unreleased"
+      }
+    ]
+  },
+  "installed": {
+    "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages",
+    "version": "0.7.0",
+    "version_evidence": [
+      "omlx/_version.py",
+      "omlx-0.7.0.dist-info/METADATA"
+    ],
+    "upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+    "upstream_base_evidence": "third_party/mtp/sources.json",
+    "overlays": [
+      {
+        "patch": "compressed-growth",
+        "upstream_commit": "09be4f420c7409298656bcfa13699dee3a0ed938",
+        "upstream_pr": 4365,
+        "first_tag": "v0.7.1.dev1"
+      },
+      {
+        "patch": "bit-exact-kernels",
+        "upstream_commit": "f0d4cb53271456a474948edcdb38e0d2da347d79",
+        "upstream_pr": 4360,
+        "first_tag": "v0.7.1.dev1"
+      },
+      {
+        "patch": "template-reuse",
+        "upstream_commit": "63917f5f6a9bd429621d8e615ba958269a2fcee6",
+        "upstream_pr": 4354,
+        "first_tag": "v0.7.1.dev1"
+      },
+      {
+        "patch": "context-copy",
+        "upstream_commit": "a2ee4a2c658d287cc6ff23ba1171b0f40119ddbf",
+        "upstream_pr": 4363,
+        "first_tag": "v0.7.1.dev1"
+      }
+    ],
+    "identity_evidence": [
+      "PAY omlx/patches/deepseek_v41/head.py blob == v0.7.0 blob bff5359edf6e46161bf4e82c2d168ed38770b147",
+      "PAY omlx/patches/deepseek_v41/mtp.py diff vs v0.7.0 = growth import/truncate + committed-context wrappers only",
+      "no decode_fused.py / decode_layer.py / decode_moe.py / fused_attention.py / packed_kv.py in PAY omlx/patches/deepseek_v41/",
+      "no _omlx_verify_exact anywhere in PAY"
+    ]
+  },
+  "prs": [
+    {
+      "number": 4658,
+      "kind": "pull",
+      "title": "DeepSeek V4.1 oQ4e: decode 1.6x at 1 request, 3.5x at 4, 4.7x at 8; token-exact MTP",
+      "state": "closed",
+      "merged": true,
+      "merge_sha": "3bb916288625b7c4f3652e8b06727c8783bf24cf",
+      "merged_at": "2026-10-20T01:54:25Z",
+      "first_tag": "v0.7.1",
+      "in_head": true,
+      "files_changed": 25,
+      "insertions": 3820,
+      "deletions": 343,
+      "what": "new decode_fused/decode_layer/decode_moe/fused_attention/packed_kv; fused packer; reference-numerics audit; batched decode; token-exact MTP verify blocks",
+      "v41_relevance": "direct"
+    },
+    {
+      "number": 4813,
+      "kind": "pull",
+      "title": "deepseek_v4: make Lightning MTP verify decode-exact (arm exact kernels for Lightning hosts, decode-consistent decode, bitwise-probed attention kernels)",
+      "state": "closed",
+      "merged": true,
+      "merge_sha": "606beb6861d6f2eaee0d5532a5edad91a4b7f226",
+      "merged_at": "2026-10-26T09:44:33Z",
+      "first_tag": "v0.7.3rc1",
+      "in_head": true,
+      "files_changed": 6,
+      "what": "extends _exact_verify_host to Lightning deepseek_v4 hosts; decode_consistent attention; rowwise_gemm/ring_gemm bitwise probes",
+      "v41_relevance": "none directly: deepseek_v4 family, not deepseek_v41"
+    },
+    {
+      "number": 2238,
+      "kind": "issue",
+      "title": "MoE decode at 34% of memory roofline vs 94% dense (M3 Ultra): a free gate+up regroup and a fused routed-expert decode kernel, with before/after numbers",
+      "state": "closed",
+      "merged": false,
+      "merge_sha": null,
+      "merged_at": null,
+      "closed_at": "2026-09-24T07:06:16Z",
+      "partial_shipped_commit": "5a39ba3a9c28bd8125aa8502d710b89e874efb46",
+      "first_tag": "v0.5.2",
+      "in_head": true,
+      "what": "shipped part = Qwen3.5/3.6 gate+up gather_qmm fusion (+12.6%, byte-identical); fused routed-expert decode deliberately not shipped",
+      "v41_relevance": "none: Qwen-only"
+    },
+    {
+      "number": 2077,
+      "kind": "issue",
+      "title": "Fused small-L expert gather: fine-grained MoE (GLM-5.2 8/256) makes L=2 verify forwards cost ~2.2x L=1, capping speculative decoding",
+      "state": "closed",
+      "merged": false,
+      "merge_sha": null,
+      "merged_at": null,
+      "closed_at": "2026-10-05T07:13:42Z",
+      "closing_commit": null,
+      "in_head": false,
+      "what": "not implemented; reporter's own measurements retracted the premise; closed in tracker cleanup #4256",
+      "v41_relevance": "none"
+    },
+    {
+      "number": 4722,
+      "kind": "pull",
+      "title": "perf(deepseek_v41): speed up decode and prefill on oQ2e-oQ4e",
+      "state": "closed",
+      "merged": true,
+      "merge_sha": "3e2316f080ac61943ee57ac614f4cc414fdfb011",
+      "merged_at": "2026-10-21T05:33:56Z",
+      "first_tag": "v0.7.2",
+      "in_head": true,
+      "what": "affine layouts, MMA tiles, _omlx_verify_exact (mtp.py +4 lines), 8192-token prefill chunks",
+      "v41_relevance": "direct (exactness flag)"
+    },
+    {
+      "number": 5779,
+      "kind": "pull",
+      "title": "perf(deepseek_v41): let a verbatim context copy fill a 16-row verify",
+      "state": "closed",
+      "merged": true,
+      "merge_sha": "5eeb28ddca44e6d64eafd2947571445ce34e9fb6",
+      "merged_at": "2026-11-30T05:52:45Z",
+      "first_tag": null,
+      "in_head": true,
+      "what": "_omlx_mtp_max_verify_rows, Engram per-row verify for 9-16 rows, dedupe_tuple_ids verify, wide copy",
+      "v41_relevance": "HEAD-only; not in any tag"
+    },
+    {
+      "number": 5766,
+      "kind": "pull",
+      "title": "perf(deepseek_v41): speed up M5 decode and verify with NAX kernels",
+      "state": "closed",
+      "merged": true,
+      "merge_sha": "54d83c19b4ff4914515749e9a43a5cd216bf47fe",
+      "merged_at": "2026-11-29T12:45:53Z",
+      "first_tag": null,
+      "in_head": true,
+      "what": "decode_nax.py; M5+ only",
+      "v41_relevance": "HEAD-only; not M3"
+    },
+    {
+      "number": 5154,
+      "kind": "pull",
+      "title": "perf(deepseek_v41): speed up concurrent decode with the DSpark drafter on",
+      "state": "closed",
+      "merged": true,
+      "merge_sha": "8d6d798d",
+      "merged_at": null,
+      "first_tag": "v0.8.0rc1",
+      "in_head": true,
+      "what": "mtp_verify_rows, MAX_BATCH 16, vocab head 16 rows, shared verify rows",
+      "v41_relevance": "batching; not needed for singleton"
+    }
+  ],
+  "decode_fused": {
+    "introduced_by": {
+      "pr": 4658,
+      "sha": "3bb916288625b7c4f3652e8b06727c8783bf24cf",
+      "date": "2026-10-20T10:54:25+09:00",
+      "merged_at": "2026-10-20T01:54:25Z",
+      "first_tag": "v0.7.1"
+    },
+    "verify_exact_flag": {
+      "introduced_by": {
+        "pr": 4722,
+        "sha": "3e2316f080ac61943ee57ac614f4cc414fdfb011",
+        "merged_at": "2026-10-21T05:33:56Z",
+        "first_tag": "v0.7.2"
+      },
+      "set_at": "omlx/patches/deepseek_v41/mtp.py:69-74",
+      "read_at": [
+        "omlx/patches/deepseek_v41/decode_fused.py:910",
+        "omlx/patches/deepseek_v41/decode_fused.py:913",
+        "omlx/patches/deepseek_v41/decode_fused.py:1029",
+        "omlx/patches/deepseek_v41/decode_fused.py:1118"
+      ]
+    },
+    "files": [
+      "omlx/patches/deepseek_v41/decode_fused.py",
+      "omlx/patches/deepseek_v41/decode_layer.py",
+      "omlx/patches/deepseek_v41/decode_moe.py",
+      "omlx/patches/deepseek_v41/fused_attention.py",
+      "omlx/patches/deepseek_v41/packed_kv.py"
+    ],
+    "entry_points": {
+      "decode_block": "decode_fused.py:1112",
+      "decode_block_nb": "decode_fused.py:899",
+      "decode_block_verify": "decode_fused.py:934",
+      "decode_block_verify_nb": "decode_fused.py:1014",
+      "supported": "decode_fused.py:1090",
+      "dispatch": "language.py:999-1008"
+    },
+    "what_it_does": "re-implements Block/Attention decode as fused Metal kernels: hc mix+norm+act_quant, wq_a/wkv pair GEMV, q/kv norm+RoPE+pack, wq_b, window+compressed packed sparse attention, wo_a, wo_b, 3-dispatch MoE (gate+topk+act_quant; routed gate/up/SwiGLU + shared up; routed/shared down + combine), hc_post; ~15 dispatches per layer instead of ~150 (decode_layer.py:1-16)",
+    "exactness": "reference rounding points reproduced; verify row == one-token decode row bitwise in the same MTP-armed build (tests/test_deepseek_v41_fused_decode.py:657-690); batch decode/verify with >1 request or matrix tiles only within reference-free fp32 summation order (decode_moe.py:1112-1116); after #4722 MTP-armed decode uses batch kernels (decode_fused.py:1118,1122-1125), so MTP-on vs MTP-off bitwise equality is not guaranteed upstream",
+    "checkpoints": {
+      "official_mxfp8_mxfp4": true,
+      "official_evidence": "decode_fused.py:1090-1108; decode_moe.py:950-1006,1197; PR #4658 body publishes original FP8/FP4 numbers; test default fmt builds MXFP8 attn + MXFP4 routed + MXFP8 shared",
+      "oQ_affine": "added #4722 (v0.7.2), oQ2e-oQ4e/oQh",
+      "gguf": false
+    },
+    "hardware": {
+      "m3": true,
+      "m3_evidence": "PR #4658 measured on M3 Ultra; plain Metal/metal_simdgroup_matrix; NAX optional",
+      "m5_nax": "decode_nax.py:2-7,94-96 (is_nax_available), #5766 unreleased",
+      "mma_min_batch": "decode_moe.py:940 = 4"
+    },
+    "release": {
+      "fused_decode": "v0.7.1",
+      "verify_exact_flag": "v0.7.2",
+      "max_batch_16": "v0.8.0 (#5154)",
+      "nax_m5": "unreleased (#5766)",
+      "wide_context_copy_16row": "unreleased (#5779)"
+    }
+  },
+  "depth_controller": {
+    "generic_class": {
+      "symbol": "omlx/patches/mlx_lm_mtp/batch_generator.py:2469 _DepthController",
+      "provenance": "byte-identical to v0.7.0 lines 2447-2848 (sha1 6ae5bc6ca8b57ce665ba98855573705c3da17bf1); upstream HEAD still has it at batch_generator.py:2643",
+      "features": "score = expected settled tokens / estimated cycle time; warmup sweep; wall-clock cost EMA (TAU_MS=400); bidirectional/staleness probes; depth-0 parking; loop-tax exit"
+    },
+    "production_path": {
+      "factory": "omlx/patches/mlx_lm_mtp/batch_generator.py:3262-3274 (factory = _dspark_host(model).make_mtp_depth_controller)",
+      "controller": "omlx/patches/deepseek_v41/mtp.py:9-32 AcceptanceDepthController",
+      "behavior": "cur = min(max_depth, accepted + 1); should_exit() == False; no cost/warmup/EMA",
+      "why_bypassed": "DSparkMixin.make_mtp_depth_controller exists (mtp.py:56-57) and _omlx_dspark_decode_enabled is set (mtp.py:48-49); _mtp_depth_fixed False because _omlx_mtp_depth_fixed comes from global _MTP_DEPTH_FIXED default False (mlx_lm_mtp/__init__.py:70-87; language.py:856-859; no set_mtp_depth caller in ds41f_mlx)",
+      "session_depth": "ds41f_mlx/runtime/mtp_lifecycle.py:447-449 configure_mtp(True, n_mtp_layers); WP-1 records the session depth 3 (docs/performance-wp1-decode-step/README.md:32,123) -> cur in {1,2,3} -> 2-4-row verifies"
+    },
+    "answer": "production uses AcceptanceDepthController; the generic cost-aware _DepthController is upstream 0.7.0 code but is not instantiated for DeepSeek V4.1"
+  },
+  "gap_matrix": [
+    {
+      "id": 1,
+      "optimization": "fused DeepSeek V4.1 decode",
+      "upstream": "deepseek_v41/decode_fused.py:1112,899; dispatch language.py:999-1008; decode_layer.py/decode_moe.py",
+      "merged_released": "#4658 3bb91628 v0.7.1",
+      "installed": false,
+      "checkpoint": "official + oQ/affine (v0.7.2+)",
+      "m3": true,
+      "numerics": "15 disp/layer; reference rounding points; changes v0.7.0 numerics",
+      "adoptability": "upgrade >=v0.7.1 (25 files/+3820 not a minimal patch); re-qualify",
+      "evidence": "git show --stat 3bb91628; PR #4658 body"
+    },
+    {
+      "id": 2,
+      "optimization": "token-exact multi-row verification (_omlx_verify_exact)",
+      "upstream": "mtp.py:69-74; decode_fused.py:1029,1118,1122; tests/test_deepseek_v41_fused_decode.py:657",
+      "merged_released": "#4722 3e2316f0 v0.7.2",
+      "installed": false,
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "verify row == armed decode row bitwise; MTP-off may differ at ties after v0.7.2",
+      "adoptability": "comes with #4658; flag needed from #4722",
+      "evidence": "PAY mtp.py:45-57; UP mtp.py:69-74; #4722 body"
+    },
+    {
+      "id": 3,
+      "optimization": "decode_block_verify entry point",
+      "upstream": "decode_fused.py:934,1014 (docstring 934-951)",
+      "merged_released": "#4658 v0.7.1",
+      "installed": false,
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "per-token == one-token decode",
+      "adoptability": "part of #4658",
+      "evidence": "UP decode_fused.py:934-951; PAY mtp.py:175 (single-row 0.7.0 verify)"
+    },
+    {
+      "id": 4,
+      "optimization": "weight-streaming verification stages (MoE in place)",
+      "upstream": "decode_moe.py:1083,1109,1197,950; decode_fused.py:1014-1020",
+      "merged_released": "#4658 v0.7.1 (+#4722 affine v0.7.2)",
+      "installed": false,
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "rows kernels per (token,expert); MXFP4 routed always rows",
+      "adoptability": "part of #4658",
+      "evidence": "UP decode_moe.py:1083-1238; PAY language.py:447-540"
+    },
+    {
+      "id": 5,
+      "optimization": "few-row vocabulary projection",
+      "upstream": "head.py:47 project_logits, :34 MAX_ROWS, :56",
+      "merged_released": "#4658 v0.7.1 (8 rows); #5154 v0.8.0 (16 rows)",
+      "installed": "older: <=5 rows (PAY head.py:44)",
+      "checkpoint": "all (bf16 head)",
+      "m3": true,
+      "numerics": "upstream kernel per-row order invariant; old kernel row limit",
+      "adoptability": "small self-contained piece; useful only with fused verify",
+      "evidence": "UP head.py:13-16,34,56; PAY head.py:44"
+    },
+    {
+      "id": 6,
+      "optimization": "FP8 GEMV/GEMM row_exact_qmv.py",
+      "upstream": "omlx/patches/row_exact_qmv.py (d403e460 #4023, v0.7.0)",
+      "merged_released": "yes v0.7.0",
+      "installed": "present, not imported by deepseek_v41",
+      "checkpoint": "Qwen4-Exp/GLM/Inkling/Minimax",
+      "m3": true,
+      "numerics": "n/a to V4.1",
+      "adoptability": "non-gap for V4.1",
+      "evidence": "git grep -l row_exact_qmv -- 'omlx/patches/deepseek_v41/*' -> none"
+    },
+    {
+      "id": 7,
+      "optimization": "SIMD-group matrix ops",
+      "upstream": "decode_layer.py/decode_moe.py metal_simdgroup_matrix; MMA_MIN_BATCH=4 (decode_moe.py:940); tiles #4722",
+      "merged_released": "#4658 v0.7.1; #4722 v0.7.2; NAX #5766 unreleased",
+      "installed": "partial (gemv.py #4360 lane reductions only)",
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "batch tiles per-row invariant; fp32 order free",
+      "adoptability": "part of #4658(+#4722)",
+      "evidence": "UP decode_moe.py:933-946; PAY gemv.py:41-113"
+    },
+    {
+      "id": 8,
+      "optimization": "FP4 weight decode",
+      "upstream": "decode_moe.py:143 fp4_rows, :1003, :1197",
+      "merged_released": "#4658 v0.7.1",
+      "installed": false,
+      "checkpoint": "official MXFP4 routed only",
+      "m3": true,
+      "numerics": "fp4 x 2^k x bf16 exact in fp32",
+      "adoptability": "part of #4658",
+      "evidence": "UP decode_moe.py:143,1003,1197; PAY language.py:447,501"
+    },
+    {
+      "id": 9,
+      "optimization": "batched expert dispatch moe_verify_gather.py / moe_gate_up_fusion.py",
+      "upstream": "omlx/patches/moe_verify_gather.py (#3797 5aa6c7f9), moe_gate_up_fusion.py (#3993 817c9242)",
+      "merged_released": "yes, v0.7.0",
+      "installed": "present, not imported by deepseek_v41",
+      "checkpoint": "Qwen/GLM/MiMo",
+      "m3": true,
+      "numerics": "n/a to V4.1",
+      "adoptability": "non-gap for V4.1; singleton production makes B>1 moot",
+      "evidence": "git grep -l; docs/upstream-performance-audit.md:89"
+    },
+    {
+      "id": 10,
+      "optimization": "gate/up fusion",
+      "upstream": "decode_moe.py:1071 _routed_up_kernel (V4.1); #2238 Qwen gate/up gather_qmm (5a39ba3a v0.5.2)",
+      "merged_released": "#4658 v0.7.1 (V4.1)",
+      "installed": false,
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "reference rounding points",
+      "adoptability": "part of #4658; #2238 does not apply",
+      "evidence": "UP decode_moe.py:1071-1108"
+    },
+    {
+      "id": 11,
+      "optimization": "packed KV and fused sparse attention",
+      "upstream": "packed_kv.py, fused_attention.py, language.py:1020+; #4722 steel kernel",
+      "merged_released": "#4658 v0.7.1; #4722 v0.7.2",
+      "installed": "older: production geometry uses 3-dispatch _mma_attention (PAY packed_attention.py:365-380,455)",
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "bitwise equal to _mma_attention per module docstring",
+      "adoptability": "part of #4658",
+      "evidence": "git show --stat 3bb91628; UP fused_attention.py:1-20"
+    },
+    {
+      "id": 12,
+      "optimization": "DSpark verification and rollback",
+      "upstream": "mtp.py:160 mtp_verify_rows (#5154 v0.8.0), :132, :179, :95 dspark_hidden_rows (#5651 v0.8.4)",
+      "merged_released": "core v0.7.0; multi-request v0.8.0; batched drafts v0.8.4",
+      "installed": "core present, single-row only (PAY mtp.py:106-160,175)",
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "rollback exact upstream; installed unfused verify rounds per M>1 kernel",
+      "adoptability": "core not a gap for singleton; exactness gap = row 2",
+      "evidence": "PAY mtp.py:175; UP mtp.py:160-224"
+    },
+    {
+      "id": 13,
+      "optimization": "context-copy x verify width (16-row)",
+      "upstream": "context_copy.py:36-40,39 MAX_COPY=15; batch_generator.py:4530; mtp.py:141 (#5779); engram.py:167,174",
+      "merged_released": "MAX_BATCH=16 v0.8.0 (#5154); wide copy + Engram 16-row exactness #5779 UNRELEASED",
+      "installed": "partial/older narrow copy (PAY mlx_lm_mtp/context_copy.py 121 lines)",
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "copy target-verified; 9-16-row Engram exactness only at HEAD",
+      "adoptability": "do not take from a release; release builds (v0.8.0-0.8.4) still have engram count<=8 condition",
+      "evidence": "UP context_copy.py:39; UP engram.py:167,174; v0.8.4 engram.py:174"
+    },
+    {
+      "id": 14,
+      "optimization": "M5 NAX decode/verify kernels",
+      "upstream": "decode_nax.py (#5766 54d83c19); MAX_ROWS=16 (:34); nax_enabled (:94)",
+      "merged_released": "merged, UNRELEASED",
+      "installed": false,
+      "checkpoint": "official (format-gated)",
+      "m3": false,
+      "numerics": "per-row invariant claimed at HEAD",
+      "adoptability": "not for M3; wait for release",
+      "evidence": "UP decode_nax.py:2-7,94-96"
+    },
+    {
+      "id": 15,
+      "optimization": "multi-request batched decode/verify",
+      "upstream": "language.py:1290-1400; mtp.py:160",
+      "merged_released": "#4658 v0.7.1; #5154 v0.8.0",
+      "installed": false,
+      "checkpoint": "official",
+      "m3": true,
+      "numerics": "per-request exact below 4 rows or via tiles",
+      "adoptability": "not needed: production is singleton (max_num_seqs=1)",
+      "evidence": "docs/upstream-performance-audit.md:89"
+    }
+  ],
+  "top_gaps": [
+    "fused V4.1 decode (#4658, v0.7.1) targets the 76-88% verify share of decode time; published official-checkpoint M3 Ultra 21.0->34.1 tok/s at 1 request",
+    "token-exact verify / decode-consistent one-token decode (#4722, v0.7.2): removes the MTP-verify vs single-token rounding split",
+    "packed KV + fused packed sparse attention (#4658): installed production geometry uses 3-dispatch _mma_attention",
+    "weight-streaming MoE verify (3 dispatches, MXFP4 in place, gate/up fused)",
+    "few-row vocabulary head (5 rows installed vs 8/16 upstream) as a per-row exactness prerequisite"
+  ],
+  "top_non_gaps": [
+    "row_exact_qmv.py: present in both; Qwen-specific; not imported by deepseek_v41",
+    "moe_verify_gather.py / moe_gate_up_fusion.py: present in both; Qwen/GLM/MiMo; not V4.1; singleton makes batching moot",
+    "#2238 gate/up gather_qmm: Qwen3.5/3.6 only, shipped v0.5.2, already installed",
+    "#2077 fused small-L expert gather: closed unimplemented after negative measurements; no code",
+    "#4813 V4 exact-verify arming: deepseek_v4 not deepseek_v41; generic _DepthController also not a gap (bypassed)"
+  ],
+  "unverified": [
+    "no model or benchmark run; performance figures are cited PR/release claims and prompt-provided production percentages",
+    "MTP-on vs MTP-off bitwise text equality after #4722 not established by upstream tests (greedy test arms MTP before building its expectation); local check required",
+    "9-16-row single-request verify exactness in v0.8.0-v0.8.4 inferred from tag source (engram.py:174 / head.py:34), not executed",
+    "GitHub API states read for #4658/#4813/#2238/#2077/#4722/#5779/#5766; other PR states inferred from git ancestry"
+  ],
+  "head_sha": "a19fe405e0773eeb6dcf971495d0f4ed224f4465",
+  "tag": "v0.8.5.dev1",
+  "latest_stable_tag": "v0.8.4",
+  "gap_matrix_rows_count": 15
+}
