@@ -33,6 +33,32 @@ g3 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(g3)
 
 RUNS_ROOT = REPO / 'artifacts' / 'wp-e11-slots'
+
+
+def write_meta(raw_dir: Path, metas: dict[str, dict]) -> None:
+    """Atomic metadata for every arm; g3.write_meta keeps only G3 context keys."""
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    ordered = [metas[label] for label in sorted(metas)]
+    target = raw_dir / 'run-meta.json'
+    tmp = raw_dir / 'run-meta.json.tmp'
+    tmp.write_text(json.dumps(dict(schema=RUN_SCHEMA, contexts=ordered), indent=2) + '\n')
+    os.replace(tmp, target)
+
+
+def load_meta(raw_dir: Path) -> dict[str, dict]:
+    path = raw_dir / 'run-meta.json'
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, ValueError):
+        print(f'warning: {path} is unreadable; no run metadata', file=sys.stderr)
+        return {}
+    entries = payload.get('contexts') if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return {}
+    return {m['label']: m for m in entries
+            if isinstance(m, dict) and isinstance(m.get('label'), str)}
 CONTEXTS = [('2k', 2048), ('8k', 8192), ('32k', 32768), ('128k', 131072)]
 INTERVAL = 8
 GENERATION = 64
@@ -84,17 +110,54 @@ def measure_one(label: str, target: int, raw_dir: Path, arm: str, timeout_s: flo
     return meta
 
 
+def _hex64(value) -> bool:
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in '0123456789abcdef' for c in value.lower()))
+
+
 def compare_dumps(off, on) -> dict:
-    """Bit-for-bit comparison of the two checkpoint dumps."""
+    """Bit-for-bit comparison after validating the dump structure itself."""
     problems = []
     for name, dump in (('off', off), ('on', on)):
-        if not isinstance(dump, dict) or not isinstance(dump.get('slots'), list):
-            problems.append(f'{name} dump missing slots list')
-        elif not all(isinstance(s, dict) for s in dump['slots']):
+        if not isinstance(dump, dict):
+            problems.append(f'{name} dump is not an object')
+            continue
+        for field in ('tokens', 'target_layers', 'slots_per_layer', 'rings'):
+            if not isinstance(dump.get(field), int) or dump[field] <= 0:
+                problems.append(f'{name} dump {field} missing or non-positive')
+        if not isinstance(dump.get('request'), str) or not dump.get('request'):
+            problems.append(f'{name} dump has no request label')
+        slots = dump.get('slots')
+        if not isinstance(slots, list) or not slots:
+            problems.append(f'{name} dump has no slots')
+            continue
+        if not all(isinstance(slot, dict) for slot in slots):
             problems.append(f'{name} dump holds non-object slots')
+            continue
+        expected = (dump['target_layers'] * dump['slots_per_layer'] + dump['rings']
+                    if all(isinstance(dump.get(f), int) and dump[f] > 0
+                           for f in ('target_layers', 'slots_per_layer', 'rings')) else None)
+        if expected is not None and len(slots) != expected:
+            problems.append(f'{name} dump has {len(slots)} slots, expected {expected}')
+        keys = []
+        for slot in slots:
+            if slot.get('kind') == 'ring':
+                keys.append(('ring', slot.get('ring')))
+            else:
+                keys.append(('target', slot.get('layer'), slot.get('slot')))
+            if slot.get('none'):
+                continue
+            if not isinstance(slot.get('shape'), list):
+                problems.append(f'{name} slot {keys[-1]} has no shape')
+            if not isinstance(slot.get('dtype'), str) or not slot.get('dtype'):
+                problems.append(f'{name} slot {keys[-1]} has no dtype')
+            if not _hex64(slot.get('sha256')):
+                problems.append(f'{name} slot {keys[-1]} has no sha256')
+        if len(keys) != len(set(keys)):
+            problems.append(f'{name} dump has duplicate slot keys')
     if problems:
-        return dict(identical=False, reason='; '.join(problems), compared=0,
-                    differing=[])
+        return dict(identical=False, reason='; '.join(problems[:6]),
+                    compared=0, differing=[])
     tokens_off, tokens_on = off.get('tokens'), on.get('tokens')
     if tokens_off != tokens_on:
         problems.append(f'frontier length {tokens_off} != {tokens_on}')
@@ -196,17 +259,29 @@ def summarise(metas: dict[str, dict], raw_dir: Path) -> dict:
             context['reason'] = 'missing or unreadable slot dump'
             contexts.append(context)
             continue
+        measured = [d for d in dumps
+                    if isinstance(d, dict) and d.get('request') != 'warmup']
+        if len(measured) != 2:
+            context['reason'] = 'dump is not from the measured request'
+            contexts.append(context)
+            continue
+        context['requests'] = [d.get('request') for d in dumps]
+        context['dump_prompt_tokens'] = [d.get('prompt_tokens') for d in dumps]
         comparison = compare_dumps(dumps[0], dumps[1])
         context['comparison'] = comparison
         context['identical'] = comparison['identical']
         expected = (context['prompt_tokens'] + GENERATION
                     if isinstance(context['prompt_tokens'], int) else None)
         attempts, failures = layer_async.get('attempts'), layer_async.get('failures')
+        same_prompt = all(d.get('prompt_tokens') == context['prompt_tokens']
+                          for d in dumps if isinstance(d, dict))
         checks = dict(
             run_succeeded=run_ok,
             frontier_length=(expected is not None
                              and context.get('generation') == GENERATION
                              and comparison.get('frontier_tokens') == expected),
+            measured_request=(all(d.get('request') != 'warmup' for d in dumps)
+                              and same_prompt),
             intervention_clean=(isinstance(attempts, int) and attempts > 0
                                 and isinstance(failures, int) and failures == 0),
             comparison_clean=comparison['identical'])
@@ -263,7 +338,7 @@ def main() -> int:
         if not args.raw_dir:
             ap.error('--summarise-only needs --raw-dir')
         raw_dir = Path(args.raw_dir).resolve()
-        metas = g3.load_meta(raw_dir)
+        metas = load_meta(raw_dir)
     else:
         raw_dir = Path(args.raw_dir).resolve() if args.raw_dir else default_run_dir()
         existing = [p for p in raw_dir.glob('*.json') if p.name != 'run-meta.json']
@@ -274,10 +349,10 @@ def main() -> int:
         for label, target in CONTEXTS:
             for arm in ('off', 'on'):
                 metas[f'{label}-{arm}'] = g3.pending_meta(f'{label}-{arm}', target, raw_dir)
-                g3.write_meta(raw_dir, metas, schema=RUN_SCHEMA)
+                write_meta(raw_dir, metas)
                 metas[f'{label}-{arm}'] = measure_one(
                     label, target, raw_dir, arm, args.context_timeout)
-                g3.write_meta(raw_dir, metas, schema=RUN_SCHEMA)
+                write_meta(raw_dir, metas)
 
     result = summarise(metas, raw_dir)
     print_table(result)

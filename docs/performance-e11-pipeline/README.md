@@ -102,10 +102,16 @@ Per-pair deltas (median → context value):
 Two fresh processes per context — the checkpoint authority reuses a block for the
 same frontier, so a second publish in one process is skipped — each decoding the
 same 64 greedy tokens from the same paired frontier: one with no intervention and
-one with `async_eval` every 8 layers. Each process dumps the newest published
-checkpoint's per-slot hashes (every target layer/slot array and ring key, None
-slots included, raw bytes in each array's own dtype), and the two dumps are
-compared bit for bit.
+one with `async_eval` every 8 layers. The measured request's **final checkpoint is
+captured inside `publish()` before the block-reuse check** (the warm-up has
+already published a block for the same token sequence, so the measured request's
+publish itself is skipped); the dump records the request label (`adaptive-1`),
+the prompt length, the frontier length, the target/ring geometry and every
+per-slot hash (raw bytes in each array's own dtype, None slots included). The two
+dumps are compared bit for bit after validating their structure (283 unique keys,
+shape/dtype/sha256 on every non-None slot). Both arms' run metadata
+(`running`/`finished`) is written to `run-meta.json` after every arm, so
+`--summarise-only` reproduces `slots.json` from disk.
 
 | Context | Prompt tokens | Frontier tokens | Slots compared | Differing | On-arm attempts |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -115,7 +121,12 @@ compared bit for bit.
 | 128K | 132,864 | 132,928 | 283 | **0** | 370, 0 failures |
 
 **All four contexts are identical**: same frontier length, same slot set, and the
-same None flag, shape, dtype and sha256 in every slot. Together with the
+same None flag, shape, dtype and sha256 in every slot. Both dumps record
+`request = adaptive-1`, the measured request (not the warm-up), and the summary
+records that label plus the request's prompt length (`slots.json`). (An earlier
+version selected the newest *published* payload, which was the warm-up's
+checkpoint; that dump was discarded and the gate re-ran with the measured
+request's capture.) Together with the
 canonical-sequence and cycle-count identity in the paired matrix, the acceptance
 items for E11 at 64 decoded tokens are met. This comparison is cross-process (by
 construction) and one prompt; continuation and longer generations remain

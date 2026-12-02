@@ -133,6 +133,7 @@ def main() -> int:
                    generation=args.generation, repeats=args.repeats,
                    target_prompt_tokens=args.target_tokens,
                    arms=args.arms.split(','), rows=[], dispatch=None)
+    slot_state = {'label': None}
 
     def save():
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +302,7 @@ def main() -> int:
                                                     fixed=lm._omlx_mtp_depth_fixed)
 
             def run(label: str, arm: str) -> dict:
+                slot_state['label'] = label
                 set_arm(arm)
                 probe.clear()
                 wall0 = time.perf_counter()
@@ -378,6 +380,45 @@ def main() -> int:
                                    '_engram_prefetch', None)
                 receipt['engram_prefetch_disabled'] = True
                 print('engram prefetch disabled for the measured requests', flush=True)
+            # Slot dumping must see the measured request's final checkpoint
+            # before publish() drops it: the warm-up already published a block
+            # for the same token sequence, so the measured request's publish is
+            # skipped.  publish() still receives `final`, so hook that, and
+            # record which request the checkpoint belongs to.
+            slot_captured: list[dict] = []
+            slot_restore = None
+            if args.dump_checkpoint:
+                scheduler = getattr(backend, 'scheduler', None)
+                authority = (getattr(scheduler, 'checkpoints', None)
+                             if scheduler is not None else None)
+                if authority is None:
+                    print('checkpoint dump: no checkpoint authority', flush=True)
+                else:
+                    original_publish = authority.publish
+                    prompt_len = receipt.get('prompt_tokens') or 0
+
+                    def publish_and_dump(checkpoint, *a, **kw):
+                        if (len(checkpoint.tokens) > prompt_len
+                                and slot_state['label'] != 'warmup'):
+                            try:
+                                slots = slot_hashes(checkpoint)
+                            except Exception as exc:  # diagnostic must not fail the request
+                                print(f'checkpoint dump: hashing failed '
+                                      f'({type(exc).__name__}: {exc})', flush=True)
+                            else:
+                                slot_captured.append(dict(
+                                    request=slot_state['label'],
+                                    tokens=len(checkpoint.tokens),
+                                    prompt_tokens=prompt_len,
+                                    target_layers=len(checkpoint.target),
+                                    slots_per_layer=(len(checkpoint.target[0].cache)
+                                                     if checkpoint.target else 0),
+                                    rings=len(checkpoint.rings), slots=slots))
+                        return original_publish(checkpoint, *a, **kw)
+
+                    authority.publish = publish_and_dump
+                    slot_restore = (authority, original_publish)
+
             if args.paired_async_every > 0:
                 # Paired design: same process, same prompt, same generation
                 # length, intervention toggled between consecutive requests.
@@ -415,20 +456,18 @@ def main() -> int:
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)
 
+            if slot_restore is not None:
+                slot_restore[0].capture = slot_restore[1]
             if args.dump_checkpoint:
-                scheduler = getattr(backend, 'scheduler', None)
-                authority = (getattr(scheduler, 'checkpoints', None)
-                             if scheduler is not None else None)
-                payloads = getattr(authority, '_payloads', {}) if authority is not None else {}
-                if not payloads:
-                    print('checkpoint dump: no published payload', flush=True)
+                measured = [c for c in slot_captured if c['request'] != 'warmup']
+                if not measured:
+                    print('checkpoint dump: no measured-request capture', flush=True)
                 else:
-                    key = max(payloads, key=lambda k: len(payloads[k].tokens))
-                    cp = payloads[key]
-                    Path(args.dump_checkpoint).write_text(json.dumps(dict(
-                        tokens=len(cp.tokens), slots=slot_hashes(cp)), indent=1) + '\n')
-                    print(f'wrote checkpoint dump ({len(cp.tokens)} tokens, '
-                          f'{len(cp.target)} target layers)', flush=True)
+                    dump = measured[-1]
+                    Path(args.dump_checkpoint).write_text(json.dumps(dump, indent=1) + '\n')
+                    print(f'wrote checkpoint dump ({dump["tokens"]} tokens, '
+                          f'request {dump["request"]}, {len(dump["slots"])} slots)',
+                          flush=True)
 
             if args.count_dispatches or args.time_dispatches:
                 receipt['dispatch'] = count_dispatches(
