@@ -95,7 +95,7 @@ measured as accepted drafts and settled tokens per cycle.
 4. **The measured depth/width space is small and non-monotonic.** WP-1's fixed
    width-4 arm (a different policy: 4 drafts every cycle) measured −6.97 %/−3.48 %
    against the adaptive arm at 8K/32K; its absolute values are in the
-   [WP-1 table](../performance-wp1-decode-step/README.md) and are deliberately not
+   [WP-1 table](../../performance-wp1-decode-step/README.md) and are deliberately not
    repeated here, so the two reports cannot drift. Cap 4 measured 34.380/35.121 ms
    per token at 8K/32K in this run, so it is *not* the fixed-width policy. Fixed
    width 4 is unmeasured at 2K and 128K, so it is a candidate for a separate matrix,
