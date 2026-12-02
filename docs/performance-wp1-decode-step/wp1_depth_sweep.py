@@ -386,7 +386,7 @@ def main() -> int:
             # skipped.  publish() still receives `final`, so hook that, and
             # record which request the checkpoint belongs to.
             slot_captured: list[dict] = []
-            slot_restore = None
+            slot_scope = None
             if args.dump_checkpoint:
                 scheduler = getattr(backend, 'scheduler', None)
                 authority = (getattr(scheduler, 'checkpoints', None)
@@ -416,8 +416,8 @@ def main() -> int:
                                     rings=len(checkpoint.rings), slots=slots))
                         return original_publish(checkpoint, *a, **kw)
 
-                    authority.publish = publish_and_dump
-                    slot_restore = (authority, original_publish)
+                    slot_scope = patch.object(authority, 'publish', publish_and_dump)
+                    slot_scope.start()
 
             if args.paired_async_every > 0:
                 # Paired design: same process, same prompt, same generation
@@ -456,8 +456,8 @@ def main() -> int:
                 for arm in args.arms.split(','):
                     run(f'{arm}-{_ + 1}', arm)
 
-            if slot_restore is not None:
-                slot_restore[0].capture = slot_restore[1]
+            if slot_scope is not None:
+                slot_scope.stop()
             if args.dump_checkpoint:
                 measured = [c for c in slot_captured if c['request'] != 'warmup']
                 if not measured:
