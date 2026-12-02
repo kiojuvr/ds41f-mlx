@@ -24,21 +24,60 @@ CHECKPOINT_REVISION = '1bae0e1088993b9b82de08f59de5be5a34e42170'
 
 
 @dataclass(frozen=True)
+class ImageCapability:
+    """Ordinary Vision admission/capacity registered with an admitted variant.
+
+    These are qualification claims, not numerical properties: the 1017 profile
+    qualifies sequential per-image pixel validation and the historical patch
+    discount, and the original Flash profile does not. A new numerical profile
+    must declare this policy instead of inheriting behaviour from its name.
+    """
+    sequential_pixels: bool
+    historical_patch_discount: bool
+
+
+@dataclass(frozen=True)
 class CheckpointVariant:
     name: str
     revision: str
     numerics: str
     inventory_sha256: str
+    vision: ImageCapability
 
 
 # Exact retained checkpoint inventories, not executable/source seals.
 VARIANTS = {
     'flash': CheckpointVariant('flash', 'dba1be0a40aa45a94ad051997016db3960a90277',
-        'flash-original-woa-v1', '2255235524fc9bece85f2cda7f002bb0e15fc4aa69f95e24b29b86f2a87a442b'),
+        'flash-original-woa-v1', '2255235524fc9bece85f2cda7f002bb0e15fc4aa69f95e24b29b86f2a87a442b',
+        ImageCapability(sequential_pixels=False, historical_patch_discount=False)),
     'flash-1017': CheckpointVariant('flash-1017', CHECKPOINT_REVISION,
-        'flash-1017-pre-woa-fp8-v1', '6f72f6259eae6d8ae64eb4d2c6707f9c6568b1b146e672f9a953570756c7c1d6'),
+        'flash-1017-pre-woa-fp8-v1', '6f72f6259eae6d8ae64eb4d2c6707f9c6568b1b146e672f9a953570756c7c1d6',
+        ImageCapability(sequential_pixels=True, historical_patch_discount=True)),
 }
 DEFAULT_VARIANT = 'flash-1017'
+
+
+def image_capability(profile=None):
+    """Registered ordinary-Vision policy for the admitted numerical profile.
+
+    Reads the variant registry, not a profile-name comparison: a profile that no
+    variant declares fails closed instead of silently taking another's policy.
+    """
+    if profile is None:
+        from .execution_identity import numerical_profile
+        profile = numerical_profile()
+    for variant in VARIANTS.values():
+        if variant.numerics == profile:
+            return variant.vision
+    raise ValueError(f'unadmitted numerical profile: {profile}')
+
+
+def historical_patch_discount_profile():
+    """Numerical profile under which the historical image patch discount is qualified."""
+    for variant in VARIANTS.values():
+        if variant.vision.historical_patch_discount:
+            return variant.numerics
+    return None
 
 
 def checkpoint_variant(authority):

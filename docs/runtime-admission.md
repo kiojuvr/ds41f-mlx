@@ -33,6 +33,16 @@ profiles. The selection is bound once by installed admission, cannot change with
 the process and has no hot-path filesystem access. Both checkpoint inventory and
 numerical profile participate in paired-cache execution identity.
 
+Each variant also registers its ordinary Vision admission/capacity policy
+(`VARIANTS[...].vision` in `ds41f_mlx/mtp_identity.py`). `flash-1017` selects
+sequential per-image pixel validation and the historical-image patch discount;
+original Flash keeps the aggregate fresh-pixel guard and no historical discount.
+Image preparation and the aggregate patch-budget admission read that registration,
+not the numerical-profile string; an unregistered profile fails closed instead of
+inheriting another variant's policy. Adding a numerical profile or changing its
+image policy is therefore an admission and capacity change, not a numerics-only
+change (see the [WP-V3 boundary](dspark-target-verify-upstream-audit.md#f3-companion-work-package--wp-v3-numerical-profile-re-certification-required-before-fused-verify-ships)).
+
 
 DeepInfer ordinary MTP permanently discontinues source/archive/patch and generated
 Python-package SHA sealing. Version/source dependency locks, strict ordered patch

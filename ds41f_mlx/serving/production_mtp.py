@@ -101,8 +101,8 @@ class ProductionScheduler(Scheduler):
                     def admit(checkpoint):
                         trace['failure_stage'] = 'admission'
                         from .paired_checkpoint import pair_bytes, projected_pair_bytes
-                        from ds41f_mlx.execution_identity import numerical_profile
-                        if numerical_profile() != 'flash-1017-pre-woa-fp8-v1':
+                        from ds41f_mlx.mtp_identity import image_capability
+                        if not image_capability().historical_patch_discount:
                             raise ValueError('aggregate image patch budget exceeded (unqualified numerical profile)')
                         C = len(checkpoint.tokens)
                         trace['candidate_frontier'] = C

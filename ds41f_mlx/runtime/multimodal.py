@@ -366,8 +366,8 @@ def prepare_multimodal(token_ids: list[int], sources: list[Any], config: Any, *,
     total_bytes = fresh_pixels = total_patches = expansion = 0
     sequential_pixels = False
     if ordinary:
-        from ds41f_mlx.execution_identity import numerical_profile
-        sequential_pixels = numerical_profile() == 'flash-1017-pre-woa-fp8-v1'
+        from ds41f_mlx.mtp_identity import image_capability
+        sequential_pixels = image_capability().sequential_pixels
     if historical and (not ordinary or len(historical) != len(sources)):
         raise ValueError('invalid historical image origins')
     origins = iter(historical or (False,) * len(sources))

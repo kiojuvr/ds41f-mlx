@@ -43,8 +43,9 @@ def vision_capacity(checkpoint: Path):
     )
     from ds41f_mlx.model_execution.config import ModelConfig
     model_config = ModelConfig.from_dict(json.loads((checkpoint / 'config.json').read_text()))
-    from ds41f_mlx.execution_identity import numerical_profile
-    sequential_pixels = numerical_profile() == 'flash-1017-pre-woa-fp8-v1'
+    from ds41f_mlx.mtp_identity import historical_patch_discount_profile, image_capability
+    capability = image_capability()
+    sequential_pixels = capability.sequential_pixels
     return dict(implemented_total_tokens=context_envelope(checkpoint, multimodal=True, ordinary=True),
                 output_reservation_required=True, max_images=MAX_REQUEST_IMAGES,
                 max_image_bytes=MAX_IMAGE_BYTES, max_image_pixels=MAX_PIXELS,
@@ -59,8 +60,8 @@ def vision_capacity(checkpoint: Path):
                     pixels=None if sequential_pixels else MAX_REQUEST_PIXELS),
                 pixel_patch_budget_scope=('fresh_patches_with_complete_pair' if sequential_pixels
                                           else 'fresh_pixels_and_patches_with_complete_pair'),
-                historical_discount_qualified=True,
-                historical_patch_discount=dict(numerical_profile='flash-1017-pre-woa-fp8-v1',
+                historical_discount_qualified=capability.historical_patch_discount,
+                historical_patch_discount=dict(numerical_profile=historical_patch_discount_profile(),
                     supported_pair_layout_required=True,
                     complete_historical_coverage_required=True),
                 historical_images_require_paired_cache=True,

@@ -43,11 +43,16 @@ def test_historical_work_defers_not_cold_work_bytes_or_off(monkeypatch):
     inp.release_sources()
 
 
-@pytest.mark.parametrize('case', ['hit', 'miss', 'changed', 'partial', 'pair_bytes', 'root_bytes', 'both_bytes', 'evicted_roots', 'fresh_work', 'profile', 'compressor', 'ring', 'missing_pair', 'projection', 'compacted'])
+@pytest.mark.parametrize('case', ['hit', 'miss', 'changed', 'partial', 'pair_bytes', 'root_bytes', 'both_bytes', 'evicted_roots', 'fresh_work', 'profile', 'flash', 'compressor', 'ring', 'missing_pair', 'projection', 'compacted'])
 def test_discount_checks_before_clone_and_native_start(monkeypatch, case):
-    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
-                        lambda: 'unqualified' if case == 'profile' else 'flash-1017-pre-woa-fp8-v1')
     inp = history()
+    # The profile refusal is an admission decision; preparation runs under the
+    # admitted profile, then an unregistered name or the aggregate-only Flash
+    # variant must be rejected at acquire instead of borrowing the 1017 policy.
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: ('unqualified' if case == 'profile' else
+                                 'flash-original-woa-v1' if case == 'flash' else
+                                 'flash-1017-pre-woa-fp8-v1'))
     C = len(inp.token_ids)-2
     images = inp.identities()
     authority = pc.PairedCheckpointAuthority('identity', MX)

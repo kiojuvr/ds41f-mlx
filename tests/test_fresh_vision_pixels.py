@@ -69,7 +69,10 @@ def test_above_former_pixel_limit_normalizes_sequentially_and_cleans_up(monkeypa
 
 
 def test_other_profiles_retain_pixel_guard(monkeypatch):
-    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile', lambda: 'other-profile')
+    # The other registered variant keeps the aggregate guard; an unregistered
+    # profile fails closed instead of borrowing a policy (test_expanded_vision_capacity).
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     with pytest.raises(ValueError, match='pixel budget'):
         prepare(sources(), ordinary=True)
     inp = prepare([source()], ordinary=True)

@@ -95,3 +95,36 @@ def test_actual_expansion_output_checkpoint_and_text_limits(tmp_path):
     assert 'max_projected_pair_bytes' not in capability['historical_patch_discount']
     assert capability['expanded_capacity_model_execution'] == 'unverified'
     assert capability['max_request_patches'] == mm.MAX_REQUEST_PATCHES
+
+
+def test_image_capability_is_registered_per_variant():
+    from ds41f_mlx.mtp_identity import VARIANTS, image_capability
+    for variant in VARIANTS.values():
+        assert image_capability(variant.numerics) is variant.vision
+    flash = image_capability(VARIANTS['flash'].numerics)
+    assert flash.sequential_pixels is False and flash.historical_patch_discount is False
+    ten17 = image_capability(VARIANTS['flash-1017'].numerics)
+    assert ten17.sequential_pixels is True and ten17.historical_patch_discount is True
+    # A profile that no variant registers must not inherit another's policy.
+    with pytest.raises(ValueError, match='unadmitted numerical profile'):
+        image_capability('future-profile')
+
+
+def test_flash_variant_keeps_aggregate_pixel_validation(monkeypatch):
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
+    monkeypatch.setattr(processing, 'image_patch_array', forbidden)
+    with pytest.raises(ValueError, match='aggregate decoded pixel budget'):
+        prepare([source(size=(2048, 2048))] * 4 + [source(size=(512, 512))], ordinary=True)
+
+
+def test_flash_variant_advertises_aggregate_capacity(monkeypatch, tmp_path):
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
+    (tmp_path/'config.json').write_text(json.dumps({'max_position_embeddings': 1_048_576}))
+    capability = vision_capacity(tmp_path)
+    assert capability['max_request_pixels'] == mm.MAX_REQUEST_PIXELS
+    assert capability['source_pixel_validation'] == 'aggregate_fresh'
+    assert capability['fresh_workload_budget']['pixels'] == mm.MAX_REQUEST_PIXELS
+    assert capability['pixel_patch_budget_scope'] == 'fresh_pixels_and_patches_with_complete_pair'
+    assert capability['historical_discount_qualified'] is False
