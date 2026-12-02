@@ -972,9 +972,11 @@ layer.
 | oMLX `#5615` reserves decode headroom for long-prompt KV | Applies to plain `KVCache`; the local compressed slots use the `compressed-growth` overlay which already sizes capacity. **Not applicable as-is.** |
 | oMLX `#5255`/`#5533`/`#5395` (prefix chain cost, redundant append-only snapshots, async materialisation) | Generic; would need a paired-cache redesign. **Defer.** |
 
-**Verdict: do not restructure the cache or scheduler.** The measured defect
-worth recording is the mismatch between the documented paged-prefix behaviour and
-the single-tail-block reality.
+**Verdict: do not restructure the cache or scheduler.** This is a
+single-tail-block reuse cache, not a paged prefix cache: the block size is the
+full context envelope and the upstream tail index bounds ordinary lookup to the
+8 most recently registered tails. The serving, architecture and state docs now
+state that relationship directly, so generic paged-prefix work cannot reach it.
 
 ### 6.7 Explicitly not applicable
 

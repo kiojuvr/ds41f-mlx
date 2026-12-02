@@ -118,8 +118,10 @@ order. Transient draft/proposal/verification/prediction and request RNG state ar
 not reusable checkpoints. A target-only hit is not an MTP hit.
 
 Upstream PagedCache owns lookup, pins and retention/eviction (18 complete pairs
-plus the reserved null block in ordinary production); ds41f owns
-paired payload integrity. Immutable snapshots never share mutable cache/ring
+plus the reserved null block in ordinary production); each pair is one exact
+root tail under a context-sized block, so ordinary lookup is tail matching, not
+partial-block reuse ([detail](mtp-production-serving.md#owners-and-production-boundaries)).
+ds41f owns paired payload integrity. Immutable snapshots never share mutable cache/ring
 containers with active work. Ordinary lookup uses eligible checkpoints through
 N-2, leaving a genuine suffix-prefill token and P5 terminal; it does not rewind
 live rings or infer recurrent trim from speculative rollback. Edits, regeneration

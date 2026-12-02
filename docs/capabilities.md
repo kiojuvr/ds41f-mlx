@@ -157,7 +157,7 @@ This bounded native promotion does not enlarge API/image/long-context qualificat
 | Ordinary MTP output | Integer **1..393,216**; omitted: **8192** non-thinking, **65,536** thinking low/high, **131,072** thinking max |
 | Ordinary MTP total admission | Actual recipe prompt + requested output must fit the total envelope |
 | Ordinary MTP body | **16 MiB** bounded JSON ingress; byte budget is not a token estimate |
-| Ordinary paired cache | 18 complete immutable pairs shared with logical-session pins (16 conversations + two publication slots), plus reserved null block; upstream lookup/refcount/LRU, no separate eviction authority. Active/restored handles are additional |
+| Ordinary paired cache | 18 complete immutable pairs shared with logical-session pins (16 conversations + two publication slots), plus reserved null block; ordinary lookup is exact root-tail matching over the **8 most recently registered tails**, while a pinned lease restores its exact pair by hash; upstream lookup/refcount/LRU, no separate eviction authority. Active/restored handles are additional |
 | Production logical-session identities | 16 retained logical conversations, one native-active generation; 600-second nonbusy idle retirement (30-second sweep). 4096 non-reusable lifetimes/process and 65536 reserved application correlations/session; exhaustion fails closed |
 | Singleton | **8192 total / 768 output**, 1 MiB body; its specialized limits remain unchanged |
 

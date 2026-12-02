@@ -131,11 +131,21 @@ stop parsing and backend-finish storage with qualified P5/recipe settlement.
 No generic cache-corruption re-prefill repairs uncertain mutation.
 
 Complete pairs are indivisible root tails; upstream block sizing follows the
-context envelope, not token-grid state splitting/repack. Retention is bounded
-by the current capability policy plus the reserved null block. Hash-drop/clear
-callbacks release corresponding paired payloads. `total_tokens_cached` counts
-actual retained frontiers, not block capacity times pair count. Target-only SSD
-restoration is absent. Logical pins use the same upstream refcount owner.
+context envelope, not token-grid state splitting/repack. `block_size` is the full
+`context_tokens` (`min(max_position_embeddings, 1,048,576)`) and ordinary lookup
+passes `prompt[:-2]`, which is shorter than one block for an admitted request, so
+the full-block grid never matches (`num_full_blocks = 0`). Each publish registers
+exactly one root tail under the null parent, and the upstream tail index keeps at
+most 8 tails per parent (`_TAIL_INDEX_PER_PARENT` in
+`omlx/cache/paged_cache.py`); an ordinary hit is therefore the longest exact
+registered tail among those 8 most recently registered pairs, never a
+partial-block reuse. A pair outside that window remains a retained capacity
+block, and a logical-session lease restores it by exact block hash without the
+tail index. Retention is bounded by the current capability policy plus the
+reserved null block. Hash-drop/clear callbacks release corresponding paired
+payloads. `total_tokens_cached` counts actual retained frontiers, not block
+capacity times pair count. Target-only SSD restoration is absent. Logical pins
+use the same upstream refcount owner.
 
 The thin recipe HTTP boundary is retained. Importing the full pinned oMLX HTTP
 server adds unrelated unadmitted dependencies and separate protocol machinery;

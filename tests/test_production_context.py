@@ -34,6 +34,23 @@ def test_long_root_tail_lookup_branch_eviction_and_capacity():
     assert authority.paged.get_stats().total_tokens_cached == 0
 
 
+def test_ordinary_lookup_sees_only_the_eight_recent_root_tails():
+    """The tail index, not retention capacity, bounds ordinary lookup."""
+    authority = PairedCheckpointAuthority('identity', MX, retained_checkpoints=10)
+    tokens = lambda i: [1000*i + j for j in range(128)]
+    for i in range(9):
+        target, rings, _ = pair(128)
+        authority.publish(authority.capture(target, rings, tokens(i)))
+    assert len(authority._payloads) == 9
+    for i in range(1, 9):
+        assert authority.acquire(tokens(i) + [7, 8])[2] == tokens(i)
+    # The oldest payload is retained but outside the 8-entry tail index.
+    assert authority.acquire(tokens(0) + [7, 8]) is None
+    # A logical-session lease restores it by exact hash, not the tail hint.
+    lease = authority.retain(tokens(0))
+    assert authority.acquire_retained(lease, tokens(0) + [7, 8])[2] == tokens(0)
+
+
 def test_ordinary_ingress_headroom_does_not_change_singleton():
     from ds41f_mlx.mtp_profile import validate_chat, LIMITS
     from ds41f_mlx.serving.production_mtp import ProductionMTPBackend

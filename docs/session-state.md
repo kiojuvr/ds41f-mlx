@@ -50,7 +50,12 @@ observation/export data never becomes a second executable owner.
 ## MTP reusable state and logical sessions
 
 Ordinary MTP uses `PairedCheckpointAuthority` under the existing Scheduler and
-PagedCache lookup/refcount/capacity/eviction owners. A complete immutable pair binds
+PagedCache exact-root-tail lookup/refcount/capacity/eviction owners. Each
+published pair is one context-sized tail, not a paged block subset; ordinary
+lookup sees at most the 8 most recently registered tails, while a pinned lease
+restores its exact hash independently
+([ordinary serving](mtp-production-serving.md#owners-and-production-boundaries)).
+A complete immutable pair binds
 execution/tokenizer/recipe identity, prefix IDs, target slots and three committed
 DSpark rings at C. Acquisition creates fresh mutable containers/array handles.
 Do not assume zero-copy backing for retention budgets or serialize speculative/RNG
