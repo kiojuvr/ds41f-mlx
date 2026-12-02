@@ -43,6 +43,7 @@ def analyse(path):
     off = [r for r in rows if r['label'].endswith('-off')]
     on = [r for r in rows if r['label'].endswith('-on')]
     out = dict(context=path.stem, prompt_tokens=d['prompt_tokens'],
+               identity=d.get('identity'),
                canonical_distinct=d.get('canonical_distinct_sequences_across_arms'),
                canonical_identical_repeats=d.get('canonical_tokens_identical_across_repeats'),
                paired_head=d.get('paired_head'))
@@ -133,13 +134,21 @@ def main():
         return 2
     result = dict(schema='ds41f.verify-audit.cycle-analysis.v1',
                   source=[p.name for p in paths],
-                  identity='1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545',
+                  identity=None, inputs=[],
                   contexts=[])
     for path in paths:
-        result['contexts'].append(analyse(path))
+        context = analyse(path)
+        result['contexts'].append(context)
+        result['inputs'].append(dict(receipt=path.name, identity=context.get('identity')))
     if not result['contexts']:
         print('error: no receipt produced a cycle context', file=sys.stderr)
         return 2
+    identities = sorted({c['identity'] for c in result['contexts'] if c.get('identity')})
+    if len(identities) > 1:
+        print('error: receipts come from different execution identities: '
+              + ', '.join(identities), file=sys.stderr)
+        return 2
+    result['identity'] = identities[0] if identities else None
     (out_dir / 'cycle-analysis.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
     return 0
