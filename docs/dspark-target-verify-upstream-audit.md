@@ -458,10 +458,12 @@ Two quantities must be kept apart, because only one of them bounds weight reads:
 
 The saving in weight reads is bounded by the duplicate references, so 26.0 % is
 the four-row bound. Production cycles mix 2-4 rows (2: 12-19 %, 3: 32-38 %,
-4: 42-52 % across contexts), but the R=2/R=3 bounds are **not derivable** from
-this aggregate: the observer stored per-call counts, not expert IDs, so no prefix
-can be replayed. The defensible statement is 26 % at four rows, lower at the
-narrower widths, with no fabricated value in between.
+4: 42-52 % across contexts). The R=2/R=3 bounds are **not derivable** from this
+aggregate: the October observer stored per-call counts, not expert IDs, so no
+prefix can be replayed. The tracked observer now emits per-row top-k
+`expert_ids` (`route_receipt`), so a later run can derive those bounds; this
+sample still supports only the 26 % four-row bound, with no fabricated value in
+between.
 
 ### D.3 Traffic accounting and the dedup bound
 

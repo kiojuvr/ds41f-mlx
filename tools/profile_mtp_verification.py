@@ -1,8 +1,8 @@
 """Bounded, opt-in observer of the admitted MTP HTTP runtime (never a backend).
 
 Run with the normally sealed MTP interpreter. No environment/admission bypass.
-Metadata/route observation is limited to N verify cycles; route host transfers and
-microbenchmarks happen AFTER server shutdown. --sync-phases is a separate,
+Metadata/route observation is limited to N verify cycles; route host transfers
+(including per-row top-k expert IDs) and microbenchmarks happen AFTER server shutdown. --sync-phases is a separate,
 perturbing diagnostic, not an end-to-end performance run.
 """
 from __future__ import annotations
@@ -29,6 +29,19 @@ def occupancy(indices, experts):
                 max_rows=max(counts.values(), default=0),
                 mean_rows_per_active_expert=len(indices) / len(counts) if counts else 0,
                 singleton_route_fraction=sum(n for n in counts.values() if n == 1) / len(indices) if indices else 0)
+
+
+def route_receipt(indices, experts):
+    """Per-row top-k IDs plus the aggregate occupancy receipt.
+
+    Keeping the rows (not only the histogram) makes R=2/R=3 overlap and
+    narrow-width reuse derivable from a later run; the transfer still
+    happens after server shutdown, never inside an observed cycle.
+    """
+    width = int(indices.shape[-1])
+    rows = indices.reshape(-1, width).tolist()
+    flat = [index for row in rows for index in row]
+    return dict(top_k=width, expert_ids=rows, **occupancy(flat, experts))
 
 
 def main(argv=None):
@@ -299,8 +312,7 @@ def main(argv=None):
         code = serve(['--profile', 'mtp-singleton-v1', '--port', str(a.port)])
         result['server_returncode'] = code
         for metadata, indices in pending_routes:
-            flat = indices.reshape(-1).tolist()
-            result['routes'].append(dict(metadata, **occupancy(flat, metadata['experts'])))
+            result['routes'].append(dict(metadata, **route_receipt(indices, metadata['experts'])))
         if a.export_operands:
             exported = []
             candidates = list(samples.values())
