@@ -29,6 +29,22 @@ Recipe and dependency payloads are unchanged, and the Runtime is left running on
 `127.0.0.1:8000` with 315 evals / 0 failures after two real requests. Each step
 gracefully stopped the acceptance Runtime and retained a verified Runtime-only
 rollback; prior rollbacks are unchanged.
+The [authorized WP-V1 head-overlay deployment](../artifacts/production-wpv1-20261202T151726Z/report.md)
+then installed Runtime source **`c035f55`** with the five-overlay oMLX payload
+(`head-weight-once` last): the only changed executable file is
+`omlx/patches/deepseek_v41/head.py` (`4cc40064…` → `e53419fb…`), admission and
+the `1c2c5c38…` identity are unchanged, and the checkpoint, numerics, Recipe,
+native GLM and dependencies are identical. The deployment gate re-ran the
+previously unverified items on the installed payload: cold TTFT within the
+admitted payload's own run-to-run spread, **identical** MLX peak memory after
+load and after an 8K request, bit-identical seeded high-thinking output and
+image-request output, byte-identical capacity/vision/thinking code, an 8K
+built A/B at **−7.45 / −7.50 %** per token with identical canonical tokens and
+283-slot checkpoints, and an identical live two-turn session. The full
+Runtime+oMLX rollback archive is retained at
+`/Volumes/SDXC-512/ds41f-1017-wpv1-rollback-20261202T151726Z/`, and the Runtime
+is left running on `127.0.0.1:8000` with 355 pipeline evals / 0 failures after
+two real requests.
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.

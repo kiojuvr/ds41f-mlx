@@ -1,11 +1,12 @@
 # WP-V1 — few-row BF16 vocabulary head, built-overlay acceptance
 
-**Implemented 2026-12-02.** This is the implementation and acceptance evidence
-for WP-V1 of
+**Implemented 2026-12-02; adopted into Production 2026-12-03.** This is the
+implementation and acceptance evidence for WP-V1 of
 [the DSpark Target Verify upstream audit](../dspark-target-verify-upstream-audit.md#f1-primary-work-package--wp-v1-adopt-the-upstream-few-row-bf16-head-alone).
 The overlay is landed in the build chain (`third_party/mtp/head-weight-once.patch`,
-last entry in `ds41f_mlx/mtp_setup.py:OVERLAYS`); **the admitted Production
-payload was not rebuilt, installed or modified.**
+last entry in `ds41f_mlx/mtp_setup.py:OVERLAYS`) and installed in the admitted
+Production payload; the pre-adoption built-overlay measurements below remain the
+acceptance evidence.
 
 ## What changed
 
@@ -177,6 +178,41 @@ are therefore distinct and recorded:
   raw arm receipts and identity files are under
   `artifacts/wpv1-head/live-raw/`.
 
+## Production adoption (2026-12-03)
+
+Authorized by the user ("採用に向けて進めてください"). The admitted Runtime at
+`/Volumes/SDXC-512/ds41f-1017` was rebuilt with the five-overlay oMLX payload
+and the `c035f55` Runtime manifest, installed in place, re-admitted and left
+running on `127.0.0.1:8000`.
+
+- Wheels: oMLX `935d8cec…`, ds41f_mlx `bfe2769e…`; installed head `e53419fb…`
+  (was `4cc40064…`); manifest `provenance.overlays` lists five overlays and
+  `source_commit=c035f55…`.
+- `ds41f inspect` PASS with the **same** admitted identity `1c2c5c38…`;
+  checkpoint, `flash-1017-pre-woa-fp8-v1` numerics, Recipe, native GLM and
+  dependencies unchanged. A full installed-vs-rollback diff shows only
+  `head.py`, `mtp_setup.py` (OVERLAYS tuple), the ds41f manifest and package
+  metadata changed; capacity/vision/thinking code is byte-identical.
+- Remaining F.1 gates on the installed payload: cold TTFT 20.50 → 20.93 s
+  (+2.1 %, within the admitted payload's own 1.6 % run-to-run spread; content
+  and usage identical), MLX peak after load and after an 8K request
+  **bit-identical** (311,557,023,676 B and 319,454,592,220 B), seeded
+  high-thinking reasoning SHA identical, 96×96 image request content/usage
+  identical, 8K built A/B **−7.45 / −7.50 %** per token with identical canonical
+  tokens and 4 arms × 283 slots at frontier 8,223, and an identical live
+  two-turn session (cached 9,005, continuation true).
+- Rollback: `/Volumes/SDXC-512/ds41f-1017-wpv1-rollback-20261202T151726Z/`
+  (`previous-runtime.tar.gz`, `46e6ff5b…`, 1,018 files byte-identical to the
+  admitted tree).
+- Production E2E: two Chat Completions requests (2,314 prompt / 64 completion)
+  at 200 with identical content; the second reused 2,312 cached tokens
+  (10.775 s cold → 2.559 s paired hit); `/health` `DecodePipeline(8)` 355
+  attempts, 0 failures. Full record:
+  `artifacts/production-wpv1-20261202T151726Z/report.md`.
+- Scope: multimodal is a synthetic PNG smoke (not the full image suite);
+  capacity refusals are covered by byte-identical code plus admission PASS, not
+  a driven refusal workload; TTFT is one cold code prompt.
+
 ## What this evidence is and is not
 
 - It **is** a built-payload measurement: the candidate arm executes the wheel's
@@ -201,9 +237,10 @@ are therefore distinct and recorded:
   arm identity, not the admission identity. A Python-only overlay does not
   change the admission digest, so this evidence — not the identity — is what
   distinguishes the candidate.
-- Production is unchanged: the overlay is in the build chain only. Installing it
-  is a rebuild/re-admission decision (new oMLX wheel + `ds41f_mlx` wheel whose
-  `provenance.overlays` lists five overlays), not part of this task.
+- Production now runs this overlay (see "Production adoption"): the build chain,
+  the installed payload and the deployment evidence all name the same five
+  overlays and the same head hashes. The earlier "build chain only" state is
+  historical.
 
 ## Files
 
@@ -214,6 +251,7 @@ are therefore distinct and recorded:
 | `session_built.py` | In-process two-turn stateful session, one process per arm, turn-2 slot comparison. |
 | `live_session.py` | Live two-turn HTTP client; records the serving process's head identity, compares SSE content, usage and the E11 pipeline snapshot, and refuses missing turns/arms. |
 | `serve_arm.py` | Explicit-interpreter server launcher used by the live arms; writes the loaded head path/SHA-256 from the serving process. |
+| `deploy_gate.py` | Deployment gates: cold TTFT, thinking (fixed seed), image request over HTTP, and in-process MLX/process peak memory with the loaded head identity. |
 | `summarise.py` | Reads receipts + checkpoint dumps. Fails closed unless the inputs are exactly 2K/8K/32K/128K with prompt/target lengths in each context's range (±2 %), each has head hashes matching the overlay `before`/`after`, `DecodePipeline(8)` with attempts/failures, 3 valid pairs and 64 generated tokens per arm, and the non-greedy run has 3 pairs, 64 tokens, rejections on both arms. Every dump must carry the receipt's `run_id`, its `prompt_tokens`, and `tokens == prompt + 64`, and all six arm dumps must have 283 identical slots; empty/missing/mixed input is exit 2. |
 | `head-experiment.json` | Tracked summary of the four greedy contexts and the non-greedy case. |
 | `head-leaf.json` | Leaf-check output (13 guard cases, 5 bit-identity rows, 5 row-independence rows). |

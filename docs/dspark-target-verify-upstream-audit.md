@@ -26,6 +26,11 @@ host; its README and the tracked summaries are described in §H). Machine-readab
 
 ## A. Current Production Execution Map
 
+> This section records the **audit-time baseline (2026-12-02)**. The 2026-12-03
+> WP-V1 adoption added the `head-weight-once` overlay and changed only
+> `omlx/patches/deepseek_v41/head.py` (`4cc40064…` → `e53419fb…`); the admitted
+> identity and every other row below stayed the same. See F.1.
+
 ### A.1 Execution identity
 
 | Item | Observed value |
@@ -33,7 +38,7 @@ host; its README and the tracked summaries are described in §H). Machine-readab
 | Repository | `kiojuvr/ds41f-mlx`, `/Volumes/SDXC-512/ds41f-mlx`, branch `master`, HEAD **`fd1fe20`**, clean working tree at audit start |
 | Installed package | `ds41f-mlx==0.23.0`, wheel SHA-256 `16f77bfb6b6e0ec7fd757f70965babf7ad4537ef129f6134b90a8ccdda3b8cdc`, built from source **`0af0910`**; installed package files equal the checkout (116/116 at deployment) |
 | Execution identity | `1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545` (`mtp_identity.inspect`, PASS) |
-| oMLX | **0.7.0** (`PAY/omlx/_version.py`, `omlx-0.7.0.dist-info`), upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, plus the pinned local export (semantic-horizon/committed-context additions, `artifacts/m33/omlx-semantic-horizon.patch`) and four overlays: `compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy` (`PAY/ds41f_mlx/execution_manifest.json:provenance.overlays`) |
+| oMLX | **0.7.0** (`PAY/omlx/_version.py`, `omlx-0.7.0.dist-info`), upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, plus the pinned local export (semantic-horizon/committed-context additions, `artifacts/m33/omlx-semantic-horizon.patch`) and four overlays: `compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy` (`PAY/ds41f_mlx/execution_manifest.json:provenance.overlays`); the 2026-12-03 WP-V1 deployment added `head-weight-once` as the fifth |
 | oMLX overlay provenance | All four overlays are upstream commits that first land in `v0.7.1.dev1`: `09be4f42` (#4365), `f0d4cb53` (#4360), `63917f5f` (#4354), `a2ee4a2c` (#4363). The missing V4.1 piece of that release is #4658 (see C) |
 | MLX / mlx-lm / mlx-vlm | `0.32.2` / `0.31.4.dev132+g94cdcae13` (commit `94cdcae13`) / `0.7.1` |
 | Python | 3.13.15 |
@@ -759,21 +764,24 @@ arms per context** have bit-identical 283-slot checkpoints at the same frontier;
 `seed=20261202`) produces the same sampled sequence in both arms with 16
 rejections per arm and identical 283 slots.
 
-`(v)-(vi)` are **not verified as changes.** The overlay edits only the
-post-layer vocabulary projection and its 1-5-row output is bit-identical, so
-serving, admission, cache, streaming and protocol code is untouched, and the
-live HTTP session exercises the streaming chat path. But cold-start
-TTFT/prefill latency, peak memory, capacity admission, multimodal and
-thinking-control workloads were not re-run with the overlay; ten model runs
-completed without failure or memory-pressure termination is an observation, not
-a bound. The production-adoption gate must treat `(v)-(vi)` as unverified and
-re-run them on the installed payload.
+`(v)-(vi)` were re-run on the installed payload during the **2026-12-03
+adoption**: cold TTFT 20.50 → 20.93 s (+2.1 %, within the admitted payload's own
+1.6 % run-to-run spread; content and usage identical); MLX peak memory after
+load and after an 8K request **bit-identical** (311,557,023,676 B and
+319,454,592,220 B); seeded `reasoning_effort=high` output bit-identical;
+96×96 image request content/usage identical; capacity/vision/thinking code
+byte-identical to the rollback archive; an 8K built A/B on the installed payload
+−7.449 / −7.500 % per token with identical canonical tokens and four 283-slot
+checkpoints at frontier 8,223; and an identical live two-turn session. `ds41f
+inspect` PASS with the unchanged `1c2c5c38…` identity.
 The built-overlay deltas are smaller than C.6's in-process −8.1 to −8.4 % because
 these runs drew different prompts (2,026/8,159 tokens) and a lower 8K acceptance
 (2.207 vs 2.56 settled/pass), so the same absolute saving is divided by more
 fixed per-cycle cost; absolute ms/token are not comparable across sessions.
 Evidence: [performance-wpv1-head](performance-wpv1-head/README.md). Production
-is **not** rebuilt: deployment is a separate rebuild/re-admission decision.
+now runs `c035f55` with the five-overlay oMLX payload on `127.0.0.1:8000`
+(deployment record: `artifacts/production-wpv1-20261202T151726Z/report.md`).
+Rollback: `/Volumes/SDXC-512/ds41f-1017-wpv1-rollback-20261202T151726Z/`.
 
 ### F.2 Next candidate — WP-V2: fused verify, behind an incremental measurement
 

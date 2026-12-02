@@ -293,8 +293,17 @@ bottleneck map and §1.2 ranking above are unchanged.
   attempts each). These are built-overlay numbers, not the C.6 in-process
   −8.1 to −8.4 %: the prompts and 8K acceptance differed (2.207 vs 2.56 settled
   per pass), so the same absolute saving is a smaller share of a slower cycle.
-  Production is unchanged (`0af0910`, four overlays); installing the overlay is a
-  rebuild/re-admission action and remains an explicit next step.
+  **Deployed 2026-12-03** after the user authorized adoption: Production now
+  runs `c035f55` with the five-overlay oMLX payload (`omlx/patches/deepseek_v41/
+  head.py` `4cc40064…` → `e53419fb…`), admission PASS with the unchanged
+  `1c2c5c38…` identity, and checkpoint/numerics/Recipe/GLM/dependencies
+  untouched. The deployment gate re-ran the remaining items on the installed
+  payload: cold TTFT within run-to-run spread, bit-identical MLX peak memory
+  (after load and after an 8K request), bit-identical seeded high-thinking and
+  image-request output, byte-identical capacity/vision/thinking code, an 8K
+  built A/B at −7.45/−7.50 % per token with identical canonical tokens and
+  283-slot checkpoints, and an identical live two-turn session. Rollback:
+  `/Volumes/SDXC-512/ds41f-1017-wpv1-rollback-20261202T151726Z/`.
   Evidence: [performance-wpv1-head](performance-wpv1-head/README.md).
 
 ## 2. Identities, configuration and scope
@@ -305,7 +314,7 @@ bottleneck map and §1.2 ranking above are unchanged.
 | HEAD | `dbe2c880d22e275c98b9a135e5d4631a7f845a72` (2026-11-29), clean working tree |
 | Installed Runtime payload | `/Volumes/SDXC-512/ds41f-1017`, `ds41f-mlx==0.23.0`; **all 115 installed `ds41f_mlx/*.py` files are byte-identical to HEAD** |
 | Dependency identity | `1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545` (`mtp_identity.inspect`, PASS) |
-| oMLX | 0.7.0, upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, production build with all four overlays (`compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy`) |
+| oMLX | 0.7.0, upstream base `4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40`, production build with the four audit-time overlays (`compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy`); **`head-weight-once` added by the 2026-12-03 WP-V1 deployment** |
 | Recipe | 0.2.0, upstream `93b0fd229cc9ffa6b1a8c63d42b0bf741bbec170` + native-semantic-boundary patch |
 | MLX / mlx-lm | 0.32.2 / `0.31.4.dev132+g94cdcae13` |
 | Python | 3.13.15 |

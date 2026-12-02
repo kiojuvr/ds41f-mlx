@@ -179,5 +179,9 @@ bit-identical to the installed kernel on the real head weight. The leaf test is
 [`docs/performance-wpv1-head/`](../../docs/performance-wpv1-head/README.md)
 (−6.8 % to −8.3 % per token at 2K/8K/32K/128K with E11 on, identical canonical
 tokens and 283-slot checkpoints, plus a non-greedy fixed-seed case and a live
-two-turn session). Production still runs the four-overlay payload; adopting this
-overlay requires rebuilding and re-admitting the oMLX and Runtime wheels.
+two-turn session). **Production adopted it on 2026-12-03**: the installed payload
+is the five-overlay oMLX build plus the `c035f55` Runtime wheel, admission
+identity is unchanged, and the deployment gate re-ran TTFT, peak memory,
+seeded thinking, an image request, an 8K canonical/slot A/B and a live session
+on the installed payload (`artifacts/production-wpv1-20261202T151726Z/report.md`).
+The rollback archive contains the previous oMLX and Runtime trees.
