@@ -1,0 +1,67 @@
+{
+  "schema": "ds41f.wpv1.session.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "identity_matches": true,
+  "control_head": {
+    "role": "control",
+    "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+    "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+  },
+  "candidate_head": {
+    "role": "candidate",
+    "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+    "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+  },
+  "decode_pipeline_control": {
+    "interval": 8,
+    "installed": true,
+    "blocks": 0,
+    "attempts": 0,
+    "failures": 0,
+    "first_error": null,
+    "threads": {}
+  },
+  "decode_pipeline_candidate": {
+    "interval": 8,
+    "installed": true,
+    "blocks": 0,
+    "attempts": 0,
+    "failures": 0,
+    "first_error": null,
+    "threads": {}
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "status_equal": true,
+      "canonical_identical": true,
+      "canonical_sha_equal": true,
+      "content_sha_equal": true,
+      "prompt_tokens_equal": true,
+      "cached_tokens_equal": true,
+      "generated_equal": true,
+      "cycles_equal": true,
+      "control_ms_per_token": 36.143,
+      "candidate_ms_per_token": 33.265
+    },
+    {
+      "turn": 2,
+      "status_equal": true,
+      "canonical_identical": true,
+      "canonical_sha_equal": true,
+      "content_sha_equal": true,
+      "prompt_tokens_equal": true,
+      "cached_tokens_equal": true,
+      "generated_equal": true,
+      "cycles_equal": true,
+      "control_ms_per_token": 29.868,
+      "candidate_ms_per_token": 27.127
+    }
+  ],
+  "slots": {
+    "control_count": 283,
+    "candidate_count": 283,
+    "identical": true
+  },
+  "ok": true
+}

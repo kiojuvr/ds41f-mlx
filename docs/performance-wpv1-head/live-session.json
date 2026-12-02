@@ -1,0 +1,173 @@
+{
+  "schema": "ds41f.wpv1.live-session.v1",
+  "servers": {
+    "control": {
+      "schema": "ds41f.wpv1.live-arm-identity.v1",
+      "python": "/Volumes/SDXC-512/ds41f-1017/bin/python",
+      "prefix": "/Volumes/SDXC-512/ds41f-1017",
+      "omlx_head_path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+      "omlx_head_sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43",
+      "argv": [
+        "--profile",
+        "mtp-serving-v1",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8111"
+      ]
+    },
+    "candidate": {
+      "schema": "ds41f.wpv1.live-arm-identity.v1",
+      "python": "/private/tmp/wpv1/venv/bin/python",
+      "prefix": "/private/tmp/wpv1/venv",
+      "omlx_head_path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+      "omlx_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
+      "argv": [
+        "--profile",
+        "mtp-serving-v1",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8111"
+      ]
+    }
+  },
+  "expected_heads": {
+    "before": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43",
+    "after": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+  },
+  "distinct_heads": true,
+  "control_head_sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43",
+  "candidate_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
+  "continuation_cached": true,
+  "pipeline_ok": true,
+  "control": {
+    "turns": [
+      {
+        "turn": 1,
+        "status": 200,
+        "wall_s": 21.497,
+        "content": "I'll analyze this codebase to understand what oMLX is and how it's structured.\n\n## Overview\n\n**oMLX** is an LLM inference server optimized for Apple Silicon Macs, built on Apple's MLX framework. It provides an OpenAI-compatible API with continuous batching, paged KV cache",
+        "content_sha": "0d0e48ae6354594f22c659d18303993a4897ece0850bbe68ea314ae3b0f3511d",
+        "content_chars": 272,
+        "usage": {
+          "prompt_tokens": 8941,
+          "completion_tokens": 64,
+          "total_tokens": 9005,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 8941
+        },
+        "request_id": null
+      },
+      {
+        "turn": 2,
+        "status": 200,
+        "wall_s": 2.343,
+        "content": "Looking at the codebase, I can see we're in the middle of `omlx/custom_kernels/bonsai/csrc/bonsai_kernels.cpp` \u2014 specifically the `ensure_row_contiguous` helper function that was cut off mid-signature. Let me continue from there.\n\nThe function",
+        "content_sha": "732669ac24541d542118deaff2f076430ff133d844b03a50e5a29fa7b6adcfbd",
+        "content_chars": 243,
+        "usage": {
+          "prompt_tokens": 9017,
+          "completion_tokens": 64,
+          "total_tokens": 9081,
+          "prompt_tokens_details": {
+            "cached_tokens": 9005
+          },
+          "prompt_cache_hit_tokens": 9005,
+          "prompt_cache_miss_tokens": 12
+        },
+        "request_id": null
+      }
+    ],
+    "pipeline": {
+      "interval": 8,
+      "installed": true,
+      "blocks": 2300,
+      "attempts": 287,
+      "failures": 0,
+      "first_error": null,
+      "threads": {
+        "ds41f-recipe-infer_0": 2300
+      }
+    }
+  },
+  "candidate": {
+    "turns": [
+      {
+        "turn": 1,
+        "status": 200,
+        "wall_s": 21.619,
+        "content": "I'll analyze this codebase to understand what oMLX is and how it's structured.\n\n## Overview\n\n**oMLX** is an LLM inference server optimized for Apple Silicon Macs, built on Apple's MLX framework. It provides an OpenAI-compatible API with continuous batching, paged KV cache",
+        "content_sha": "0d0e48ae6354594f22c659d18303993a4897ece0850bbe68ea314ae3b0f3511d",
+        "content_chars": 272,
+        "usage": {
+          "prompt_tokens": 8941,
+          "completion_tokens": 64,
+          "total_tokens": 9005,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 8941
+        },
+        "request_id": null
+      },
+      {
+        "turn": 2,
+        "status": 200,
+        "wall_s": 2.159,
+        "content": "Looking at the codebase, I can see we're in the middle of `omlx/custom_kernels/bonsai/csrc/bonsai_kernels.cpp` \u2014 specifically the `ensure_row_contiguous` helper function that was cut off mid-signature. Let me continue from there.\n\nThe function",
+        "content_sha": "732669ac24541d542118deaff2f076430ff133d844b03a50e5a29fa7b6adcfbd",
+        "content_chars": 243,
+        "usage": {
+          "prompt_tokens": 9017,
+          "completion_tokens": 64,
+          "total_tokens": 9081,
+          "prompt_tokens_details": {
+            "cached_tokens": 9005
+          },
+          "prompt_cache_hit_tokens": 9005,
+          "prompt_cache_miss_tokens": 12
+        },
+        "request_id": null
+      }
+    ],
+    "pipeline": {
+      "interval": 8,
+      "installed": true,
+      "blocks": 2300,
+      "attempts": 287,
+      "failures": 0,
+      "first_error": null,
+      "threads": {
+        "ds41f-recipe-infer_0": 2300
+      }
+    }
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "status_ok": true,
+      "content_sha_equal": true,
+      "usage_equal": true,
+      "control_chars": 272,
+      "candidate_chars": 272,
+      "control_cached": 0,
+      "candidate_cached": 0
+    },
+    {
+      "turn": 2,
+      "status_ok": true,
+      "content_sha_equal": true,
+      "usage_equal": true,
+      "control_chars": 243,
+      "candidate_chars": 243,
+      "control_cached": 9005,
+      "candidate_cached": 9005
+    }
+  ],
+  "ok": true
+}

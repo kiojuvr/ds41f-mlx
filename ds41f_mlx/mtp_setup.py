@@ -21,7 +21,8 @@ def run(*args, env=None):
     subprocess.run([str(a) for a in args], check=True, env=env)
 
 
-OVERLAYS = ('compressed-growth', 'bit-exact-kernels', 'template-reuse', 'context-copy')
+OVERLAYS = ('compressed-growth', 'bit-exact-kernels', 'template-reuse', 'context-copy',
+            'head-weight-once')
 
 
 def apply_mtp_patches(source):

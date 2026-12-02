@@ -1,0 +1,298 @@
+{
+  "schema": "ds41f.wpv1.head-leaf.v1",
+  "candidate": {
+    "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+    "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+  },
+  "control": {
+    "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+    "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+  },
+  "cases": [],
+  "bit_identity": [
+    {
+      "rows": 1,
+      "rows_out": [
+        1,
+        129280
+      ],
+      "dtype": "mlx.core.float32",
+      "bit_identical": true,
+      "max_abs_error": 0.0
+    },
+    {
+      "rows": 2,
+      "rows_out": [
+        2,
+        129280
+      ],
+      "dtype": "mlx.core.float32",
+      "bit_identical": true,
+      "max_abs_error": 0.0
+    },
+    {
+      "rows": 3,
+      "rows_out": [
+        3,
+        129280
+      ],
+      "dtype": "mlx.core.float32",
+      "bit_identical": true,
+      "max_abs_error": 0.0
+    },
+    {
+      "rows": 4,
+      "rows_out": [
+        4,
+        129280
+      ],
+      "dtype": "mlx.core.float32",
+      "bit_identical": true,
+      "max_abs_error": 0.0
+    },
+    {
+      "rows": 5,
+      "rows_out": [
+        5,
+        129280
+      ],
+      "dtype": "mlx.core.float32",
+      "bit_identical": true,
+      "max_abs_error": 0.0
+    }
+  ],
+  "row_independence": [
+    {
+      "row": 0,
+      "candidate_row_equal": true,
+      "control_row_equal": true
+    },
+    {
+      "row": 1,
+      "candidate_row_equal": true,
+      "control_row_equal": true
+    },
+    {
+      "row": 2,
+      "candidate_row_equal": true,
+      "control_row_equal": true
+    },
+    {
+      "row": 3,
+      "candidate_row_equal": true,
+      "control_row_equal": true
+    },
+    {
+      "row": 4,
+      "candidate_row_equal": true,
+      "control_row_equal": true
+    }
+  ],
+  "guards": [
+    {
+      "kind": "kernel-band",
+      "label": "1-row BF16 5120-wide",
+      "rows": 1,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": true,
+      "control_kernel": true,
+      "candidate_kernel": true,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "kernel-band",
+      "label": "2-row BF16 5120-wide",
+      "rows": 2,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": true,
+      "control_kernel": true,
+      "candidate_kernel": true,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "kernel-band",
+      "label": "3-row BF16 5120-wide",
+      "rows": 3,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": true,
+      "control_kernel": true,
+      "candidate_kernel": true,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "kernel-band",
+      "label": "4-row BF16 5120-wide",
+      "rows": 4,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": true,
+      "control_kernel": true,
+      "candidate_kernel": true,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "kernel-band",
+      "label": "5-row BF16 5120-wide",
+      "rows": 5,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": true,
+      "control_kernel": true,
+      "candidate_kernel": true,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-rows",
+      "label": "6-row must keep matmul fallback",
+      "rows": 6,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-rows",
+      "label": "8-row must keep matmul fallback",
+      "rows": 8,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-rows",
+      "label": "zero rows must keep matmul fallback",
+      "rows": 0,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-dtype",
+      "label": "non-BF16 weight",
+      "rows": 2,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "float16",
+      "cpu": false,
+      "x_last_dim": 5120,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-width-mod4",
+      "label": "width not divisible by 4",
+      "rows": 2,
+      "width": 258,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 258,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-width-small",
+      "label": "width below 256",
+      "rows": 2,
+      "width": 128,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 128,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-weight-rows",
+      "label": "weight rows below 4096",
+      "rows": 2,
+      "width": 256,
+      "weight_rows": 1024,
+      "weight_dtype": "bfloat16",
+      "cpu": false,
+      "x_last_dim": 256,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    },
+    {
+      "kind": "fallback-cpu",
+      "label": "CPU default device",
+      "rows": 2,
+      "width": 5120,
+      "weight_rows": 4096,
+      "weight_dtype": "bfloat16",
+      "cpu": true,
+      "x_last_dim": 5120,
+      "expect_kernel": false,
+      "control_kernel": false,
+      "candidate_kernel": false,
+      "parity": true,
+      "matches_expectation": true
+    }
+  ],
+  "ok": true,
+  "head_weight": {
+    "shard": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/model-00043-of-00048.safetensors",
+    "key": "head.weight",
+    "shape": [
+      129280,
+      5120
+    ],
+    "dtype": "mlx.core.bfloat16"
+  }
+}

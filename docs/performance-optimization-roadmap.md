@@ -281,6 +281,21 @@ bottleneck map and §1.2 ranking above are unchanged.
   (`production_mtp.py:105`, `multimodal.py:370`, `capacity.py:47`), so a new
   profile needs its own re-certification task and history-image, patch-budget,
   pixel-validation and capacity tests before the fused path ships.
+- **WP-V1 implementation status (2026-12-02).** The head overlay is landed as
+  `third_party/mtp/head-weight-once.patch` (fifth ordered overlay, pinned by
+  `head-weight-once.json`) and tested by `tests/test_head_weight_once.py`. A
+  candidate wheel built from the retained source export plus all five overlays
+  was measured against the admitted payload's own head: **−6.88 / −7.51 /
+  −8.29 / −6.77 % per token at 2K/8K/32K/128K with E11 installed**, identical
+  canonical tokens and bit-identical 283-slot checkpoints in all 24 measured
+  arms, a non-greedy fixed-seed 8K case with 16 rejections/arm, and identical
+  in-process and live-HTTP two-turn sessions (same SSE content/usage, 287 E11
+  attempts each). These are built-overlay numbers, not the C.6 in-process
+  −8.1 to −8.4 %: the prompts and 8K acceptance differed (2.207 vs 2.56 settled
+  per pass), so the same absolute saving is a smaller share of a slower cycle.
+  Production is unchanged (`0af0910`, four overlays); installing the overlay is a
+  rebuild/re-admission action and remains an explicit next step.
+  Evidence: [performance-wpv1-head](performance-wpv1-head/README.md).
 
 ## 2. Identities, configuration and scope
 

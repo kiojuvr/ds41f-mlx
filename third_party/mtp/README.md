@@ -153,3 +153,31 @@ See [finite cold/shape-transition/warm evidence](../../docs/performance.md#post-
 Source adoption is CLOSED, as a post-completion performance improvement. An
 installed update is recommended through normal package construction/admission;
 only isolated acceptance environments were built here, not the operator payload.
+
+## Post-completion few-row BF16 head overlay (WP-V1)
+
+`head-weight-once.patch` / `head-weight-once.json` replace only the kernel body
+of the MIT-licensed upstream `omlx/patches/deepseek_v41/head.py` from
+`jundot/omlx` PR #4658 (`3bb916288625b7c4f3652e8b06727c8783bf24cf`, first
+released in v0.7.1). The installed kernel re-reads the 129,280 × 5,120 BF16
+matrix (1.323 GB) once per query row; the overlay loops all `NQ` rows of a verify
+block under one weight load, keeping each query's dot/reduction order. Applied
+after the four preceding overlays; provisioning applies it forward-only like the
+others.
+
+The overlay is deliberately narrower than upstream: it keeps the installed
+1-5-row applicability band, the `rows >= 4096` guard and the FP32 matmul fallback
+byte for byte. Upstream's `MAX_ROWS = 8` (v0.7.1; 16 from v0.8.0) is not adopted:
+6-row calls, reachable in this Runtime only through a forced depth of 5, keep the
+matmul path. The kernel name and FP32 output layout are unchanged, so the
+application/sampling contract does not move.
+
+Arithmetic is unchanged per row: a row projected inside a 5-row call is
+bit-identical to the same row projected alone, and 1-5-row outputs are
+bit-identical to the installed kernel on the real head weight. The leaf test is
+`tests/test_head_weight_once.py`; the built-payload acceptance evidence is
+[`docs/performance-wpv1-head/`](../../docs/performance-wpv1-head/README.md)
+(−6.8 % to −8.3 % per token at 2K/8K/32K/128K with E11 on, identical canonical
+tokens and 283-slot checkpoints, plus a non-greedy fixed-seed case and a live
+two-turn session). Production still runs the four-overlay payload; adopting this
+overlay requires rebuilding and re-admitting the oMLX and Runtime wheels.

@@ -1,0 +1,827 @@
+{
+  "schema": "ds41f.wpv1.head-experiment.v1",
+  "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "expected_slots": 283,
+  "contexts": [
+    {
+      "name": "2k",
+      "receipt": "artifacts/wpv1-head/full-2k.json",
+      "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "prompt_tokens": 2026,
+      "target_prompt_tokens": 2033,
+      "generation": 64,
+      "temperature": 0.0,
+      "seed": null,
+      "decode_pipeline": {
+        "interval": 8,
+        "installed": true,
+        "blocks": 10400,
+        "attempts": 1300,
+        "failures": 0,
+        "first_error": null,
+        "threads": {
+          "ds41f-recipe-infer_0": 10400
+        }
+      },
+      "built_head": {
+        "control": {
+          "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+        },
+        "candidate": {
+          "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+        },
+        "note": "control is the admitted payload file; candidate is the wheel under test"
+      },
+      "pairs": [
+        {
+          "off_ms_per_token": 40.748,
+          "on_ms_per_token": 38.051,
+          "delta_pct": -6.619,
+          "off_pass_ms": 68.245,
+          "on_pass_ms": 64.865,
+          "off_settled": 1.939,
+          "on_settled": 1.939,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 19,
+          "on_rejects": 19,
+          "off_cycles": 33,
+          "on_cycles": 33,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 40.745,
+          "on_ms_per_token": 37.961,
+          "delta_pct": -6.833,
+          "off_pass_ms": 68.286,
+          "on_pass_ms": 64.682,
+          "off_settled": 1.939,
+          "on_settled": 1.939,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 19,
+          "on_rejects": 19,
+          "off_cycles": 33,
+          "on_cycles": 33,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 40.864,
+          "on_ms_per_token": 37.928,
+          "delta_pct": -7.185,
+          "off_pass_ms": 68.53,
+          "on_pass_ms": 64.638,
+          "off_settled": 1.939,
+          "on_settled": 1.939,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 19,
+          "on_rejects": 19,
+          "off_cycles": 33,
+          "on_cycles": 33,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        }
+      ],
+      "pairs_total": 3,
+      "pairs_valid": 3,
+      "canonical_identical": true,
+      "cycles_match": true,
+      "rows_match": true,
+      "settled_match": true,
+      "generated_equal": true,
+      "off_ms_per_token_median": 40.748,
+      "on_ms_per_token_median": 37.961,
+      "off_pass_ms_median": 68.286,
+      "on_pass_ms_median": 64.682,
+      "off_wall_s_median": 2.82,
+      "on_wall_s_median": 2.687,
+      "mean_delta_pct": -6.879,
+      "median_delta_pct": -6.833,
+      "min_delta_pct": -7.185,
+      "max_delta_pct": -6.619,
+      "rejections": {
+        "off": [
+          19,
+          19,
+          19
+        ],
+        "on": [
+          19,
+          19,
+          19
+        ]
+      },
+      "off_cycles": [
+        33,
+        33,
+        33
+      ],
+      "on_cycles": [
+        33,
+        33,
+        33
+      ],
+      "off_settled": [
+        1.939,
+        1.939,
+        1.939
+      ],
+      "on_settled": [
+        1.939,
+        1.939,
+        1.939
+      ],
+      "checkpoint": {
+        "directory": "artifacts/wpv1-head/slots-2k",
+        "run_id": "907329ef8a3342bfb2d263b4d91eca43",
+        "prompt_tokens": 2026,
+        "frontier": 2090,
+        "arms": [
+          "built0-off",
+          "built0-on",
+          "built1-off",
+          "built1-on",
+          "built2-off",
+          "built2-on"
+        ],
+        "tokens": {
+          "built0-off": 2090,
+          "built0-on": 2090,
+          "built1-off": 2090,
+          "built1-on": 2090,
+          "built2-off": 2090,
+          "built2-on": 2090
+        },
+        "slot_count": 283,
+        "all_arms_identical": true
+      },
+      "ok": true
+    },
+    {
+      "name": "8k",
+      "receipt": "artifacts/wpv1-head/full-8k.json",
+      "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "prompt_tokens": 8159,
+      "target_prompt_tokens": 8182,
+      "generation": 64,
+      "temperature": 0.0,
+      "seed": null,
+      "decode_pipeline": {
+        "interval": 8,
+        "installed": true,
+        "blocks": 9280,
+        "attempts": 1160,
+        "failures": 0,
+        "first_error": null,
+        "threads": {
+          "ds41f-recipe-infer_0": 9280
+        }
+      },
+      "built_head": {
+        "control": {
+          "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+        },
+        "candidate": {
+          "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+        },
+        "note": "control is the admitted payload file; candidate is the wheel under test"
+      },
+      "pairs": [
+        {
+          "off_ms_per_token": 37.569,
+          "on_ms_per_token": 34.787,
+          "delta_pct": -7.405,
+          "off_pass_ms": 71.072,
+          "on_pass_ms": 67.069,
+          "off_settled": 2.207,
+          "on_settled": 2.207,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 15,
+          "on_rejects": 15,
+          "off_cycles": 29,
+          "on_cycles": 29,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 37.727,
+          "on_ms_per_token": 34.849,
+          "delta_pct": -7.628,
+          "off_pass_ms": 71.327,
+          "on_pass_ms": 67.218,
+          "off_settled": 2.207,
+          "on_settled": 2.207,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 15,
+          "on_rejects": 15,
+          "off_cycles": 29,
+          "on_cycles": 29,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 37.676,
+          "on_ms_per_token": 34.851,
+          "delta_pct": -7.498,
+          "off_pass_ms": 71.224,
+          "on_pass_ms": 67.29,
+          "off_settled": 2.207,
+          "on_settled": 2.207,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 15,
+          "on_rejects": 15,
+          "off_cycles": 29,
+          "on_cycles": 29,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        }
+      ],
+      "pairs_total": 3,
+      "pairs_valid": 3,
+      "canonical_identical": true,
+      "cycles_match": true,
+      "rows_match": true,
+      "settled_match": true,
+      "generated_equal": true,
+      "off_ms_per_token_median": 37.676,
+      "on_ms_per_token_median": 34.849,
+      "off_pass_ms_median": 71.224,
+      "on_pass_ms_median": 67.218,
+      "off_wall_s_median": 2.631,
+      "on_wall_s_median": 2.445,
+      "mean_delta_pct": -7.51,
+      "median_delta_pct": -7.498,
+      "min_delta_pct": -7.628,
+      "max_delta_pct": -7.405,
+      "rejections": {
+        "off": [
+          15,
+          15,
+          15
+        ],
+        "on": [
+          15,
+          15,
+          15
+        ]
+      },
+      "off_cycles": [
+        29,
+        29,
+        29
+      ],
+      "on_cycles": [
+        29,
+        29,
+        29
+      ],
+      "off_settled": [
+        2.207,
+        2.207,
+        2.207
+      ],
+      "on_settled": [
+        2.207,
+        2.207,
+        2.207
+      ],
+      "checkpoint": {
+        "directory": "artifacts/wpv1-head/slots-8k",
+        "run_id": "18cae2bc19344ad792dc205b51665ffb",
+        "prompt_tokens": 8159,
+        "frontier": 8223,
+        "arms": [
+          "built0-off",
+          "built0-on",
+          "built1-off",
+          "built1-on",
+          "built2-off",
+          "built2-on"
+        ],
+        "tokens": {
+          "built0-off": 8223,
+          "built0-on": 8223,
+          "built1-off": 8223,
+          "built1-on": 8223,
+          "built2-off": 8223,
+          "built2-on": 8223
+        },
+        "slot_count": 283,
+        "all_arms_identical": true
+      },
+      "ok": true
+    },
+    {
+      "name": "32k",
+      "receipt": "artifacts/wpv1-head/full-32k.json",
+      "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "prompt_tokens": 33143,
+      "target_prompt_tokens": 33009,
+      "generation": 64,
+      "temperature": 0.0,
+      "seed": null,
+      "decode_pipeline": {
+        "interval": 8,
+        "installed": true,
+        "blocks": 8280,
+        "attempts": 1035,
+        "failures": 0,
+        "first_error": null,
+        "threads": {
+          "ds41f-recipe-infer_0": 8280
+        }
+      },
+      "built_head": {
+        "control": {
+          "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+        },
+        "candidate": {
+          "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+        },
+        "note": "control is the admitted payload file; candidate is the wheel under test"
+      },
+      "pairs": [
+        {
+          "off_ms_per_token": 35.634,
+          "on_ms_per_token": 32.776,
+          "delta_pct": -8.02,
+          "off_pass_ms": 76.179,
+          "on_pass_ms": 71.772,
+          "off_settled": 2.56,
+          "on_settled": 2.56,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 15,
+          "on_rejects": 15,
+          "off_cycles": 25,
+          "on_cycles": 25,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 35.608,
+          "on_ms_per_token": 32.653,
+          "delta_pct": -8.299,
+          "off_pass_ms": 76.206,
+          "on_pass_ms": 71.557,
+          "off_settled": 2.56,
+          "on_settled": 2.56,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 15,
+          "on_rejects": 15,
+          "off_cycles": 25,
+          "on_cycles": 25,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 35.723,
+          "on_ms_per_token": 32.667,
+          "delta_pct": -8.555,
+          "off_pass_ms": 76.409,
+          "on_pass_ms": 71.598,
+          "off_settled": 2.56,
+          "on_settled": 2.56,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 15,
+          "on_rejects": 15,
+          "off_cycles": 25,
+          "on_cycles": 25,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        }
+      ],
+      "pairs_total": 3,
+      "pairs_valid": 3,
+      "canonical_identical": true,
+      "cycles_match": true,
+      "rows_match": true,
+      "settled_match": true,
+      "generated_equal": true,
+      "off_ms_per_token_median": 35.634,
+      "on_ms_per_token_median": 32.667,
+      "off_pass_ms_median": 76.206,
+      "on_pass_ms_median": 71.598,
+      "off_wall_s_median": 2.541,
+      "on_wall_s_median": 2.35,
+      "mean_delta_pct": -8.291,
+      "median_delta_pct": -8.299,
+      "min_delta_pct": -8.555,
+      "max_delta_pct": -8.02,
+      "rejections": {
+        "off": [
+          15,
+          15,
+          15
+        ],
+        "on": [
+          15,
+          15,
+          15
+        ]
+      },
+      "off_cycles": [
+        25,
+        25,
+        25
+      ],
+      "on_cycles": [
+        25,
+        25,
+        25
+      ],
+      "off_settled": [
+        2.56,
+        2.56,
+        2.56
+      ],
+      "on_settled": [
+        2.56,
+        2.56,
+        2.56
+      ],
+      "checkpoint": {
+        "directory": "artifacts/wpv1-head/slots-32k",
+        "run_id": "043499b67de744fd859a066409ddabcf",
+        "prompt_tokens": 33143,
+        "frontier": 33207,
+        "arms": [
+          "built0-off",
+          "built0-on",
+          "built1-off",
+          "built1-on",
+          "built2-off",
+          "built2-on"
+        ],
+        "tokens": {
+          "built0-off": 33207,
+          "built0-on": 33207,
+          "built1-off": 33207,
+          "built1-on": 33207,
+          "built2-off": 33207,
+          "built2-on": 33207
+        },
+        "slot_count": 283,
+        "all_arms_identical": true
+      },
+      "ok": true
+    },
+    {
+      "name": "128k",
+      "receipt": "artifacts/wpv1-head/full-128k.json",
+      "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "prompt_tokens": 134311,
+      "target_prompt_tokens": 132864,
+      "generation": 64,
+      "temperature": 0.0,
+      "seed": null,
+      "decode_pipeline": {
+        "interval": 8,
+        "installed": true,
+        "blocks": 10200,
+        "attempts": 1275,
+        "failures": 0,
+        "first_error": null,
+        "threads": {
+          "ds41f-recipe-infer_0": 10200
+        }
+      },
+      "built_head": {
+        "control": {
+          "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+        },
+        "candidate": {
+          "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+        },
+        "note": "control is the admitted payload file; candidate is the wheel under test"
+      },
+      "pairs": [
+        {
+          "off_ms_per_token": 43.451,
+          "on_ms_per_token": 40.433,
+          "delta_pct": -6.946,
+          "off_pass_ms": 71.449,
+          "on_pass_ms": 67.427,
+          "off_settled": 2.065,
+          "on_settled": 2.065,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 16,
+          "on_rejects": 16,
+          "off_cycles": 31,
+          "on_cycles": 31,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 43.428,
+          "on_ms_per_token": 40.553,
+          "delta_pct": -6.62,
+          "off_pass_ms": 71.361,
+          "on_pass_ms": 67.702,
+          "off_settled": 2.065,
+          "on_settled": 2.065,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 16,
+          "on_rejects": 16,
+          "off_cycles": 31,
+          "on_cycles": 31,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 43.416,
+          "on_ms_per_token": 40.487,
+          "delta_pct": -6.746,
+          "off_pass_ms": 71.42,
+          "on_pass_ms": 67.638,
+          "off_settled": 2.065,
+          "on_settled": 2.065,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 16,
+          "on_rejects": 16,
+          "off_cycles": 31,
+          "on_cycles": 31,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        }
+      ],
+      "pairs_total": 3,
+      "pairs_valid": 3,
+      "canonical_identical": true,
+      "cycles_match": true,
+      "rows_match": true,
+      "settled_match": true,
+      "generated_equal": true,
+      "off_ms_per_token_median": 43.428,
+      "on_ms_per_token_median": 40.487,
+      "off_pass_ms_median": 71.42,
+      "on_pass_ms_median": 67.638,
+      "off_wall_s_median": 3.209,
+      "on_wall_s_median": 3.021,
+      "mean_delta_pct": -6.771,
+      "median_delta_pct": -6.746,
+      "min_delta_pct": -6.946,
+      "max_delta_pct": -6.62,
+      "rejections": {
+        "off": [
+          16,
+          16,
+          16
+        ],
+        "on": [
+          16,
+          16,
+          16
+        ]
+      },
+      "off_cycles": [
+        31,
+        31,
+        31
+      ],
+      "on_cycles": [
+        31,
+        31,
+        31
+      ],
+      "off_settled": [
+        2.065,
+        2.065,
+        2.065
+      ],
+      "on_settled": [
+        2.065,
+        2.065,
+        2.065
+      ],
+      "checkpoint": {
+        "directory": "artifacts/wpv1-head/slots-128k",
+        "run_id": "1208fbb5540042b0a7baba294c843b8b",
+        "prompt_tokens": 134311,
+        "frontier": 134375,
+        "arms": [
+          "built0-off",
+          "built0-on",
+          "built1-off",
+          "built1-on",
+          "built2-off",
+          "built2-on"
+        ],
+        "tokens": {
+          "built0-off": 134375,
+          "built0-on": 134375,
+          "built1-off": 134375,
+          "built1-on": 134375,
+          "built2-off": 134375,
+          "built2-on": 134375
+        },
+        "slot_count": 283,
+        "all_arms_identical": true
+      },
+      "ok": true
+    }
+  ],
+  "other": [
+    {
+      "name": "nongreedy8k",
+      "receipt": "artifacts/wpv1-head/full-8k-ng.json",
+      "identity": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "prompt_tokens": 8182,
+      "generation": 64,
+      "temperature": 0.8,
+      "seed": 20261202,
+      "decode_pipeline": {
+        "interval": 8,
+        "installed": true,
+        "blocks": 9000,
+        "attempts": 1125,
+        "failures": 0,
+        "first_error": null,
+        "threads": {
+          "ds41f-recipe-infer_0": 9000
+        }
+      },
+      "built_head": {
+        "control": {
+          "path": "/Volumes/SDXC-512/ds41f-1017/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43"
+        },
+        "candidate": {
+          "path": "/private/tmp/wpv1/venv/lib/python3.13/site-packages/omlx/patches/deepseek_v41/head.py",
+          "sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+        },
+        "note": "control is the admitted payload file; candidate is the wheel under test"
+      },
+      "pairs": [
+        {
+          "off_ms_per_token": 37.312,
+          "on_ms_per_token": 34.484,
+          "delta_pct": -7.579,
+          "off_pass_ms": 72.869,
+          "on_pass_ms": 68.733,
+          "off_settled": 2.286,
+          "on_settled": 2.286,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 16,
+          "on_rejects": 16,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 37.379,
+          "on_ms_per_token": 34.413,
+          "delta_pct": -7.935,
+          "off_pass_ms": 73.061,
+          "on_pass_ms": 68.699,
+          "off_settled": 2.286,
+          "on_settled": 2.286,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 16,
+          "on_rejects": 16,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        },
+        {
+          "off_ms_per_token": 37.306,
+          "on_ms_per_token": 34.5,
+          "delta_pct": -7.522,
+          "off_pass_ms": 72.957,
+          "on_pass_ms": 68.869,
+          "off_settled": 2.286,
+          "on_settled": 2.286,
+          "off_generated": 64,
+          "on_generated": 64,
+          "off_rejects": 16,
+          "on_rejects": 16,
+          "off_cycles": 28,
+          "on_cycles": 28,
+          "canonical_identical": true,
+          "cycles_match": true,
+          "rows_match": true,
+          "settled_match": true,
+          "valid": true
+        }
+      ],
+      "pairs_total": 3,
+      "pairs_valid": 3,
+      "canonical_identical": true,
+      "rejections": {
+        "off": [
+          16,
+          16,
+          16
+        ],
+        "on": [
+          16,
+          16,
+          16
+        ]
+      },
+      "mean_delta_pct": -7.679,
+      "checkpoint": {
+        "directory": "artifacts/wpv1-head/slots-8k-ng",
+        "run_id": "7c456e4be47246ba8f2c4fab867db33d",
+        "prompt_tokens": 8182,
+        "frontier": 8246,
+        "arms": [
+          "built0-off",
+          "built0-on",
+          "built1-off",
+          "built1-on",
+          "built2-off",
+          "built2-on"
+        ],
+        "tokens": {
+          "built0-off": 8246,
+          "built0-on": 8246,
+          "built1-off": 8246,
+          "built1-on": 8246,
+          "built2-off": 8246,
+          "built2-on": 8246
+        },
+        "slot_count": 283,
+        "all_arms_identical": true
+      },
+      "checks": {
+        "canonical_identical": true,
+        "rejections_observed": true,
+        "generated_complete": true
+      }
+    }
+  ],
+  "ok": true,
+  "aggregate": {
+    "mean_delta_pct": -7.363,
+    "median_delta_pct": -7.194,
+    "min_context_delta_pct": -8.291,
+    "max_context_delta_pct": -6.771,
+    "all_contexts_improved": true
+  }
+}

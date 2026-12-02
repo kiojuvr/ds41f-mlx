@@ -116,6 +116,7 @@ turn those observations into an SLA or an automatic optimization campaign.
 | [Very-long OFF core](very-long-context-production-qualification.md) | Real 512K/768K/near-1M maintenance ingestion, continuation/restore/resource behavior; initial ingestion is not interactive latency or physical-RAM exhaustion proof |
 | [Target prefill investigation](target-prefill-investigation.md) | Shape occupancy, P6 work elimination, dispatch and source/tail amortization; the packed-attention candidate was not selected despite a prefill gain, because retained decode regressed |
 | [MTP verification compute investigation](mtp-verification-compute-investigation.md) | Actual row/expert occupancy and verification/head costs; a private microkernel speedup is not the modeled end-to-end gain or a promoted dispatch |
+| [WP-V1 few-row BF16 head](performance-wpv1-head/README.md) | Built-overlay paired A/B with E11 on: −6.8 to −8.3 % per token at 2K/8K/32K/128K, identical canonical tokens and 283-slot checkpoints, non-greedy and two-turn session gates; candidate payload only, Production not rebuilt |
 | [Ordinary MTP serving](mtp-production-serving.md) | Actual cache/settlement/tool/output integration and finite TTFT evidence; no 393K-output endurance or arbitrary-prompt throughput guarantee |
 
 Each report owns its exact measured numbers, provenance, failure/exclusion history

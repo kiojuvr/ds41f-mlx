@@ -1,0 +1,33 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "head-weight-once",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "pull_request": 4658,
+    "commit": "3bb916288625b7c4f3652e8b06727c8783bf24cf",
+    "release": "v0.7.1",
+    "path": "omlx/patches/deepseek_v41/head.py",
+    "sha256": "eeeda0ce05afef24180d03b32093f556ea8c96cab5a299dd68c06450677bfd8d"
+  },
+  "license": "oMLX Apache-2.0; this file carries SPDX-License-Identifier: MIT. Both are compatible with this repository's oMLX attribution (third_party/mtp/omlx-LICENSE); no new license obligation is introduced.",
+  "base": "0.7.0 source export (sources.json) after compressed-growth, bit-exact-kernels, template-reuse and context-copy",
+  "scope": "Kernel body only: loop all NQ query rows inside one weight load, keep the installed per-query dot/reduction order. The installed applicability predicate, fallback, kernel name and FP32 output are retained byte for byte.",
+  "patch_sha256": "190fe9141e567a9b71a473416c31a39e714c8eb65bd7806e1f78751c83537051",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "4cc40064caa7b304d4a8288dbc91c085cc6b10b9ce3704415cfce1ef03893a43",
+      "after": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944"
+    }
+  },
+  "retained": [
+    "1 <= rows <= 5 applicability band (the installed contract; v0.7.1's MAX_ROWS=8 and later 16 are NOT adopted)",
+    "BF16 weight, x.shape[-1]==width, width%4==0, width>=256, rows>=4096 and GPU guards",
+    "x.astype(float32) @ weight.astype(float32).T fallback for every other input",
+    "Metal kernel name v41_bf16_head_fp32_output and FP32 output layout"
+  ],
+  "not_adopted": [
+    "6-8 row kernel band (reachable in this Runtime only by a forced depth of 5; keeps the matmul path)",
+    "any change to the head contract, logits dtype/layout, sampling, cache or rollback"
+  ],
+  "evidence": "docs/performance-wpv1-head/"
+}

@@ -739,6 +739,42 @@ wheel and the 2026-12-02 rollback archive remain the rollback truth.
 MLX/dependency change, no depth-policy change, no engine/scheduler change, no
 multi-row expert work.
 
+**Implementation status (2026-12-02).** Landed as
+`third_party/mtp/head-weight-once.patch` (last entry in `OVERLAYS`, pinned by
+`head-weight-once.json`) with `tests/test_head_weight_once.py`. A candidate
+wheel built from the retained source export plus the five ordered overlays was
+measured against the admitted payload's own `project_logits` through the
+production app. Measured gates pass: (i) identical canonical 64-token
+sequences at 2K/8K/32K/128K and on the two-turn session — in-process and through
+a real `ds41f-serve` HTTP process started by each venv's own interpreter, with
+the serving process recording its loaded head path and SHA-256 (control
+`4cc40064…`, candidate `e53419fb…`, i.e. different files; identical SSE content
+and usage; 287 E11 attempts, 0 failures, in both arms); (ii) **all six
+arms per context** have bit-identical 283-slot checkpoints at the same frontier;
+(iii) 13/13 predicate cases and 1-5-row outputs (real head weight,
+`max_abs_error = 0.0`) match the admitted file; (iv) `decode_ms_per_token` falls
+**−6.88 / −7.51 / −8.29 / −6.77 %** at 2K/8K/32K/128K with E11 installed
+(warm request wall falls 2.820→2.687 / 2.631→2.445 / 2.541→2.350 /
+3.209→3.021 s); (vii) a non-greedy 8K case (`temperature=0.8`,
+`seed=20261202`) produces the same sampled sequence in both arms with 16
+rejections per arm and identical 283 slots.
+
+`(v)-(vi)` are **not verified as changes.** The overlay edits only the
+post-layer vocabulary projection and its 1-5-row output is bit-identical, so
+serving, admission, cache, streaming and protocol code is untouched, and the
+live HTTP session exercises the streaming chat path. But cold-start
+TTFT/prefill latency, peak memory, capacity admission, multimodal and
+thinking-control workloads were not re-run with the overlay; ten model runs
+completed without failure or memory-pressure termination is an observation, not
+a bound. The production-adoption gate must treat `(v)-(vi)` as unverified and
+re-run them on the installed payload.
+The built-overlay deltas are smaller than C.6's in-process −8.1 to −8.4 % because
+these runs drew different prompts (2,026/8,159 tokens) and a lower 8K acceptance
+(2.207 vs 2.56 settled/pass), so the same absolute saving is divided by more
+fixed per-cycle cost; absolute ms/token are not comparable across sessions.
+Evidence: [performance-wpv1-head](performance-wpv1-head/README.md). Production
+is **not** rebuilt: deployment is a separate rebuild/re-admission decision.
+
 ### F.2 Next candidate — WP-V2: fused verify, behind an incremental measurement
 
 Entry conditions: WP-V1 is landed and measured. Then:
