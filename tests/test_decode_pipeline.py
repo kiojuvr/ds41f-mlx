@@ -140,6 +140,44 @@ def test_backend_installs_at_load_and_removes_at_close(monkeypatch, language):
     assert loaded == [backend, backend, 'close', 'close']
 
 
+def test_launcher_enables_the_pipeline_by_default():
+    from ds41f_mlx import serve
+
+    enabled = serve.launch_decode_pipeline(False)
+    assert isinstance(enabled, DecodePipeline)
+    assert enabled.interval == serve.DECODE_PIPELINE_INTERVAL == 8
+    assert not enabled.installed
+    assert serve.launch_decode_pipeline(True) is None
+
+
+def test_health_exposes_pipeline_activation_without_a_model():
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from ds41f_mlx.mtp_identity import config
+    from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
+    from ds41f_mlx.serving.server import create_app
+
+    cfg = config(profile='mtp-serving-v1')
+    pipeline = DecodePipeline(interval=8)
+    backend = ProductionMTPBackend(runtime_config=cfg, decode_pipeline=pipeline)
+    backend.dependency_identity = 'controlled-model-free'
+    backend.glm_profile = 'native'
+    backend.scheduler = SimpleNamespace(
+        requests={}, waiting={}, running={},
+        close_serving=lambda: None,
+        checkpoints=SimpleNamespace(
+            paged=SimpleNamespace(get_stats=lambda: SimpleNamespace(to_dict=lambda: {}))))
+    app = create_app(backend=backend, runtime_config=backend.runtime_config)
+    with TestClient(app, base_url='http://127.0.0.1:8000') as client:
+        health = client.get('/health').json()
+    assert health['status'] == 'alive'
+    assert health['decode_pipeline'] == dict(
+        interval=8, installed=False, blocks=0, attempts=0, failures=0,
+        first_error=None, threads={})
+
+
 def test_backend_rejects_a_foreign_pipeline_object():
     from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
 

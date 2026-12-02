@@ -466,8 +466,10 @@ def create_app(*, backend: DeepSeekRecipeRuntimeBackend | None = None, recipe_pa
                  'chat_defaults': dict(generation_capabilities['defaults'], reasoning_effort=runtime_config.default_reasoning_effort, max_tokens='auto')}
         if ordinary_mtp:
             scheduler = getattr(backend, 'scheduler', None)
+            pipeline = getattr(backend, 'decode_pipeline', None)
             state.update(profile=profile, dependency_identity=backend.dependency_identity,
                          glm_profile=getattr(backend, 'glm_profile', None),
+                         decode_pipeline=None if pipeline is None else pipeline.to_json(),
                          queued_requests=0 if scheduler is None else len(scheduler.waiting),
                          active_requests=0 if scheduler is None else len(scheduler.running),
                          prefix_cache=None if scheduler is None else scheduler.checkpoints.paged.get_stats().to_dict(),

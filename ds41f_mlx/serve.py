@@ -9,6 +9,17 @@ import sys
 logger = logging.getLogger('ds41f.operator.launcher')
 
 # Production execution is MTP-only; historical OFF internals are not dispatched.
+# E11 (decode-pass pipelining) is the ordinary serving default: evaluate the
+# lazy target graph every N layers so submission/encode overlaps the GPU wait.
+# The launcher keeps an explicit kill switch for a bounded rollback or an A/B
+# check; the scheduling adds no arithmetic and changes no state.
+DECODE_PIPELINE_INTERVAL = 8
+
+
+def launch_decode_pipeline(disabled: bool):
+    """Return the ordinary launch's decode-pipeline object (None if disabled)."""
+    from .serving.decode_pipeline import DecodePipeline
+    return None if disabled else DecodePipeline(DECODE_PIPELINE_INTERVAL)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,7 +68,11 @@ def _main(argv, *, control=None, projection=None) -> int:
     parser.add_argument("--port", type=int, help="override DS41F_PORT")
     parser.add_argument("--print-config", action="store_true", help="print resolved config/provenance and exit")
     parser.add_argument("--no-validate", action="store_true", help="skip path validation before launch")
+    parser.add_argument("--no-decode-pipeline", action="store_true",
+                        help="launch ordinary serving without the E11 8-layer async_eval decode pipeline")
     args = parser.parse_args(argv)
+    if args.no_decode_pipeline and args.profile != 'mtp-serving-v1':
+        parser.error('the decode pipeline is an ordinary-serving setting')
 
     if args.profile in ('mtp-singleton-v1', 'mtp-serving-v1'):
         if args.no_validate:
@@ -85,9 +100,14 @@ def _main(argv, *, control=None, projection=None) -> int:
         cfg.apply_environment()
         from .serving.mtp_public import LocalMTPBackend
         from .serving.server import create_app
+        pipeline = None
         if args.profile == 'mtp-serving-v1':
             from .serving.production_mtp import ProductionMTPBackend
-            backend = ProductionMTPBackend(runtime_config=cfg)
+            pipeline = launch_decode_pipeline(args.no_decode_pipeline)
+            backend = ProductionMTPBackend(runtime_config=cfg, decode_pipeline=pipeline)
+            logger.info('decode pipeline %s interval=%d',
+                        'disabled' if pipeline is None else 'enabled',
+                        DECODE_PIPELINE_INTERVAL)
         else:
             backend = LocalMTPBackend(runtime_config=cfg)
         backend.dependency_identity = report['identity_sha256']
