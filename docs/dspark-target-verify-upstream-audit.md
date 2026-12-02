@@ -549,9 +549,6 @@ source and measurement, not assumption.
 | **H4 — few-row projections and Hyper-Connections** (small-row paths less efficient than prefill) | **No separate gap found.** The dense MXFP8 projections already use MLX's four-row wide qmv (weights read once for the block); the only per-row weight re-read in the pass was the BF16 head, which is H2's measured slice; the HC projection is fused only at ≥256 rows, but the HC share did not appear as a large term and its pre/post kernels are already fused. | A.3, D.3, C.6 |
 | **H5 — verification graph and synchronization** (DeepInfer's target-sampling, input-prep, graph-reuse, output-buffer changes) | **Mostly already equivalent or hardware-specific.** One host sync per cycle, deferred draft consumption under `async_eval`, and E11's layer pipelining already exist; CUDA-graph capture, pinned/mapped output and event timers have no MLX counterpart. The remaining host encode is addressed by H2's dispatch reduction, not by a new synchronization scheme. | B.3-B.4, B.7 |
 
-Additional hypothesis introduced during the audit (deferred, not tested):
-heterogeneous speculative expert routing via ultra-low-bit shadow layers (G.1).
-
 ### E.1 Ranked candidates
 
 | Field | C1 Fused verify execution | C2 Few-row BF16 head | C3 Cost/confidence depth policy | C4 Multi-row MXFP4 expert dedup | C5 Attention dispatch below 512 slots | C6 16-row copy verify | C7 MLX upgrade (qmv_mma) |
@@ -845,24 +842,9 @@ correctness, state consistency and sampling semantics, not identical cycle count
 latency and a Harness session; (v) the measured E11 configuration
 (`DecodePipeline(8)`, installed) is the baseline and both arms run it.
 
-## G. Deferred Research and Rejected Candidates
+## G. Rejected and Deferred Candidates
 
-### G.1 Deferred research — heterogeneous speculative Expert Routing (H6)
-
-**Hypothesis.** An optional asynchronous Expert-Routing predictor on an RTX 4090
-(1-bit shadow layers, low-rank expert approximations, or a small trained router
-predictor) could prepare expert weights before the M3 Ultra's Target Verify needs
-them, with advisory-only predictions that never replace official routing.
-
-Sequence if pursued: (1) oracle routing from recorded exact expert IDs; (2) an
-upper bound from a concrete preparation mechanism (prefetch, residency, placement);
-(3) delayed and imperfect prediction simulation; (4) a lightweight predictor;
-(5) optional RTX 4090 integration. The audit's routing statistics — 17.76 active
-experts per four-row layer call, occupancy 1.352, 26 % duplicate *references* (and
-1.40 shared experts per row pair) — are the quantifiable local input and are
-retained in `AUD`. Nothing was implemented.
-
-### G.2 Rejected
+### G.1 Rejected
 
 | Candidate | Reason |
 | --- | --- |
@@ -875,7 +857,7 @@ retained in `AUD`. Nothing was implemented.
 | Re-quantization / a different checkpoint profile | breaks checkpoint fidelity; no measured bottleneck requires it |
 | Using the single-token 21.0 → 34.1 tok/s as the verify estimate | the PR's own MTP depth-3 row is 1.0-1.4× across three unidentified prompts and includes the numerics commit; 150 → 15 dispatches/layer is single-token decode. The fused family's local effect is unmeasured (F.2) |
 
-### G.3 Deferred (not rejected)
+### G.2 Deferred (not rejected)
 
 | Candidate | Why deferred |
 | --- | --- |
@@ -885,7 +867,7 @@ retained in `AUD`. Nothing was implemented.
 | Weight page-cache residency / prefetch | stability/variance work, not throughput; unchanged from the roadmap |
 | oMLX upgrade to ≥v0.7.2 wholesale | would also subsume the overlays, but changes 979 files and the engine/scheduler seam (including a locally required semantic-horizon subsystem locked to 0.7.0); revisit only after WP-V1 if maintenance cost matters |
 
-### G.4 Insufficient evidence / open
+### G.3 Insufficient evidence / open
 
 - The fused path's incremental local effect is **unmeasured**. Upstream's MTP
   depth-3 row spans 1.0-1.4× across three unidentified prompts and includes the
