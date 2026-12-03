@@ -119,6 +119,24 @@ def _owner_guard(test: ast.AST, layer_token: str) -> ast.AST | None:
     return owners[0]
 
 
+def _latent_state(test: ast.AST) -> str | None:
+    """Classify a positive latent expression; None means unsupported."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _latent_state(test.operand)
+        if inner is None:
+            return None
+        return 'incomplete' if inner == 'complete' else 'complete'
+    if (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and len(test.comparators) == 1 and isinstance(test.left, ast.Name)
+            and test.left.id == 'latent' and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value is None):
+        if isinstance(test.ops[0], ast.IsNot):
+            return 'complete'
+        if isinstance(test.ops[0], ast.Is):
+            return 'incomplete'
+    return None
+
+
 def _latent_states(test: ast.AST, branch: str, owner_term: ast.AST | None = None) -> set[str] | None:
     states: set[str] = set()
     for node in _conjuncts(test):
@@ -129,15 +147,13 @@ def _latent_states(test: ast.AST, branch: str, owner_term: ast.AST | None = None
             return None
         if constant is True:
             continue
-        text = _unparse(node)
-        if 'latent' not in text:
+        state = _latent_state(node)
+        if state is None:
             return None
-        if 'is not None' in text:
-            states.add('complete' if branch == 'body' else 'incomplete')
-        elif 'is None' in text:
-            states.add('incomplete' if branch == 'body' else 'complete')
+        if branch == 'body':
+            states.add(state)
         else:
-            return None
+            states.add('incomplete' if state == 'complete' else 'complete')
     return states
 
 

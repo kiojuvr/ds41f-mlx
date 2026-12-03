@@ -76,6 +76,20 @@ def test_checkpoint_reference_hashes_when_the_snapshot_is_present(edition):
     assert checker.checkpoint_checks(edition, checkpoint) == []
 
 
+def test_every_required_seam_has_a_gate_command(edition):
+    seams = checker.expand_seams(edition)
+    required = {sid: seam for sid, seam in seams.items() if seam.get('required_for_conformance')}
+    assert required
+    for sid, seam in required.items():
+        assert isinstance(seam.get('gate_command'), str) and '{result}' in seam['gate_command'], sid
+        assert str(seam.get('gate_result_schema', '')).strip(), sid
+
+
+def test_fixture_gate_command_is_retained(edition):
+    seam = checker.expand_seams(edition)['fixture:attention-output-projection-1017']
+    assert 'run_native_attention_output_projection_1017_against_official_reference.py' in seam['gate_command']
+
+
 def test_projection_1017_fixture_is_required(edition):
     member = next(m for m in edition['fixture_family']['members']
                   if m['id'] == 'fixture:attention-output-projection-1017')
@@ -183,6 +197,9 @@ class Workspace:
             'after': {'status': 'PASS', 'identity_sha256': self.identity,
                       'ds41f_wheel_sha256': self.wheel},
         }))
+        self.candidate_inspect = self._file('candidate-inspect.json', json.dumps({
+            'status': 'PASS', 'identity_sha256': self.identity,
+        }))
         self.admission = self._file('admission.json', json.dumps({
             'schema': 'ds41f.admission-record.v1',
             'status': 'PASS',
@@ -206,7 +223,8 @@ class Workspace:
                     gate: str | None = None, identity: str | None = None,
                     wheel: str | None = None, edition_sha: str | None = None) -> dict:
         seam_info = checker.expand_seams(edition)[seam]
-        raw = self._file(f'raw-{seam.replace(":", "_")}.json', json.dumps({'ok': ok}))
+        raw = self._file(f'raw-{seam.replace(":", "_")}.json',
+                         json.dumps({'schema': seam_info.get('gate_result_schema'), 'ok': ok}))
         return {
             'schema': 'ds41f.gate-result.v1',
             'seam': seam,
@@ -221,6 +239,8 @@ class Workspace:
                 'result': str(raw),
                 'result_sha256': _sha(raw),
                 'exit_code': 0 if ok else 1,
+                'candidate_inspect': str(self.candidate_inspect),
+                'candidate_inspect_sha256': _sha(self.candidate_inspect),
             },
         }
 
@@ -462,6 +482,37 @@ def test_gate_result_for_another_candidate_is_rejected(tmp_path, edition):
     assert any('gate result execution identity differs' in problem for problem in problems)
 
 
+def test_raw_gate_result_schema_mismatch_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    document = workspace.gate_result('checkpoint-inventory', edition)
+    raw = Path(document['detail']['result'])
+    raw.write_text(json.dumps({'schema': 'not-the-seam-schema', 'ok': True}))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'wrong-schema-envelope.json')
+    workspace.receipt('checkpoint-inventory', edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('raw gate result schema' in problem for problem in problems)
+
+
+def test_candidate_inspect_identity_mismatch_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    document = workspace.gate_result('checkpoint-inventory', edition)
+    inspect = tmp_path / 'wrong-inspect.json'
+    inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': 'e' * 64}))
+    document['detail']['candidate_inspect'] = str(inspect)
+    document['detail']['candidate_inspect_sha256'] = _sha(inspect)
+    entry = _file_evidence(tmp_path, document, 'wrong-inspect-envelope.json')
+    workspace.receipt('checkpoint-inventory', edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('candidate inspect identity differs' in problem for problem in problems)
+
+
 def test_wheel_mismatch_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
@@ -484,7 +535,9 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
     seam = 'pre-woa-act-quant'
     gate = checker.expand_seams(edition)[seam]['gate']
     raw = tmp_path / 'gate-raw.json'
-    raw.write_text(json.dumps({'ok': True}))
+    raw.write_text(json.dumps({'schema': checker.expand_seams(edition)[seam]['gate_result_schema'], 'ok': True}))
+    inspect = tmp_path / 'candidate-inspect.json'
+    inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
     result = tmp_path / 'gate-result.json'
     result.write_text(json.dumps({
         'schema': 'ds41f.gate-result.v1',
@@ -496,7 +549,9 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
         'execution_wheel_sha256': WHEEL,
         'tool': 'test gate',
         'ok': True,
-        'detail': {'result': str(raw), 'result_sha256': _sha(raw), 'exit_code': 0},
+        'detail': {'result': str(raw), 'result_sha256': _sha(raw), 'exit_code': 0,
+                   'candidate_inspect': str(tmp_path / 'candidate-inspect.json'),
+                   'candidate_inspect_sha256': _sha(tmp_path / 'candidate-inspect.json')},
     }))
     out = tmp_path / 'seam-receipt.json'
     document = emit_seam_receipt.emit(

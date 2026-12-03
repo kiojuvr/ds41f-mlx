@@ -39,6 +39,8 @@ def run(
     identity_sha256: str | None = None,
     wheel_sha256: str | None = None,
     admission_record: str | Path | None = None,
+    candidate_python: str | Path | None = None,
+    candidate_inspect: str | Path | None = None,
 ) -> dict[str, Any]:
     edition = edition_checker.load(edition_file)
     problems = edition_checker.validate_edition(edition)
@@ -62,11 +64,24 @@ def run(
     for label, value in (('identity', identity_sha256), ('wheel', wheel_sha256)):
         if not isinstance(value, str) or not edition_checker.SHA.fullmatch(value):
             raise ValueError(f'{label} must be 64-hex')
+    if not candidate_inspect:
+        raise ValueError('candidate inspect is required to bind the gate environment')
+    inspect_path = Path(candidate_inspect)
+    if not inspect_path.exists():
+        raise ValueError(f'candidate inspect is missing: {candidate_inspect}')
+    inspect_document = json.loads(inspect_path.read_text())
+    if inspect_document.get('status') != 'PASS':
+        raise ValueError('candidate inspect status is not PASS')
+    if inspect_document.get('identity_sha256') != identity_sha256:
+        raise ValueError('candidate inspect identity differs from the admission record')
+    python = Path(candidate_python) if candidate_python else Path(sys.executable)
+    if not python.exists():
+        raise ValueError(f'candidate python is missing: {python}')
     result_path = Path(result_file)
     if result_path.exists():
         raise ValueError(f'gate result path must be fresh; it already exists: {result_file}')
     result_path.parent.mkdir(parents=True, exist_ok=True)
-    command = template.format(python=shlex.quote(sys.executable),
+    command = template.format(python=shlex.quote(str(python)),
                               result=shlex.quote(str(result_path)))
     completed = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True)
     if not result_path.exists():
@@ -97,6 +112,9 @@ def run(
             'exit_code': completed.returncode,
             'stdout_tail': completed.stdout[-2000:],
             'stderr_tail': completed.stderr[-2000:],
+            'candidate_python': str(python),
+            'candidate_inspect': str(inspect_path),
+            'candidate_inspect_sha256': _sha(inspect_path),
         },
     }
     envelope_problems = edition_checker.gate_result_errors(
@@ -118,11 +136,15 @@ def main() -> int:
     parser.add_argument('--identity')
     parser.add_argument('--wheel')
     parser.add_argument('--admission-record')
+    parser.add_argument('--candidate-python')
+    parser.add_argument('--candidate-inspect', required=True)
     args = parser.parse_args()
     try:
         envelope = run(args.edition, args.seam, args.result, args.out,
                        identity_sha256=args.identity, wheel_sha256=args.wheel,
-                       admission_record=args.admission_record)
+                       admission_record=args.admission_record,
+                       candidate_python=args.candidate_python,
+                       candidate_inspect=args.candidate_inspect)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f'FAIL run semantic gate: {exc}')
         return 1

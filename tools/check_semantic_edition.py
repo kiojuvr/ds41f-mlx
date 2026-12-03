@@ -168,7 +168,10 @@ def expand_seams(edition: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 'kind': family.get('kind', 'bounded'),
                 'required_for_conformance': bool(member.get('required_for_conformance')),
                 'fixture': member.get('fixture'),
+                'consumer': member.get('consumer'),
                 'gate': member.get('gate') or member.get('consumer') or member['id'],
+                'gate_command': member.get('gate_command'),
+                'gate_result_schema': member.get('gate_result_schema'),
             }
     return seams
 
@@ -189,6 +192,11 @@ def _validate_seam(seam: dict[str, Any], problems: list[str]) -> None:
     command = seam.get('gate_command')
     if command is not None and (not isinstance(command, str) or '{result}' not in command):
         problems.append(f'{sid}: gate_command must be a template containing {{result}}')
+    if seam.get('required_for_conformance'):
+        if not isinstance(command, str) or '{result}' not in command:
+            problems.append(f'{sid}: a required seam needs a gate_command with {{result}}')
+        if not str(seam.get('gate_result_schema', '')).strip():
+            problems.append(f'{sid}: a required seam needs a gate_result_schema')
     oracle = seam.get('oracle') or {}
     provider = oracle.get('provider')
     allowed = COMPAT_PROVIDERS if kind == 'compatibility' else PROVIDERS
@@ -354,6 +362,11 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
         command = member.get('gate_command')
         if command is not None and (not isinstance(command, str) or '{result}' not in command):
             problems.append(f'{mid}: gate_command must be a template containing {{result}}')
+        if member.get('required_for_conformance'):
+            if not isinstance(command, str) or '{result}' not in command:
+                problems.append(f'{mid}: a required fixture needs a gate_command with {{result}}')
+            if not str(member.get('gate_result_schema', '')).strip():
+                problems.append(f'{mid}: a required fixture needs a gate_result_schema')
         if member.get('delta_impact') == 'operation-affected':
             if member.get('required_for_conformance'):
                 problems.append(f'{mid}: an operation-affected fixture cannot be required as-is')

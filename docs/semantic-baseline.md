@@ -192,18 +192,25 @@ python tools/record_admission_record.py --deployment-state deployment-state.json
 
 The common runner executes the gate command registered in the edition, requires
 a fresh result path, requires the JSON result to expose a verdict, checks the exit
-code agrees, and writes the envelope bound to the admission record. A seam without
-a registered `gate_command` template (`{python}` and `{result}`) cannot produce a
-receipt:
+code agrees, and writes the envelope bound to the admission record. It also takes
+the candidate install interpreter and that environment's admission inspect, and
+requires the inspect identity to equal the admission record. Every required seam
+must register a `gate_command`; the edition checker enforces it. Fixture and test
+seams use `run_common_gate.py`, which runs the registered consumer, pytest node or
+tool and writes a `ds41f.common-gate.v1` result.
 
 ```sh
 python tools/run_semantic_gate.py --seam indexer-index-k-publication \
   --admission-record admission-record.json \
+  --candidate-python "$CANDIDATE_ENV/bin/python" \
+  --candidate-inspect candidate-inspect.json \
   --result gate-raw.json --out gate-result.json
 ```
 
-The conformance tool re-verifies the envelope's `detail.result` SHA-256 and its raw
-verdict, so an envelope cannot be separated from the gate result it claims.
+The conformance tool re-verifies the envelope's `detail.result` SHA-256, requires
+the raw result schema declared for the seam, and checks the candidate inspect in the
+same detail, so an envelope cannot be separated from the gate result or the
+environment it came from.
 
 The emitter builds the seam receipt from the gate-result envelopes:
 

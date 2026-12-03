@@ -83,6 +83,30 @@ class Indexer:
         return value
 '''
 
+NEGATED_ONLY = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            if not (latent is not None):
+                shared_attn.index_k = self.k_cache
+            if latent is None:
+                shared_attn.index_k = self.k_cache
+            value = shared_attn.index_k
+        return value
+'''
+
+NEGATED_COMPLETE = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            if not (latent is None):
+                shared_attn.index_k = self.k_cache
+            if latent is None:
+                shared_attn.index_k = self.k_cache
+            value = shared_attn.index_k
+        return value
+'''
+
 LATE = '''
 class Indexer:
     def forward(self, latent):
@@ -138,7 +162,7 @@ def test_single_branch_or_missing_publication_fails(source):
     assert result['ok'] is False, result
 
 
-@pytest.mark.parametrize('source', [BOTH_BRANCHES, UNCONDITIONAL])
+@pytest.mark.parametrize('source', [BOTH_BRANCHES, UNCONDITIONAL, NEGATED_COMPLETE])
 def test_conditional_or_unconditional_complete_coverage_passes(source):
     result = gate.check_function(source, 'Indexer', 'forward', 'owns_k', 'shared_attn', 'attribute')
     assert result['ok'] is True, result
@@ -214,6 +238,7 @@ class Indexer:
             value = shared_attn.index_k
         return value
 '''
+
 
 
 @pytest.mark.parametrize('source', [SUBSCRIPT_NOT_IN, SUBSCRIPT_AND_FALSE,

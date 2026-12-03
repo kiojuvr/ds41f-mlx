@@ -296,11 +296,36 @@ def _load_seam_receipts(
                                 except json.JSONDecodeError:
                                     problems.append(f'{label}: raw gate result is not JSON: {raw}')
                                 else:
+                                    expected_schema = seams[sid].get('gate_result_schema')
+                                    if raw_document.get('schema') != expected_schema:
+                                        problems.append(
+                                            f'{label}: raw gate result schema {raw_document.get("schema")!r} '
+                                            f'is not {expected_schema!r}')
                                     derived = edition_checker.derive_gate_verdict(raw_document)
                                     if derived is None:
                                         problems.append(f'{label}: raw gate result has no derivable verdict: {raw}')
                                     elif derived != evidence_document.get('ok'):
                                         problems.append(f'{label}: raw gate result verdict disagrees with the envelope: {raw}')
+                        inspect = detail.get('candidate_inspect') if isinstance(detail, dict) else None
+                        inspect_sha256 = detail.get('candidate_inspect_sha256') if isinstance(detail, dict) else None
+                        if not isinstance(inspect, str) or not isinstance(inspect_sha256, str):
+                            problems.append(f'{label}: candidate inspect provenance is missing')
+                        else:
+                            inspect_path = _resolve(inspect, ROOT)
+                            if not inspect_path.exists():
+                                problems.append(f'{label}: candidate inspect is missing: {inspect}')
+                            elif edition_checker.sha256_file(inspect_path) != inspect_sha256:
+                                problems.append(f'{label}: candidate inspect hash differs: {inspect}')
+                            else:
+                                try:
+                                    inspect_document = json.loads(inspect_path.read_text())
+                                except json.JSONDecodeError:
+                                    problems.append(f'{label}: candidate inspect is not JSON: {inspect}')
+                                else:
+                                    if inspect_document.get('status') != 'PASS':
+                                        problems.append(f'{label}: candidate inspect status is not PASS')
+                                    elif inspect_document.get('identity_sha256') != evidence_document.get('execution_identity_sha256'):
+                                        problems.append(f'{label}: candidate inspect identity differs from the envelope')
                         if result is not None and evidence_document.get('ok') != result['ok']:
                             problems.append(f'{label}: evidence verdict disagrees with the seam receipt: {item["path"]}')
         elif evidence:

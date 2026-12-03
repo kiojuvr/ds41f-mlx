@@ -198,6 +198,8 @@
         "fixture": "artifacts/attention-q-prelude-official-reference-fixture.json",
         "fixture_sha256": "f7a28f53f8e6a5374a759895387960cc9d6f50f8f02b1c75f4b41083233be4d2",
         "gate": "tools/run_native_attention_q_prelude_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:attention-q-prelude --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:attention-q-prelude",
         "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
         "predeclared_tolerance": {
@@ -216,6 +218,8 @@
         "fixture": "artifacts/bf16-linear-official-reference-fixture.json",
         "fixture_sha256": "d6421083f9f26a43a0dadf814fe1866a5a401642a3491173787ec003531747d1",
         "gate": "tools/run_native_linear_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:bf16-linear --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:bf16-linear",
         "predeclared_tolerance": null,
         "recorder": "tools/run_official_bf16_linear_fixture.py",
@@ -233,6 +237,8 @@
         "fixture": "artifacts/candidate-block-official-reference-fixture.json",
         "fixture_sha256": "15575595bf66f84cb3ca0b06b10901d0362b0cfb1de00c149cec727ad04aca9d",
         "gate": "tools/run_native_candidate_block_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:candidate-block --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:candidate-block",
         "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
         "predeclared_tolerance": {
@@ -254,6 +260,8 @@
         "fixture": "artifacts/candidate-consumer-official-reference-fixture.json",
         "fixture_sha256": "408a34d4b38730c391573c0805730251f3bcfc331fcb6208a75aa351207401a2",
         "gate": "tools/run_native_candidate_consumer_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:candidate-consumer --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:candidate-consumer",
         "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
         "predeclared_tolerance": {
@@ -275,6 +283,8 @@
         "fixture": "artifacts/compressed-kv-official-reference-fixture.json",
         "fixture_sha256": "49be6095148dea0df9e3fb90cae01cc4b133edd663fdc37f310e889c820ed06f",
         "gate": "tools/run_native_compressed_kv_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:compressed-kv --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:compressed-kv",
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -297,6 +307,8 @@
         "fixture": "artifacts/compressed-sparse-attn-official-reference-fixture.json",
         "fixture_sha256": "5fa53786ddd7e73ad3549d71c32fd21ba9b4ae1f53256e610a1b4a0421ad8549",
         "gate": "tools/run_native_compressed_sparse_attn_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:compressed-sparse-attn --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:compressed-sparse-attn",
         "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
         "predeclared_tolerance": {
@@ -316,6 +328,8 @@
         "fixture": "artifacts/fp8-linear-official-reference-fixture.json",
         "fixture_sha256": "e022e64e22e0ed533b3cd816cc553172e9976af473dc82091cbaa942b6e8cb87",
         "gate": "tools/run_native_fp8_linear_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:fp8-linear --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:fp8-linear",
         "predeclared_tolerance": {
           "max_bf16_ulp_lte": 0
@@ -355,6 +369,8 @@
         "fixture": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json",
         "fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
         "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:hc-ffn-moe-subblock --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:hc-ffn-moe-subblock",
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -373,6 +389,8 @@
         "fixture": "artifacts/hyper-connections-official-reference-fixture.json",
         "fixture_sha256": "0911ce194564348486a62ec514ef8de536c1250e3fb93881a44a467bdf6e4a66",
         "gate": "tools/run_native_hyper_connections_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:hyper-connections --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:hyper-connections",
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -413,6 +431,8 @@
         "fixture": "artifacts/moe-gate-expert-official-reference-fixture.json",
         "fixture_sha256": "9883c1246561a65b692a3dbdceb0c285255b90633c8fc8bb34cb2cc8b858e768",
         "gate": "tools/run_native_moe_gate_expert_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:moe-gate-expert --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:moe-gate-expert",
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -431,6 +451,8 @@
         "fixture": "artifacts/moe-routed-reduction-official-reference-fixture.json",
         "fixture_sha256": "8b16bf8916da2fa733af32d50049cafc9928ea3d30f391863480ebb47e0e1db1",
         "gate": "tools/run_native_moe_routed_reduction_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:moe-routed-reduction --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:moe-routed-reduction",
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -449,6 +471,8 @@
         "fixture": "artifacts/moe-shared-merge-official-reference-fixture.json",
         "fixture_sha256": "eee460cb7f285b0b88f7de80a73c1ae308bca408781661729087b859a92fb890",
         "gate": "tools/run_native_moe_shared_merge_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:moe-shared-merge --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:moe-shared-merge",
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -466,6 +490,8 @@
         "fixture": "artifacts/parallel-embedding-official-reference-fixture.json",
         "fixture_sha256": "90ac1c9f26776803336e7005ea9373acee92122f4fcf58beb1d39eb88297c76b",
         "gate": "tools/run_native_embedding_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:parallel-embedding --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:parallel-embedding",
         "predeclared_tolerance": null,
         "recorder": "tools/run_official_parallel_embedding_fixture.py",
@@ -480,6 +506,8 @@
         "fixture": "artifacts/parallel-head-official-reference-fixture.json",
         "fixture_sha256": "74988a9af3e655279f6f51c3ce8a27a180fa0aa05e1e5739cd409664fc0e0259",
         "gate": "tools/run_native_parallel_head_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:parallel-head --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:parallel-head",
         "predeclared_tolerance": {
           "max_abs_error_lte": 0.0001,
@@ -497,6 +525,8 @@
         "fixture": "artifacts/rmsnorm-official-reference-fixture.json",
         "fixture_sha256": "392fb5de1bcc0e102e5db8a61702bf8600d1678dcb8edb983da19e54cb2783fc",
         "gate": "tools/run_native_rmsnorm_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:rmsnorm --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:rmsnorm",
         "predeclared_tolerance": null,
         "recorder": "tools/run_official_rmsnorm_fixture.py",
@@ -511,6 +541,8 @@
         "fixture": "artifacts/rotary-official-reference-fixture.json",
         "fixture_sha256": "4c6cc0af64fcd29af2be0e82a80245b5b37b670d7f115373213cd3f8a9875534",
         "gate": "tools/run_native_rotary_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:rotary --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:rotary",
         "predeclared_tolerance": null,
         "recorder": "tools/run_official_rotary_fixture.py",
@@ -540,6 +572,8 @@
         "fixture": "artifacts/sparse-attn-official-reference-fixture.json",
         "fixture_sha256": "bc83c30445031937350eabcb4b42ca1fb505483ecbe8fcee17261127319d25d1",
         "gate": "tools/run_native_sparse_attn_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:sparse-attn --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:sparse-attn",
         "predeclared_tolerance": {
           "max_bf16_ulp_lte": 2
@@ -556,6 +590,8 @@
         "fixture": "artifacts/window-kv-prelude-official-reference-fixture.json",
         "fixture_sha256": "bd783ec73bc144429fac355de9c62ac8f7212ee500a3e979e91d934a8511d6dc",
         "gate": "tools/run_native_window_kv_prelude_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:window-kv-prelude --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:window-kv-prelude",
         "predeclared_tolerance": {
           "act_quant_max_bf16_ulp_lte": 0,
@@ -576,6 +612,7 @@
         "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
         "gate": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
         "gate_command": "{python} tools/run_native_attention_output_projection_1017_against_official_reference.py --out {result}",
+        "gate_result_schema": "ds41f.native-attention-output-projection-1017-official-reference-validation.v1",
         "id": "fixture:attention-output-projection-1017",
         "note": "Tracked 1017 projection fixture. Input is the official inverse-RoPE output (grouped reshape); the gate covers pre_woa and the projection stages, not the candidate inverse RoPE.",
         "predeclared_tolerance": {
@@ -699,6 +736,9 @@
         "tests/test_flash_1017_qualification.py"
       ],
       "gate": "checkpoint-inventory",
+      "gate_command": "{python} tools/run_common_gate.py --seam checkpoint-inventory --out {result}",
+      "gate_node": "tests/test_flash_1017_qualification.py::test_selected_inventory_replaces_original_without_changing_layout",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "checkpoint-inventory",
       "kind": "exact",
       "non_claims": [
@@ -718,6 +758,9 @@
         "ds41f_mlx/mtp_identity.py"
       ],
       "gate": "tokenizer-serialization",
+      "gate_command": "{python} tools/run_common_gate.py --seam tokenizer-serialization --out {result}",
+      "gate_node": "tests/test_flash_1017_qualification.py::test_checkpoint_selection_requires_exact_assets",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "tokenizer-serialization",
       "kind": "exact",
       "non_claims": [
@@ -738,6 +781,9 @@
         "tools/probe_flash_1017_pre_woa.py"
       ],
       "gate": "pre-woa-act-quant",
+      "gate_command": "{python} tools/run_common_gate.py --seam pre-woa-act-quant --out {result}",
+      "gate_node": "tests/test_flash_1017_qualification.py::test_pre_woa_metal_boundary_is_distinct_from_generic_quantization",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "pre-woa-act-quant",
       "kind": "specified",
       "non_claims": [
@@ -758,6 +804,9 @@
         "docs/performance.md"
       ],
       "gate": "hc-sinkhorn-order",
+      "gate_command": "{python} tools/run_common_gate.py --seam hc-sinkhorn-order --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_sinkhorn_serial_order",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "hc-sinkhorn-order",
       "kind": "specified",
       "non_claims": [
@@ -780,6 +829,7 @@
       ],
       "gate": "index-publication-1017",
       "gate_command": "{python} tools/check_index_publication_1017.py --out {result}",
+      "gate_result_schema": "ds41f.index-publication-1017.v1",
       "id": "indexer-index-k-publication",
       "kind": "specified",
       "non_claims": [
@@ -800,6 +850,9 @@
         "tests/test_bit_exact_kernels.py"
       ],
       "gate": "fp8-finite-code-decoding",
+      "gate_command": "{python} tools/run_common_gate.py --seam fp8-finite-code-decoding --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_gemv_pinned_mlx",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "fp8-finite-code-decoding",
       "kind": "exact",
       "non_claims": [
@@ -819,6 +872,9 @@
         "tests/test_bit_exact_kernels.py"
       ],
       "gate": "fp8-reserved-code-mapping",
+      "gate_command": "{python} tools/run_common_gate.py --seam fp8-reserved-code-mapping --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_gemv_all_fp8_codes_including_reserved",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "fp8-reserved-code-mapping",
       "kind": "compatibility",
       "non_claims": [
@@ -842,6 +898,9 @@
         "tests/test_bit_exact_kernels.py"
       ],
       "gate": "greedy-determinism",
+      "gate_command": "{python} tools/run_common_gate.py --seam greedy-determinism --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "greedy-determinism",
       "kind": "invariant",
       "non_claims": [
@@ -862,6 +921,9 @@
         "tests/test_bit_exact_kernels.py"
       ],
       "gate": "dspark-verify-state",
+      "gate_command": "{python} tools/run_common_gate.py --seam dspark-verify-state --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "dspark-verify-state",
       "kind": "invariant",
       "non_claims": [
@@ -882,6 +944,9 @@
         "tests/test_bit_exact_kernels.py"
       ],
       "gate": "paired-cache-publication",
+      "gate_command": "{python} tools/run_common_gate.py --seam paired-cache-publication --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "paired-cache-publication",
       "kind": "invariant",
       "non_claims": [
@@ -902,6 +967,10 @@
         "docs/archive/validation/connected-mlx-stochastic-sampling-contract.md"
       ],
       "gate": "exp1-sampling",
+      "gate_command": "{python} tools/run_common_gate.py --seam exp1-sampling --out {result}",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "gate_tool": "tools/check_boundary11a_rng.py",
+      "gate_tool_output": "artifacts/mlx-exp1-rng-validation.json",
       "id": "exp1-sampling",
       "kind": "distributional",
       "non_claims": [
@@ -923,6 +992,9 @@
         "tests/test_fresh_vision_patch_admission.py"
       ],
       "gate": "vision-capacity-policy",
+      "gate_command": "{python} tools/run_common_gate.py --seam vision-capacity-policy --out {result}",
+      "gate_node": "tests/test_fresh_vision_patch_admission.py",
+      "gate_result_schema": "ds41f.common-gate.v1",
       "id": "vision-capacity-policy",
       "kind": "invariant",
       "non_claims": [

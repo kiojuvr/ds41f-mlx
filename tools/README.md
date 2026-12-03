@@ -25,9 +25,12 @@ mutation/admission probes against a live or already qualified environment.
 - `record_admission_record.py`: normalize a deployment-state installation record
   (optional inspect cross-check) into the `ds41f.admission-record.v1` the
   conformance gate accepts.
-- `run_semantic_gate.py`: execute the edition-registered gate command with a
-  fresh result path, check its exit code against the verdict, and write the
-  candidate-bound `ds41f.gate-result.v1` envelope.
+- `run_semantic_gate.py`: execute the edition-registered gate command in the
+  candidate interpreter with a fresh result path, check the candidate inspect and
+  the exit-code/verdict agreement, and write the candidate-bound
+  `ds41f.gate-result.v1` envelope.
+- `run_common_gate.py`: execute a registered fixture consumer, pytest node or tool
+  and write a `ds41f.common-gate.v1` result for the runner.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,
