@@ -74,6 +74,30 @@ def load(path: str | Path) -> dict[str, Any]:
 
 
 GATE_RESULT_SCHEMA = 'ds41f.gate-result.v1'
+
+
+def derive_gate_verdict(document: Any) -> bool | None:
+    """Derive a gate verdict from a raw result document.
+
+    Accepted shapes are a boolean top-level ``ok``, a ``status`` of PASS/FAIL (or
+    OK), or a ``gates`` mapping of booleans.  Anything else is not a gate result.
+    """
+    if not isinstance(document, dict):
+        return None
+    ok = document.get('ok')
+    if isinstance(ok, bool):
+        return ok
+    status = document.get('status')
+    if isinstance(status, str):
+        normalized = status.strip().upper()
+        if normalized in {'PASS', 'OK'}:
+            return True
+        if normalized == 'FAIL':
+            return False
+    gates = document.get('gates')
+    if isinstance(gates, dict) and gates and all(isinstance(value, bool) for value in gates.values()):
+        return all(gates.values())
+    return None
 ADMISSION_SCHEMA = 'ds41f.admission-record.v1'
 
 
@@ -162,6 +186,9 @@ def _validate_seam(seam: dict[str, Any], problems: list[str]) -> None:
         problems.append(f'{sid}: required_for_conformance must be boolean')
     if not str(seam.get('gate', '')).strip():
         problems.append(f'{sid}: gate id is missing')
+    command = seam.get('gate_command')
+    if command is not None and (not isinstance(command, str) or '{result}' not in command):
+        problems.append(f'{sid}: gate_command must be a template containing {{result}}')
     oracle = seam.get('oracle') or {}
     provider = oracle.get('provider')
     allowed = COMPAT_PROVIDERS if kind == 'compatibility' else PROVIDERS
@@ -324,6 +351,9 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
             problems.append(f'{mid}: required_for_conformance must be boolean')
         if not str(member.get('gate', '')).strip():
             problems.append(f'{mid}: gate id is missing')
+        command = member.get('gate_command')
+        if command is not None and (not isinstance(command, str) or '{result}' not in command):
+            problems.append(f'{mid}: gate_command must be a template containing {{result}}')
         if member.get('delta_impact') == 'operation-affected':
             if member.get('required_for_conformance'):
                 problems.append(f'{mid}: an operation-affected fixture cannot be required as-is')

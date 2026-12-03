@@ -29,11 +29,10 @@ def test_real_index_gate_flows_through_runner_emitter_and_conformance(tmp_path):
     raw = tmp_path / 'index-gate.json'
     envelope = tmp_path / 'index-envelope.json'
     seam_receipt = tmp_path / 'index-seam-receipt.json'
-    command = f'{shlex.quote(sys.executable)} {ROOT / "tools/check_index_publication_1017.py"} --out {raw}'
     completed = subprocess.run(
         [sys.executable, str(ROOT / 'tools/run_semantic_gate.py'),
          '--seam', SEAM, '--identity', IDENTITY, '--wheel', WHEEL,
-         '--command', command, '--result', str(raw), '--out', str(envelope)],
+         '--result', str(raw), '--out', str(envelope)],
         cwd=ROOT, capture_output=True, text=True)
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
 
@@ -63,20 +62,17 @@ def test_real_index_gate_flows_through_runner_emitter_and_conformance(tmp_path):
     assert receipt['verdict'] == 'conforms'
 
 
-def test_runner_refuses_a_result_without_a_verdict(tmp_path):
-    raw = tmp_path / 'no-verdict.json'
-    raw.write_text(json.dumps({'detail': 'no verdict'}))
-    with pytest.raises(ValueError, match='no derivable verdict'):
-        run_semantic_gate.run(
-            EDITION, SEAM, f'{shlex.quote(sys.executable)} -c "pass"', raw,
-            tmp_path / 'out.json', identity_sha256=IDENTITY, wheel_sha256=WHEEL)
-
-
-def test_runner_refuses_an_exit_code_that_disagrees_with_the_verdict(tmp_path):
-    raw = tmp_path / 'passed.json'
+def test_runner_refuses_a_preexisting_result_path(tmp_path):
+    raw = tmp_path / 'existing.json'
     raw.write_text(json.dumps({'ok': True}))
-    command = f'{shlex.quote(sys.executable)} -c "import sys; sys.exit(1)"'
-    with pytest.raises(ValueError, match='exit code'):
+    with pytest.raises(ValueError, match='path must be fresh'):
         run_semantic_gate.run(
-            EDITION, SEAM, command, raw, tmp_path / 'out.json',
+            EDITION, SEAM, raw, tmp_path / 'out.json',
+            identity_sha256=IDENTITY, wheel_sha256=WHEEL)
+
+
+def test_runner_refuses_a_seam_without_a_registered_command(tmp_path):
+    with pytest.raises(ValueError, match='not registered'):
+        run_semantic_gate.run(
+            EDITION, 'checkpoint-inventory', tmp_path / 'raw.json', tmp_path / 'out.json',
             identity_sha256=IDENTITY, wheel_sha256=WHEEL)

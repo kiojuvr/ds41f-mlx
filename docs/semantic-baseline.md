@@ -178,8 +178,10 @@ The admission evidence must be a single normalized `ds41f.admission-record.v1`
 record with `status: PASS` and the exact identity, wheel, checkpoint variant and
 numerical profile. A mixed file, another candidate's PASS, a `FAIL` status or a
 missing field is refused. The wheel and identity come from the deployment-state's
-after record; an inspect artifact is only a cross-check, and the record's source
-path and SHA-256 are re-verified by the conformance tool. Source paths resolve from
+after record; an inspect artifact is only a cross-check. The conformance tool
+re-verifies the record's source and inspect SHA-256, re-reads the deployment-state
+and requires `after.status: PASS` with the same identity and wheel, and requires the
+inspect (when present) to be PASS for the same identity. Source paths resolve from
 the repository root; an artifact outside the repository is recorded with an
 absolute path.
 
@@ -188,15 +190,20 @@ python tools/record_admission_record.py --deployment-state deployment-state.json
   --out admission-record.json
 ```
 
-The common runner executes a gate command, requires its JSON result to expose a
-verdict, checks the exit code agrees, and writes the envelope bound to the
-admission record:
+The common runner executes the gate command registered in the edition, requires
+a fresh result path, requires the JSON result to expose a verdict, checks the exit
+code agrees, and writes the envelope bound to the admission record. A seam without
+a registered `gate_command` template (`{python}` and `{result}`) cannot produce a
+receipt:
 
 ```sh
 python tools/run_semantic_gate.py --seam indexer-index-k-publication \
   --admission-record admission-record.json \
-  --command "<gate command>" --result gate-raw.json --out gate-result.json
+  --result gate-raw.json --out gate-result.json
 ```
+
+The conformance tool re-verifies the envelope's `detail.result` SHA-256 and its raw
+verdict, so an envelope cannot be separated from the gate result it claims.
 
 The emitter builds the seam receipt from the gate-result envelopes:
 

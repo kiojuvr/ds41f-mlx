@@ -575,6 +575,7 @@
         "fixture": "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
         "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
         "gate": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
+        "gate_command": "{python} tools/run_native_attention_output_projection_1017_against_official_reference.py --out {result}",
         "id": "fixture:attention-output-projection-1017",
         "note": "Tracked 1017 projection fixture. Input is the official inverse-RoPE output (grouped reshape); the gate covers pre_woa and the projection stages, not the candidate inverse RoPE.",
         "predeclared_tolerance": {
@@ -778,6 +779,7 @@
         "tests/test_index_publication_1017.py"
       ],
       "gate": "index-publication-1017",
+      "gate_command": "{python} tools/check_index_publication_1017.py --out {result}",
       "id": "indexer-index-k-publication",
       "kind": "specified",
       "non_claims": [

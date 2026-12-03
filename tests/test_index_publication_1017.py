@@ -196,8 +196,35 @@ def test_subscript_key_must_be_the_shared_key():
     assert good['ok'] is True, good
 
 
-@pytest.mark.parametrize('source', [SUBSCRIPT_NOT_IN, SUBSCRIPT_AND_FALSE])
+SUBSCRIPT_OTHER_OWNER = '''
+class Indexer:
+    def __call__(self, latent):
+        if other in other_cfg.kv_source_layers:
+            shared["index_k"] = cache[3] = previous
+        key = shared["index_k"]
+        return key
+'''
+
+LATENT_AND_FALSE = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            if latent is not None and False:
+                shared_attn.index_k = self.k_cache
+            value = shared_attn.index_k
+        return value
+'''
+
+
+@pytest.mark.parametrize('source', [SUBSCRIPT_NOT_IN, SUBSCRIPT_AND_FALSE,
+                                    SUBSCRIPT_OTHER_OWNER])
 def test_owner_condition_must_be_a_proven_positive_guard(source):
     result = gate.check_function(source, 'Indexer', '__call__',
                                  'kv_source_layers', 'shared', 'subscript')
+    assert result['ok'] is False, result
+
+
+def test_unreachable_latent_condition_fails():
+    result = gate.check_function(LATENT_AND_FALSE, 'Indexer', 'forward',
+                                 'owns_k', 'shared_attn', 'attribute')
     assert result['ok'] is False, result

@@ -121,6 +121,15 @@ def _admission_errors(entries: Any, root: Path, execution: dict[str, Any],
         if edition_checker.sha256_file(source_path) != source_sha256:
             problems.append(f'admission source hash differs: {source}')
             continue
+        try:
+            source_document = json.loads(source_path.read_text())
+        except json.JSONDecodeError:
+            problems.append(f'admission source is not JSON: {source}')
+            continue
+        source_problems = _admission_source_errors(source_document, identity, wheel)
+        if source_problems:
+            problems.extend(f'{source}: {problem}' for problem in source_problems)
+            continue
         inspect = document.get('inspect')
         if inspect is not None:
             inspect_sha256 = document.get('inspect_sha256')
@@ -134,9 +143,46 @@ def _admission_errors(entries: Any, root: Path, execution: dict[str, Any],
             if edition_checker.sha256_file(inspect_path) != inspect_sha256:
                 problems.append(f'admission inspect hash differs: {inspect}')
                 continue
+            try:
+                inspect_document = json.loads(inspect_path.read_text())
+            except json.JSONDecodeError:
+                problems.append(f'admission inspect is not JSON: {inspect}')
+                continue
+            inspect_problems = _admission_inspect_errors(inspect_document, identity)
+            if inspect_problems:
+                problems.extend(f'{inspect}: {problem}' for problem in inspect_problems)
+                continue
         qualified = True
     if not qualified:
         problems.append('no admission record binds PASS to the candidate identity and wheel')
+
+
+def _admission_source_errors(document: Any, identity: str | None, wheel: str | None) -> list[str]:
+    """Re-read the deployment-state source and match it to the normalized record."""
+    if not isinstance(document, dict):
+        return ['admission source is not an object']
+    after = document.get('after')
+    if not isinstance(after, dict):
+        return ['admission source is not a deployment-state record']
+    if after.get('status') != 'PASS':
+        return ['admission source after.status is not PASS']
+    if after.get('identity_sha256') != identity:
+        return ['admission source identity differs']
+    source_wheel = (document.get('ds41f_wheel_sha256') or after.get('ds41f_wheel_sha256')
+                    or after.get('wheel_sha256'))
+    if source_wheel != wheel:
+        return ['admission source wheel differs']
+    return []
+
+
+def _admission_inspect_errors(document: Any, identity: str | None) -> list[str]:
+    if not isinstance(document, dict):
+        return ['admission inspect is not an object']
+    if document.get('status') != 'PASS':
+        return ['admission inspect status is not PASS']
+    if document.get('identity_sha256') != identity:
+        return ['admission inspect identity differs']
+    return []
 
 
 def _load_seam_receipts(
@@ -232,8 +278,31 @@ def _load_seam_receipts(
                     )
                     if envelope_problems:
                         problems.extend(f'{label}: {problem}' for problem in envelope_problems)
-                    elif result is not None and evidence_document.get('ok') != result['ok']:
-                        problems.append(f'{label}: evidence verdict disagrees with the seam receipt: {item["path"]}')
+                    else:
+                        detail = evidence_document.get('detail')
+                        raw = detail.get('result') if isinstance(detail, dict) else None
+                        raw_sha256 = detail.get('result_sha256') if isinstance(detail, dict) else None
+                        if not isinstance(raw, str) or not isinstance(raw_sha256, str):
+                            problems.append(f'{label}: gate result detail lacks result/result_sha256')
+                        else:
+                            raw_path = _resolve(raw, ROOT)
+                            if not raw_path.exists():
+                                problems.append(f'{label}: raw gate result is missing: {raw}')
+                            elif edition_checker.sha256_file(raw_path) != raw_sha256:
+                                problems.append(f'{label}: raw gate result hash differs: {raw}')
+                            else:
+                                try:
+                                    raw_document = json.loads(raw_path.read_text())
+                                except json.JSONDecodeError:
+                                    problems.append(f'{label}: raw gate result is not JSON: {raw}')
+                                else:
+                                    derived = edition_checker.derive_gate_verdict(raw_document)
+                                    if derived is None:
+                                        problems.append(f'{label}: raw gate result has no derivable verdict: {raw}')
+                                    elif derived != evidence_document.get('ok'):
+                                        problems.append(f'{label}: raw gate result verdict disagrees with the envelope: {raw}')
+                        if result is not None and evidence_document.get('ok') != result['ok']:
+                            problems.append(f'{label}: evidence verdict disagrees with the seam receipt: {item["path"]}')
         elif evidence:
             _verify_evidence(evidence, evidence_root, label, problems)
         if seams[sid].get('kind') in SEMANTIC_KINDS and 'tolerance' in document:

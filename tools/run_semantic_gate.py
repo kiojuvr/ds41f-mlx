@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -25,25 +26,6 @@ from tools import check_semantic_edition as edition_checker  # noqa: E402
 GATE_RESULT_SCHEMA = 'ds41f.gate-result.v1'
 
 
-def derive_ok(document: Any) -> bool | None:
-    if not isinstance(document, dict):
-        return None
-    ok = document.get('ok')
-    if isinstance(ok, bool):
-        return ok
-    status = document.get('status')
-    if isinstance(status, str):
-        normalized = status.strip().upper()
-        if normalized in {'PASS', 'OK'}:
-            return True
-        if normalized == 'FAIL':
-            return False
-    gates = document.get('gates')
-    if isinstance(gates, dict) and gates and all(isinstance(value, bool) for value in gates.values()):
-        return all(gates.values())
-    return None
-
-
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -51,14 +33,12 @@ def _sha(path: Path) -> str:
 def run(
     edition_file: str | Path,
     seam: str,
-    command: str,
     result_file: str | Path,
     out: str | Path,
     *,
     identity_sha256: str | None = None,
     wheel_sha256: str | None = None,
     admission_record: str | Path | None = None,
-    tool: str | None = None,
 ) -> dict[str, Any]:
     edition = edition_checker.load(edition_file)
     problems = edition_checker.validate_edition(edition)
@@ -70,6 +50,9 @@ def run(
     gate = seams[seam].get('gate')
     if not gate:
         raise ValueError(f'seam has no gate id: {seam}')
+    template = seams[seam].get('gate_command')
+    if not template:
+        raise ValueError(f'gate command is not registered for seam: {seam}')
     if admission_record:
         record = json.loads(Path(admission_record).read_text())
         if record.get('schema') != edition_checker.ADMISSION_SCHEMA or record.get('status') != 'PASS':
@@ -79,18 +62,20 @@ def run(
     for label, value in (('identity', identity_sha256), ('wheel', wheel_sha256)):
         if not isinstance(value, str) or not edition_checker.SHA.fullmatch(value):
             raise ValueError(f'{label} must be 64-hex')
-    if not str(command).strip():
-        raise ValueError('command is required')
-
-    completed = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True)
     result_path = Path(result_file)
+    if result_path.exists():
+        raise ValueError(f'gate result path must be fresh; it already exists: {result_file}')
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    command = template.format(python=shlex.quote(sys.executable),
+                              result=shlex.quote(str(result_path)))
+    completed = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True)
     if not result_path.exists():
-        raise ValueError(f'gate result is missing after the command: {result_file}')
+        raise ValueError(f'gate result is missing after the registered command: {result_file}')
     try:
         document = json.loads(result_path.read_text())
     except json.JSONDecodeError as exc:
         raise ValueError(f'gate result is not JSON: {result_file} ({exc})') from exc
-    ok = derive_ok(document)
+    ok = edition_checker.derive_gate_verdict(document)
     if ok is None:
         raise ValueError(f'gate result has no derivable verdict: {result_file}')
     if (completed.returncode == 0) != ok:
@@ -104,7 +89,7 @@ def run(
         'semantic_edition_sha256': edition_checker.sha256_file(Path(edition_file)),
         'execution_identity_sha256': identity_sha256,
         'execution_wheel_sha256': wheel_sha256,
-        'tool': tool or command,
+        'tool': command,
         'ok': ok,
         'detail': {
             'result': str(result_path),
@@ -128,18 +113,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--edition', default=str(ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'))
     parser.add_argument('--seam', required=True)
-    parser.add_argument('--command', required=True)
     parser.add_argument('--result', required=True)
     parser.add_argument('--out', required=True)
     parser.add_argument('--identity')
     parser.add_argument('--wheel')
     parser.add_argument('--admission-record')
-    parser.add_argument('--tool')
     args = parser.parse_args()
     try:
-        envelope = run(args.edition, args.seam, args.command, args.result, args.out,
+        envelope = run(args.edition, args.seam, args.result, args.out,
                        identity_sha256=args.identity, wheel_sha256=args.wheel,
-                       admission_record=args.admission_record, tool=args.tool)
+                       admission_record=args.admission_record)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f'FAIL run semantic gate: {exc}')
         return 1

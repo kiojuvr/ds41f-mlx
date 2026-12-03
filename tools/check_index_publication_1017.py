@@ -98,27 +98,40 @@ def _conjuncts(test: ast.AST) -> list[ast.AST]:
 
 def _owner_term(node: ast.AST, layer_token: str) -> bool:
     if layer_token == 'owns_k':
-        return isinstance(node, ast.Attribute) and node.attr == 'owns_k'
+        return (isinstance(node, ast.Attribute) and node.attr == 'owns_k'
+                and isinstance(node.value, ast.Name) and node.value.id == 'self')
     return (isinstance(node, ast.Compare) and len(node.ops) == 1
-            and isinstance(node.ops[0], ast.In) and isinstance(node.left, ast.Name)
+            and isinstance(node.ops[0], ast.In)
+            and isinstance(node.left, ast.Name) and node.left.id == 'layer'
             and isinstance(node.comparators[0], ast.Attribute)
-            and node.comparators[0].attr == 'kv_source_layers')
+            and node.comparators[0].attr == 'kv_source_layers'
+            and isinstance(node.comparators[0].value, ast.Name)
+            and node.comparators[0].value.id == 'c')
 
 
-def _owner_guard(test: ast.AST, layer_token: str) -> bool:
+def _owner_guard(test: ast.AST, layer_token: str) -> ast.AST | None:
     conjuncts = _conjuncts(test)
     owners = [node for node in conjuncts if _owner_term(node, layer_token)]
     if len(owners) != 1:
-        return False
-    return all('latent' in _unparse(node) for node in conjuncts if node is not owners[0])
+        return None
+    if not all('latent' in _unparse(node) for node in conjuncts if node is not owners[0]):
+        return None
+    return owners[0]
 
 
-def _latent_states(test: ast.AST, branch: str) -> set[str] | None:
+def _latent_states(test: ast.AST, branch: str, owner_term: ast.AST | None = None) -> set[str] | None:
     states: set[str] = set()
     for node in _conjuncts(test):
+        if node is owner_term:
+            continue
+        constant = _constant_bool(node)
+        if constant is False:
+            return None
+        if constant is True:
+            continue
         text = _unparse(node)
         if 'latent' not in text:
-            continue
+            return None
         if 'is not None' in text:
             states.add('complete' if branch == 'body' else 'incomplete')
         elif 'is None' in text:
@@ -145,11 +158,12 @@ def _classify(guards: list[tuple[ast.AST, str]], layer_token: str) -> set[str] |
             if branch == 'else':
                 return None
             continue
-        if _owner_guard(test, layer_token):
+        owner_term = _owner_guard(test, layer_token)
+        if owner_term is not None:
             if branch != 'body':
                 return None
             owner = True
-            latent = _latent_states(test, branch)
+            latent = _latent_states(test, branch, owner_term)
             if latent is None:
                 return None
             states |= latent
