@@ -4,7 +4,11 @@ import argparse,hashlib,json,os,struct,sys,math
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from ds41f_mlx.native_prefill import DS4_AUTHORITY_REMOTE,DS4_AUTHORITY_SHA,compile_native_prefill_library,load_native_prefill_library
 from tools.run_official_compressed_kv_fixture import f32_to_bf16,bf16_to_f32,fp4_quant_inplace,digest
 DEFAULT_CHECKPOINT='/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash'; REF='artifacts/compressed-kv-official-reference-fixture.json'

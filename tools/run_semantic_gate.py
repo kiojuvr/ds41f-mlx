@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -41,7 +42,6 @@ def run(
     admission_record: str | Path | None = None,
     candidate_python: str | Path | None = None,
     candidate_inspect: str | Path | None = None,
-    deployment_state: str | Path | None = None,
 ) -> dict[str, Any]:
     edition = edition_checker.load(edition_file)
     problems = edition_checker.validate_edition(edition)
@@ -56,13 +56,30 @@ def run(
     template = seams[seam].get('gate_command')
     if not template:
         raise ValueError(f'gate command is not registered for seam: {seam}')
-    record = None
-    if admission_record:
-        record = json.loads(Path(admission_record).read_text())
-        if record.get('schema') != edition_checker.ADMISSION_SCHEMA or record.get('status') != 'PASS':
-            raise ValueError('admission record is not a PASS ds41f.admission-record.v1')
-        identity_sha256 = record.get('identity_sha256')
-        wheel_sha256 = record.get('wheel_sha256')
+    if not admission_record:
+        raise ValueError('an admission record is required to bind the gate to an install')
+    record = json.loads(Path(admission_record).read_text())
+    if record.get('schema') != edition_checker.ADMISSION_SCHEMA or record.get('status') != 'PASS':
+        raise ValueError('admission record is not a PASS ds41f.admission-record.v1')
+    identity_sha256 = record.get('identity_sha256')
+    wheel_sha256 = record.get('wheel_sha256')
+    state_path = record.get('source')
+    if not isinstance(state_path, str) or not state_path.strip():
+        raise ValueError('admission record has no installation source')
+    state = Path(state_path)
+    if not state.is_absolute():
+        state = ROOT / state
+    if not state.exists():
+        raise ValueError(f'admission source is missing: {state_path}')
+    state_document = json.loads(state.read_text())
+    installed = state_document.get('installed') or {}
+    expected_manifest = installed.get('manifest_sha256')
+    expected_commit = installed.get('source_commit')
+    state_wheel = state_document.get('ds41f_wheel_sha256')
+    if not isinstance(expected_manifest, str) or not isinstance(state_wheel, str):
+        raise ValueError('admission source lacks manifest or wheel provenance')
+    if wheel_sha256 != state_wheel:
+        raise ValueError('admission wheel differs from the installation record')
     for label, value in (('identity', identity_sha256), ('wheel', wheel_sha256)):
         if not isinstance(value, str) or not edition_checker.SHA.fullmatch(value):
             raise ValueError(f'{label} must be 64-hex')
@@ -94,17 +111,11 @@ def run(
     if probe_document.get('identity_sha256') != identity_sha256:
         raise ValueError('candidate probe identity differs from the admission record')
     probe_commit = probe_document.get('source_commit')
-    state_path = deployment_state or (record.get('source') if isinstance(record, dict) else None)
-    if state_path:
-        state = Path(state_path)
-        if not state.is_absolute():
-            state = ROOT / state
-        if not state.exists():
-            raise ValueError(f'installation record is missing: {state_path}')
-        state_document = json.loads(state.read_text())
-        expected_commit = (state_document.get('installed') or {}).get('source_commit')
-        if expected_commit and probe_commit != expected_commit:
-            raise ValueError('candidate probe source commit differs from the installation record')
+    probe_manifest = probe_document.get('manifest_sha256')
+    if probe_manifest != expected_manifest:
+        raise ValueError('candidate probe manifest differs from the installation record')
+    if expected_commit and probe_commit != expected_commit:
+        raise ValueError('candidate probe source commit differs from the installation record')
     result_path = Path(result_file)
     if result_path.exists():
         raise ValueError(f'gate result path must be fresh; it already exists: {result_file}')
@@ -147,6 +158,7 @@ def run(
             'candidate_site': site,
             'candidate_source_commit': probe_commit,
             'candidate_identity_sha256': probe_document.get('identity_sha256'),
+            'candidate_manifest_sha256': probe_manifest,
             'candidate_inspect': str(inspect_path),
             'candidate_inspect_sha256': _sha(inspect_path),
         },
@@ -172,15 +184,13 @@ def main() -> int:
     parser.add_argument('--admission-record')
     parser.add_argument('--candidate-python')
     parser.add_argument('--candidate-inspect', required=True)
-    parser.add_argument('--deployment-state')
     args = parser.parse_args()
     try:
         envelope = run(args.edition, args.seam, args.result, args.out,
                        identity_sha256=args.identity, wheel_sha256=args.wheel,
                        admission_record=args.admission_record,
                        candidate_python=args.candidate_python,
-                       candidate_inspect=args.candidate_inspect,
-                       deployment_state=args.deployment_state)
+                       candidate_inspect=args.candidate_inspect)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f'FAIL run semantic gate: {exc}')
         return 1

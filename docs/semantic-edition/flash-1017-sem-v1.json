@@ -170,7 +170,7 @@
     "members": [
       {
         "consumer": "tools/run_native_attention_output_projection_against_official_reference.py",
-        "consumer_sha256": "0f79a55d6a1d8bdedd0cf1a3fa64c7d84b517f3c4cea69107fea60134715ef97",
+        "consumer_sha256": "674ab1de88270e72eeee9d7f20a0d2461472630f88a6f6b73538e5ca74ed969d",
         "covered_by": [
           "pre-woa-act-quant",
           "fixture:attention-output-projection-1017"
@@ -192,9 +192,10 @@
       },
       {
         "consumer": "tools/run_native_attention_q_prelude_against_official_reference.py",
-        "consumer_sha256": "d3805c1fa1706c7baa9df910bdc996633af66fca0c5c11c6bce76adf5cd71f5d",
+        "consumer_sha256": "c34c17f90a049a5854ece3c4ef77de09912cfea48b4fa4546345c043c0c1cc60",
         "covered_by": [],
         "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/attention-q-prelude-official-reference-fixture.json",
         "fixture_sha256": "f7a28f53f8e6a5374a759895387960cc9d6f50f8f02b1c75f4b41083233be4d2",
         "gate": "tools/run_native_attention_q_prelude_against_official_reference.py",
@@ -213,8 +214,9 @@
       },
       {
         "consumer": "tools/run_native_linear_against_official_reference.py",
-        "consumer_sha256": "4cefffbc0e9ad6dce594107b10a85e87498cf0745d9d6dc0bcb54c606ec75f79",
+        "consumer_sha256": "3da45b542044f5d134fbafda327ea39865ddf6b2e7ad118390ee18f031921245",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/bf16-linear-official-reference-fixture.json",
         "fixture_sha256": "d6421083f9f26a43a0dadf814fe1866a5a401642a3491173787ec003531747d1",
         "gate": "tools/run_native_linear_against_official_reference.py",
@@ -229,11 +231,12 @@
       },
       {
         "consumer": "tools/run_native_candidate_block_against_official_reference.py",
-        "consumer_sha256": "526039a25200e8c1879aeab30a2ba4e327a79349e304906548fd325c416ef3ef",
+        "consumer_sha256": "a2f2f0874163110ca419e6c6ddaa91342ecafde52cc2a46c433df77cc322f338",
         "covered_by": [
           "indexer-index-k-publication"
         ],
         "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/candidate-block-official-reference-fixture.json",
         "fixture_sha256": "15575595bf66f84cb3ca0b06b10901d0362b0cfb1de00c149cec727ad04aca9d",
         "gate": "tools/run_native_candidate_block_against_official_reference.py",
@@ -252,11 +255,12 @@
       },
       {
         "consumer": "tools/run_native_candidate_consumer_against_official_reference.py",
-        "consumer_sha256": "8a60e691a89a963c43c4cd3c43c2c96c46e3df7306029dead834934d9ce6c559",
+        "consumer_sha256": "65e455e9d0cf2d77ac74b1ccab42898a027512cd4c74b3f0138b85330cb5baa1",
         "covered_by": [
           "indexer-index-k-publication"
         ],
         "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/candidate-consumer-official-reference-fixture.json",
         "fixture_sha256": "408a34d4b38730c391573c0805730251f3bcfc331fcb6208a75aa351207401a2",
         "gate": "tools/run_native_candidate_consumer_against_official_reference.py",
@@ -278,8 +282,9 @@
       },
       {
         "consumer": "tools/run_native_compressed_kv_against_official_reference.py",
-        "consumer_sha256": "1dfdc526db95f8e95ebb0956daeb5cc8ca1696b224adb74da12f05069993329e",
+        "consumer_sha256": "25e51685b8257b3fbf681c65f911d8bfc494af47cca243fd9aa7d4680a037c41",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/compressed-kv-official-reference-fixture.json",
         "fixture_sha256": "49be6095148dea0df9e3fb90cae01cc4b133edd663fdc37f310e889c820ed06f",
         "gate": "tools/run_native_compressed_kv_against_official_reference.py",
@@ -299,11 +304,12 @@
       },
       {
         "consumer": "tools/run_native_compressed_sparse_attn_validation.py",
-        "consumer_sha256": "3006f80f66001461dcdfef3771547e9d8e2d35fdb0de22e270da493c0dab8e2b",
+        "consumer_sha256": "87edcc9b849e34fae4d8f1308a2c1102263e1b665ff73be115039178413716d2",
         "covered_by": [
           "indexer-index-k-publication"
         ],
         "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/compressed-sparse-attn-official-reference-fixture.json",
         "fixture_sha256": "5fa53786ddd7e73ad3549d71c32fd21ba9b4ae1f53256e610a1b4a0421ad8549",
         "gate": "tools/run_native_compressed_sparse_attn_validation.py",
@@ -323,8 +329,9 @@
       },
       {
         "consumer": "tools/run_native_fp8_linear_against_official_reference.py",
-        "consumer_sha256": "eac1b29d85b9e313668ed6f2b7a8ab1560038800062a0182e17a5233a3b51d63",
+        "consumer_sha256": "b8ab413033bf6bd86e99a481991dd7d8bc33c3b1698d6bf75f0dfe1dcc8eb1bd",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/fp8-linear-official-reference-fixture.json",
         "fixture_sha256": "e022e64e22e0ed533b3cd816cc553172e9976af473dc82091cbaa942b6e8cb87",
         "gate": "tools/run_native_fp8_linear_against_official_reference.py",
@@ -341,7 +348,7 @@
       },
       {
         "consumer": "tools/run_native_hc_attention_subblock_validation.py",
-        "consumer_sha256": "8ae81601041ad976a31cffc450f426b510c7e787a30634a1523ecbc75d2c7e55",
+        "consumer_sha256": "fa70bbdeacac39f3a69a833520809caf40730f28196e683adfc070ea0cb1e3db",
         "covered_by": [
           "pre-woa-act-quant",
           "fixture:attention-output-projection-1017"
@@ -364,8 +371,9 @@
       },
       {
         "consumer": "tools/run_native_hc_ffn_moe_subblock_validation.py",
-        "consumer_sha256": "ff8dedf214a158b1106ff47b36db05011607d508398398b11ec922e2b9fc9cc3",
+        "consumer_sha256": "22a5a4fa739a54a295067812fb0b02f703b34472c3bfa661def5a2a52c83d272",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json",
         "fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
         "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
@@ -384,8 +392,9 @@
       },
       {
         "consumer": "tools/run_native_hyper_connections_against_official_reference.py",
-        "consumer_sha256": "8152a90dfc0c5d7160ce5ad56fea12196e98e06aad616309da75f6d84895a83b",
+        "consumer_sha256": "adc7a0ae7fa0da79b3681e68c93b4eb7d56406b63bb9a086ed44c11cd3b81428",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/hyper-connections-official-reference-fixture.json",
         "fixture_sha256": "0911ce194564348486a62ec514ef8de536c1250e3fb93881a44a467bdf6e4a66",
         "gate": "tools/run_native_hyper_connections_against_official_reference.py",
@@ -403,7 +412,7 @@
       },
       {
         "consumer": "tools/run_native_indexer_topk_against_official_reference.py",
-        "consumer_sha256": "9b23314ae1f90d8a47e77cc08c8fd3282d7430ccaa784a36e33b70c881c38517",
+        "consumer_sha256": "49032809caf475ad7fa9f28abe8f320a0489a17aa22d4a01b0e38137b6ba29ae",
         "covered_by": [
           "indexer-index-k-publication"
         ],
@@ -426,8 +435,9 @@
       },
       {
         "consumer": "tools/run_native_moe_gate_expert_validation.py",
-        "consumer_sha256": "977cbdf6ce8e25fc9d1e853d58fe77c87840f2504794a2fc04bb62bdfb6933d9",
+        "consumer_sha256": "1068b087e328c6e04459f33432f082f6c4022682cf0254d12f6da972dcc76403",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/moe-gate-expert-official-reference-fixture.json",
         "fixture_sha256": "9883c1246561a65b692a3dbdceb0c285255b90633c8fc8bb34cb2cc8b858e768",
         "gate": "tools/run_native_moe_gate_expert_validation.py",
@@ -446,8 +456,9 @@
       },
       {
         "consumer": "tools/run_native_moe_routed_reduction_validation.py",
-        "consumer_sha256": "7115c6e0b16e5f8fcadad6eacdf8ea80e41b29058566fbfea3c36c44f0b19f85",
+        "consumer_sha256": "7cfdc6e4a127ef81edc93329cee1f747a42db74caee6dd6e17387dc9dda59454",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/moe-routed-reduction-official-reference-fixture.json",
         "fixture_sha256": "8b16bf8916da2fa733af32d50049cafc9928ea3d30f391863480ebb47e0e1db1",
         "gate": "tools/run_native_moe_routed_reduction_validation.py",
@@ -466,8 +477,9 @@
       },
       {
         "consumer": "tools/run_native_moe_shared_merge_validation.py",
-        "consumer_sha256": "54b5220882769983bf60e3c15a9d0e6ed876c5242b3cf3ab34ad2bc12cb721a9",
+        "consumer_sha256": "7347064b3e30618f89e9e891ff854c49e4c3010f0c068ceb9840ecc8176186d2",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/moe-shared-merge-official-reference-fixture.json",
         "fixture_sha256": "eee460cb7f285b0b88f7de80a73c1ae308bca408781661729087b859a92fb890",
         "gate": "tools/run_native_moe_shared_merge_validation.py",
@@ -485,8 +497,9 @@
       },
       {
         "consumer": "tools/run_native_embedding_against_official_reference.py",
-        "consumer_sha256": "78b62f95f69feb3c536e258cd1a3090fc86f28d6d2779b7252ea3d9224eada36",
+        "consumer_sha256": "4e49377541423d294760c39282d61cfc98e33dbede3544e3313fb22d39e69a78",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/parallel-embedding-official-reference-fixture.json",
         "fixture_sha256": "90ac1c9f26776803336e7005ea9373acee92122f4fcf58beb1d39eb88297c76b",
         "gate": "tools/run_native_embedding_against_official_reference.py",
@@ -501,8 +514,9 @@
       },
       {
         "consumer": "tools/run_native_parallel_head_against_official_reference.py",
-        "consumer_sha256": "dfb15c55ccc8570d779105d21302be2fd5f70001ad8c02231e12a1e15c226d21",
+        "consumer_sha256": "5b7cdcfa8606d672bd2f5dc1d49f9c854996a1c6bcf59da4d044d6fba9c37a38",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/parallel-head-official-reference-fixture.json",
         "fixture_sha256": "74988a9af3e655279f6f51c3ce8a27a180fa0aa05e1e5739cd409664fc0e0259",
         "gate": "tools/run_native_parallel_head_against_official_reference.py",
@@ -520,8 +534,9 @@
       },
       {
         "consumer": "tools/run_native_rmsnorm_against_official_reference.py",
-        "consumer_sha256": "a49e2275e1a277a3628ef7e387a758733c86046fe8ce02880fc875e3cedb2571",
+        "consumer_sha256": "eaafd82793b965b57b974a5cdac4bf56f6086f617d7c2586dcb794df3f0b6147",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/rmsnorm-official-reference-fixture.json",
         "fixture_sha256": "392fb5de1bcc0e102e5db8a61702bf8600d1678dcb8edb983da19e54cb2783fc",
         "gate": "tools/run_native_rmsnorm_against_official_reference.py",
@@ -536,8 +551,9 @@
       },
       {
         "consumer": "tools/run_native_rotary_against_official_reference.py",
-        "consumer_sha256": "d74774729e347e7c65658f205a067bae7961c57d91c45d924c4979ffb1eb61be",
+        "consumer_sha256": "b471d0939b4ef31166c74712a2b44fe9a22fb441dd8f3137e1609550219bebb7",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/rotary-official-reference-fixture.json",
         "fixture_sha256": "4c6cc0af64fcd29af2be0e82a80245b5b37b670d7f115373213cd3f8a9875534",
         "gate": "tools/run_native_rotary_against_official_reference.py",
@@ -567,8 +583,9 @@
       },
       {
         "consumer": "tools/run_native_sparse_attn_against_official_reference.py",
-        "consumer_sha256": "03855d6508b7b14b7ac49b7b44c9ab15fe7c929931ef4340c2ce9cb23177d463",
+        "consumer_sha256": "67ec28a5a760b14338b4ab69ce10edbb0a64541f1836e856c794379ce7f5349f",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/sparse-attn-official-reference-fixture.json",
         "fixture_sha256": "bc83c30445031937350eabcb4b42ca1fb505483ecbe8fcee17261127319d25d1",
         "gate": "tools/run_native_sparse_attn_against_official_reference.py",
@@ -585,8 +602,9 @@
       },
       {
         "consumer": "tools/run_native_window_kv_prelude_against_official_reference.py",
-        "consumer_sha256": "4febe65b152caae37ffbfbf83ff1070590addfeb39d4f4f301e0670fdc2d5fcc",
+        "consumer_sha256": "aa82c4cbf33987d8c43310474a0ef4e1d935220a4ab8bf95b1be4ee21b358f10",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "artifacts/window-kv-prelude-official-reference-fixture.json",
         "fixture_sha256": "bd783ec73bc144429fac355de9c62ac8f7212ee500a3e979e91d934a8511d6dc",
         "gate": "tools/run_native_window_kv_prelude_against_official_reference.py",
@@ -606,8 +624,9 @@
       },
       {
         "consumer": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
-        "consumer_sha256": "114500bea05798b5dc7a8397cf2fdc98295b0e7befe1fff2c3e050c0a7243c3a",
+        "consumer_sha256": "04a4092eee04c10d4816144603963437b80509e7eb09b5e193ed6f79b427dd09",
         "delta_impact": "none",
+        "execution_source": "installed_wheel",
         "fixture": "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
         "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
         "gate": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
@@ -735,6 +754,7 @@
         "ds41f_mlx/mtp_identity.py",
         "tests/test_flash_1017_qualification.py"
       ],
+      "execution_source": "source_test",
       "gate": "checkpoint-inventory",
       "gate_command": "{python} tools/run_common_gate.py --seam checkpoint-inventory --out {result}",
       "gate_node": "tests/test_flash_1017_qualification.py::test_selected_inventory_replaces_original_without_changing_layout",
@@ -757,6 +777,7 @@
         "ds41f_mlx/runtime/admitted_resources.json",
         "ds41f_mlx/mtp_identity.py"
       ],
+      "execution_source": "source_test",
       "gate": "tokenizer-serialization",
       "gate_command": "{python} tools/run_common_gate.py --seam tokenizer-serialization --out {result}",
       "gate_node": "tests/test_flash_1017_qualification.py::test_checkpoint_selection_requires_exact_assets",
@@ -780,6 +801,7 @@
         "tests/test_flash_1017_qualification.py",
         "tools/probe_flash_1017_pre_woa.py"
       ],
+      "execution_source": "source_test",
       "gate": "pre-woa-act-quant",
       "gate_command": "{python} tools/run_common_gate.py --seam pre-woa-act-quant --out {result}",
       "gate_node": "tests/test_flash_1017_qualification.py::test_pre_woa_metal_boundary_is_distinct_from_generic_quantization",
@@ -803,6 +825,7 @@
         "tests/test_bit_exact_kernels.py",
         "docs/performance.md"
       ],
+      "execution_source": "source_test",
       "gate": "hc-sinkhorn-order",
       "gate_command": "{python} tools/run_common_gate.py --seam hc-sinkhorn-order --out {result}",
       "gate_node": "tests/test_bit_exact_kernels.py::test_sinkhorn_serial_order",
@@ -827,6 +850,7 @@
         "tests/test_bit_exact_kernels.py",
         "tests/test_index_publication_1017.py"
       ],
+      "execution_source": "installed_wheel",
       "gate": "index-publication-1017",
       "gate_command": "{python} tools/check_index_publication_1017.py --out {result}",
       "gate_result_schema": "ds41f.index-publication-1017.v1",
@@ -849,6 +873,7 @@
         "docs/performance.md",
         "tests/test_bit_exact_kernels.py"
       ],
+      "execution_source": "source_test",
       "gate": "fp8-finite-code-decoding",
       "gate_command": "{python} tools/run_common_gate.py --seam fp8-finite-code-decoding --out {result}",
       "gate_node": "tests/test_bit_exact_kernels.py::test_gemv_pinned_mlx",
@@ -897,6 +922,7 @@
         "docs/correctness.md",
         "tests/test_bit_exact_kernels.py"
       ],
+      "execution_source": "source_test",
       "gate": "greedy-determinism",
       "gate_command": "{python} tools/run_common_gate.py --seam greedy-determinism --out {result}",
       "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
@@ -920,6 +946,7 @@
         "docs/dspark-target-verify-upstream-audit.md",
         "tests/test_bit_exact_kernels.py"
       ],
+      "execution_source": "source_test",
       "gate": "dspark-verify-state",
       "gate_command": "{python} tools/run_common_gate.py --seam dspark-verify-state --out {result}",
       "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
@@ -943,6 +970,7 @@
         "docs/session-state.md",
         "tests/test_bit_exact_kernels.py"
       ],
+      "execution_source": "source_test",
       "gate": "paired-cache-publication",
       "gate_command": "{python} tools/run_common_gate.py --seam paired-cache-publication --out {result}",
       "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
@@ -967,6 +995,7 @@
         "docs/archive/validation/connected-mlx-stochastic-sampling-contract.md",
         "tests/test_generation_sampler_authority.py"
       ],
+      "execution_source": "installed_wheel",
       "gate": "exp1-sampling",
       "gate_command": "{python} tools/check_exp1_rng_gate.py --out {result}",
       "gate_result_schema": "ds41f.exp1-rng-gate.v1",
@@ -992,6 +1021,7 @@
         "docs/runtime-admission.md",
         "tests/test_fresh_vision_patch_admission.py"
       ],
+      "execution_source": "source_test",
       "gate": "vision-capacity-policy",
       "gate_command": "{python} tools/run_common_gate.py --seam vision-capacity-policy --out {result}",
       "gate_node": "tests/test_fresh_vision_patch_admission.py",

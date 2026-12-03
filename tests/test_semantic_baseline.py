@@ -196,6 +196,8 @@ class Workspace:
         self.admission_source = self._file('admission-source.json', json.dumps({
             'after': {'status': 'PASS', 'identity_sha256': self.identity,
                       'ds41f_wheel_sha256': self.wheel},
+            'installed': {'source_commit': 'a' * 40, 'manifest_sha256': 'b' * 64},
+            'ds41f_wheel_sha256': self.wheel,
         }))
         self.candidate_inspect = self._file('candidate-inspect.json', json.dumps({
             'status': 'PASS', 'identity_sha256': self.identity,
@@ -228,6 +230,7 @@ class Workspace:
         if schema == 'ds41f.common-gate.v1':
             raw_document['seam'] = seam
             raw_document['status'] = 'pass' if ok else 'fail'
+            raw_document['execution_source'] = seam_info.get('execution_source')
             if seam_info.get('fixture'):
                 consumer_result = self._file(f'consumer-{seam.replace(":", "_")}.json',
                                              json.dumps({'ok': ok}))
@@ -238,10 +241,14 @@ class Workspace:
                     'consumer_result_sha256': _sha(consumer_result),
                 }
             else:
+                node = seam_info.get('gate_node') or ''
+                file_part, _, test_name = node.partition('::')
+                module = file_part.replace('/', '.').removesuffix('.py')
+                testcase = f'<testcase classname="{module}" name="{test_name or "test_file"}"/>'
                 junit = self._file(
                     f'junit-{seam.replace(":", "_")}.xml',
-                    '<testsuites><testsuite tests="1" skipped="0" failures="%d" errors="0"/></testsuites>'
-                    % (0 if ok else 1),
+                    '<testsuites><testsuite tests="1" skipped="0" failures="%d" errors="0">%s</testsuite></testsuites>'
+                    % (0 if ok else 1, testcase),
                 )
                 raw_document['kind'] = 'pytest'
                 raw_document['detail'] = {
@@ -251,6 +258,9 @@ class Workspace:
                     'counts': {'tests': 1, 'skipped': 0, 'failures': 0 if ok else 1, 'errors': 0},
                     'exit_code': 0 if ok else 1,
                 }
+        if schema == 'ds41f.native-attention-output-projection-1017-official-reference-validation.v1':
+            raw_document['import_origin'] = '/tmp/fake/site-packages/ds41f_mlx/__init__.py'
+            raw_document['import_site'] = '/tmp/fake/site-packages'
         raw = self._file(f'raw-{seam.replace(":", "_")}.json', json.dumps(raw_document))
         return {
             'schema': 'ds41f.gate-result.v1',
@@ -272,6 +282,7 @@ class Workspace:
                 'candidate_site': '/tmp/fake/site-packages',
                 'candidate_source_commit': 'a' * 40,
                 'candidate_identity_sha256': self.identity,
+                'candidate_manifest_sha256': 'b' * 64,
             },
         }
 
@@ -543,6 +554,33 @@ def test_raw_gate_result_schema_mismatch_is_rejected(tmp_path, edition):
     assert any('raw gate result schema' in problem for problem in problems)
 
 
+def test_common_gate_with_unrelated_junit_or_bad_exit_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'fp8-finite-code-decoding'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    unrelated = tmp_path / 'unrelated-junit.xml'
+    unrelated.write_text(
+        '<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0">'
+        '<testcase classname="tests.test_semantic_baseline" name="test_edition_is_valid"/>'
+        '</testsuite></testsuites>')
+    raw_document['detail']['junit'] = str(unrelated)
+    raw_document['detail']['junit_sha256'] = _sha(unrelated)
+    raw_document['detail']['counts'] = {'tests': 1, 'skipped': 0, 'failures': 0, 'errors': 0}
+    raw_document['detail']['exit_code'] = 1
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'unrelated-junit-envelope.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('JUnit has no testcase for the registered test' in problem for problem in problems)
+    assert any('pytest exit code disagrees with PASS' in problem for problem in problems)
+
+
 def test_common_gate_without_junit_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
@@ -600,12 +638,18 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
     gate = checker.expand_seams(edition)[seam]['gate']
     raw = tmp_path / 'gate-raw.json'
     seam_info = checker.expand_seams(edition)[seam]
+    node = seam_info.get('gate_node') or ''
+    file_part, _, test_name = node.partition('::')
+    module = file_part.replace('/', '.').removesuffix('.py')
     junit = tmp_path / 'junit.xml'
-    junit.write_text('<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0"/></testsuites>')
+    junit.write_text(
+        '<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0">'
+        f'<testcase classname="{module}" name="{test_name or "test_file"}"/></testsuite></testsuites>')
     raw.write_text(json.dumps({
         'schema': seam_info['gate_result_schema'],
         'seam': seam,
         'status': 'pass',
+        'execution_source': seam_info.get('execution_source'),
         'kind': 'pytest',
         'detail': {'node': seam_info.get('gate_node'), 'junit': str(junit),
                    'junit_sha256': _sha(junit),
@@ -632,7 +676,8 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
                    'candidate_origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
                    'candidate_site': '/tmp/fake/site-packages',
                    'candidate_source_commit': 'a' * 40,
-                   'candidate_identity_sha256': IDENTITY},
+                   'candidate_identity_sha256': IDENTITY,
+                   'candidate_manifest_sha256': 'b' * 64},
     }))
     out = tmp_path / 'seam-receipt.json'
     document = emit_seam_receipt.emit(
@@ -680,6 +725,8 @@ def _admission_record(tmp_path: Path, *, source_document=None, inspect_document=
     source_document = source_document or {
         'after': {'status': 'PASS', 'identity_sha256': IDENTITY,
                   'ds41f_wheel_sha256': WHEEL},
+        'installed': {'source_commit': 'a' * 40, 'manifest_sha256': 'b' * 64},
+        'ds41f_wheel_sha256': WHEEL,
     }
     source.write_text(json.dumps(source_document))
     record = {

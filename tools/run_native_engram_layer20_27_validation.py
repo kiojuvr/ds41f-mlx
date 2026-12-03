@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import json
 import sys
+import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+if str(ROOT) not in     if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0, str(ROOT))
+tr(ROOT))
 
 from ds41f_mlx.official_model_math import OfficialModelMath  # noqa: E402
 from tools.run_native_layer0_25_transformer_entry_validation import DEFAULT_CHECKPOINT  # noqa: E402

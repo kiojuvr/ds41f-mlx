@@ -4,7 +4,11 @@ import json, os, subprocess, sys, hashlib
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from tools.run_native_engram_connected_deterministic_logits_validation import run as _unused
 from tools.run_native_engram_connected_deterministic_logits_validation import CKPT, EXP_FULL, EXP_L1, EXP_L14, EXP_POST1, EXP_POST14, EXP_FFN13, hc_pre_source, rmsnorm_source
 from tools.run_native_engram_layer14_validation import regen_hashes, apply_engram_layer

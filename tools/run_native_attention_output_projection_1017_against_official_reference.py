@@ -17,7 +17,18 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0, str(ROOT))
+
+import ds41f_mlx  # noqa: E402
+import sysconfig  # noqa: E402
+
+_origin = Path(ds41f_mlx.__file__).resolve()
+_site = Path(sysconfig.get_paths()['purelib']).resolve()
+if os.environ.get('DS41F_CANDIDATE_GATE') == '1' and not _origin.is_relative_to(_site):
+    raise SystemExit(f'projection gate loaded ds41f_mlx from {_origin}, not {_site}')
 
 from ds41f_mlx.native_prefill import (  # noqa: E402
     DS4_AUTHORITY_REMOTE,

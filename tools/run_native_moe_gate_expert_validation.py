@@ -4,7 +4,11 @@ import argparse,json,os,sys
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from tools.run_official_moe_gate_expert_fixture import DEFAULT_CHECKPOINT, mmap, shard, bf16_to_f32, f32_to_bf16, digest, fp4_linear, softplus_sqrt, silu, topk_desc, VOCAB, DIM, INTER, NEXP, TOPK, BLOCK
 REF='artifacts/moe-gate-expert-official-reference-fixture.json'
 DS4_AUTHORITY_REMOTE='https://github.com/antirez/ds4.git'; DS4_AUTHORITY_SHA='0aaea5a238fb41a35106a551e73c8409dfb751ac'

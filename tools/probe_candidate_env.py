@@ -8,6 +8,7 @@ checkout venv that cannot import the installed package therefore fails this prob
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import sysconfig
@@ -24,9 +25,11 @@ def main() -> int:
         if not origin.is_relative_to(site):
             raise ValueError('ds41f_mlx is not loaded from the candidate site-packages')
         report = inspect(config(profile='mtp-serving-v1'))
-        manifest = json.loads((site / 'ds41f_mlx' / 'execution_manifest.json').read_text())
+        manifest_path = site / 'ds41f_mlx' / 'execution_manifest.json'
+        manifest = json.loads(manifest_path.read_text())
         provenance = manifest.get('provenance') or {}
         record = {
+            'manifest_sha256': hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
             'ok': True,
             'origin': str(origin),
             'site': str(site),

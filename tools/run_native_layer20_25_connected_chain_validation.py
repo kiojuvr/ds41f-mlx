@@ -4,7 +4,11 @@ import argparse,json,os,sys
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from tools.source_identity import source_identity
 from tools.run_official_hyper_connections_fixture import DEFAULT_CHECKPOINT,mmap,shard,digest,bf16_to_f32,f32_to_bf16,hc_mixes,hc_pre,hc_post,VOCAB,DIM,HC,MIX,HCD
 from tools.run_official_window_kv_prelude_fixture import fp8_linear,rms,act_quant

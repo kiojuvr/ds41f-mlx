@@ -6,7 +6,11 @@ from pathlib import Path
 import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 
 from tools.run_native_layer0_25_transformer_entry_validation import DEFAULT_CHECKPOINT,VOCAB,DIM,HC,mmap,digest,cfg,block,snap
 from tools.run_native_parallel_head_logits_validation import ANCHOR_ROWS, COMPARISON_CONTRACT, explicit_anchor_dot, native_parallel_head_logits, independent_parallel_head_logits, digest_chunked_rows_bf16, digest_chunked_rows_f32_from_bf16

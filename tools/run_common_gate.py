@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -19,7 +20,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0, str(ROOT))
 
 from tools import check_semantic_edition as edition_checker  # noqa: E402
 
@@ -121,6 +125,14 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
         })
     else:
         raise ValueError(f'seam has no common gate implementation: {seam}')
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        import ds41f_mlx
+        import sysconfig
+        origin = Path(ds41f_mlx.__file__).resolve()
+        site = Path(sysconfig.get_paths()['purelib']).resolve()
+        if not origin.is_relative_to(site):
+            raise ValueError(f'common gate loaded ds41f_mlx from {origin}, not {site}')
+    document['execution_source'] = 'source_test' if info.get('gate_node') else 'installed_wheel'
     document['tool'] = f'{Path(sys.executable).name} {seam} common gate'
     result_path.write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
     return document

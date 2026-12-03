@@ -6,7 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0, str(ROOT))
 
 from tools.native_decode_session_state import build_prefill_state, make_decode_step0_input, EXP, KV_SOURCE_LAYERS, INDEX_OWNER_LAYERS
 

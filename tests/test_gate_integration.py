@@ -7,6 +7,7 @@ path the earlier unit tests skipped by constructing envelopes directly.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 import subprocess
@@ -26,6 +27,29 @@ ROOT = Path(__file__).resolve().parents[1]
 SEAM = 'indexer-index-k-publication'
 
 
+def _fake_admission(tmp_path: Path):
+    state_path = tmp_path / 'deployment-state.json'
+    state_path.write_text(json.dumps({
+        'after': {'status': 'PASS', 'identity_sha256': IDENTITY,
+                  'ds41f_wheel_sha256': WHEEL},
+        'installed': {'source_commit': 'a' * 40, 'manifest_sha256': 'b' * 64},
+        'ds41f_wheel_sha256': WHEEL,
+    }))
+    record_path = tmp_path / 'admission.json'
+    record_path.write_text(json.dumps({
+        'schema': 'ds41f.admission-record.v1',
+        'status': 'PASS',
+        'identity_sha256': IDENTITY,
+        'wheel_sha256': WHEEL,
+        'checkpoint_variant': 'flash-1017',
+        'numerical_profile': 'flash-1017-pre-woa-fp8-v1',
+        'source': str(state_path),
+        'source_sha256': hashlib.sha256(state_path.read_bytes()).hexdigest(),
+        'tool': 'test',
+    }))
+    return record_path
+
+
 def _fake_candidate_python(tmp_path: Path) -> Path:
     path = tmp_path / 'fake-python'
     real = shlex.quote(sys.executable)
@@ -34,6 +58,7 @@ def _fake_candidate_python(tmp_path: Path) -> Path:
         'origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
         'site': '/tmp/fake/site-packages',
         'source_commit': 'a' * 40,
+        'manifest_sha256': 'b' * 64,
         'identity_sha256': IDENTITY,
     })
     path.write_text("#!/bin/sh\nif [ \"$1\" = \"-I\" ]; then\n  echo '" + probe
@@ -51,7 +76,7 @@ def test_real_index_gate_flows_through_runner_emitter_and_conformance(tmp_path):
     candidate = _fake_candidate_python(tmp_path)
     completed = subprocess.run(
         [sys.executable, str(ROOT / 'tools/run_semantic_gate.py'),
-         '--seam', SEAM, '--identity', IDENTITY, '--wheel', WHEEL,
+         '--seam', SEAM, '--admission-record', str(_fake_admission(tmp_path)),
          '--candidate-python', str(candidate), '--candidate-inspect', str(inspect),
          '--result', str(raw), '--out', str(envelope)],
         cwd=ROOT, capture_output=True, text=True)
@@ -98,7 +123,7 @@ def test_common_adapter_fixture_gate_flows_to_conformance(tmp_path):
     candidate = _fake_candidate_python(tmp_path)
     completed = subprocess.run(
         [sys.executable, str(ROOT / 'tools/run_semantic_gate.py'),
-         '--seam', COMMON_SEAM, '--identity', IDENTITY, '--wheel', WHEEL,
+         '--seam', COMMON_SEAM, '--admission-record', str(_fake_admission(tmp_path)),
          '--candidate-python', str(candidate), '--candidate-inspect', str(inspect),
          '--result', str(raw), '--out', str(envelope)],
         cwd=ROOT, capture_output=True, text=True)
@@ -138,7 +163,7 @@ def test_runner_refuses_a_preexisting_result_path(tmp_path):
     with pytest.raises(ValueError, match='path must be fresh'):
         run_semantic_gate.run(
             EDITION, SEAM, raw, tmp_path / 'out.json',
-            identity_sha256=IDENTITY, wheel_sha256=WHEEL,
+            admission_record=_fake_admission(tmp_path),
             candidate_python=candidate, candidate_inspect=inspect)
 
 
@@ -148,7 +173,7 @@ def test_runner_refuses_a_worktree_python_without_the_installed_package(tmp_path
     with pytest.raises(ValueError, match='candidate probe failed'):
         run_semantic_gate.run(
             EDITION, SEAM, tmp_path / 'raw.json', tmp_path / 'out.json',
-            identity_sha256=IDENTITY, wheel_sha256=WHEEL,
+            admission_record=_fake_admission(tmp_path),
             candidate_python=sys.executable, candidate_inspect=inspect)
 
 

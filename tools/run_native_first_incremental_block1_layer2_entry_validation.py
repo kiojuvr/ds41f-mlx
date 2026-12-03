@@ -5,7 +5,11 @@ from pathlib import Path
 import numpy as np
 from tokenizers import Tokenizer
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 CKPT=Path('/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash')
 OUT=ROOT/'artifacts/native-first-incremental-block1-layer2-entry-validation.json'
 from tools.native_decode_session_state import build_prefill_state

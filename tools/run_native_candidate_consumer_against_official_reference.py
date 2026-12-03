@@ -4,7 +4,11 @@ import argparse, json, os, sys, hashlib
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from tools.run_official_candidate_consumer_fixture import semantic_case, actual_case, DEFAULT_CHECKPOINT
 try:
     from ds41f_mlx import native_prefill as native

@@ -4,7 +4,11 @@ import argparse,json,os,sys
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from tools.run_official_moe_shared_merge_fixture import DEFAULT_CHECKPOINT,shared_forward,digest,mmap,shard,DIM,INTER,BLOCK
 from tools.run_official_moe_routed_reduction_fixture import build
 from tools.run_official_moe_gate_expert_fixture import bf16_to_f32,f32_to_bf16

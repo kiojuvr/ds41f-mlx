@@ -13,6 +13,7 @@ import argparse
 import datetime
 import json
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -187,11 +188,47 @@ def _admission_inspect_errors(document: Any, identity: str | None) -> list[str]:
     return []
 
 
+def _pytest_junit_errors(path: Path, node: str, status: Any, exit_code: Any,
+                         counts: dict[str, int] | None) -> list[str]:
+    problems: list[str] = []
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return ['common gate JUnit cannot be parsed']
+    testcases = list(root.iter('testcase'))
+    file_part, _, test = node.partition('::')
+    module = file_part.replace('/', '.').removesuffix('.py')
+    def in_module(case: ET.Element) -> bool:
+        classname = case.get('classname', '')
+        return classname == module or classname.startswith(module + '.')
+    if not testcases or not any(in_module(case) for case in testcases):
+        problems.append('JUnit has no testcase for the registered node')
+    elif not all(in_module(case) for case in testcases):
+        problems.append('JUnit contains testcases outside the registered node file')
+    if test:
+        def named(case: ET.Element) -> bool:
+            name = case.get('name', '')
+            return name == test or name.startswith(test + '[') or name.startswith(test + ' ')
+        if not any(in_module(case) and named(case) for case in testcases):
+            problems.append('JUnit has no testcase for the registered test')
+    if status == 'pass' and exit_code != 0:
+        problems.append('pytest exit code disagrees with PASS')
+    if status == 'fail' and exit_code == 0:
+        problems.append('pytest exit code disagrees with FAIL')
+    if status == 'not_run' and exit_code != 0:
+        problems.append('pytest exit code disagrees with not_run')
+    return problems
+
+
 def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]) -> list[str]:
     """Validate a common-gate result against its seam, kind and registered consumer."""
     problems: list[str] = []
     if document.get('seam') != sid:
         problems.append(f'common gate result is for seam {document.get("seam")!r}, not {sid!r}')
+    if document.get('execution_source') != seam.get('execution_source'):
+        problems.append(
+            f'common gate execution source {document.get("execution_source")!r} '
+            f'is not {seam.get("execution_source")!r}')
     if seam.get('fixture'):
         expected_kind = 'fixture'
     elif seam.get('gate_node'):
@@ -256,7 +293,39 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
                 if junit_status != document.get('status'):
                     problems.append(
                         f'common gate JUnit status {junit_status!r} is not {document.get("status")!r}')
+                try:
+                    counts = common_gate._pytest_counts(junit_path)
+                except Exception:
+                    counts = None
+                if counts != detail.get('counts'):
+                    problems.append('common gate JUnit counts differ from the declared counts')
+                problems.extend(_pytest_junit_errors(junit_path, expected_node,
+                                                    document.get('status'), detail.get('exit_code'),
+                                                    counts))
     return problems
+
+
+def _admission_source_document(entries: Any, root: Path) -> dict[str, Any] | None:
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
+            continue
+        path = _resolve(entry['path'], root)
+        try:
+            document = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        if not isinstance(document, dict) or document.get('schema') != edition_checker.ADMISSION_SCHEMA:
+            continue
+        if document.get('status') != 'PASS' or not isinstance(document.get('source'), str):
+            continue
+        source_path = _resolve(document['source'], ROOT)
+        try:
+            source_document = json.loads(source_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        if isinstance(source_document, dict):
+            return source_document
+    return None
 
 
 def _load_seam_receipts(
@@ -267,6 +336,7 @@ def _load_seam_receipts(
     edition_sha256: str,
     receipt_root: Path,
     evidence_root: Path,
+    admission_source: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     problems: list[str] = []
     receipts = payload.get('seam_receipts')
@@ -379,6 +449,11 @@ def _load_seam_receipts(
                                         problems.extend(
                                             f'{label}: {problem}'
                                             for problem in _common_gate_errors(raw_document, sid, seams[sid]))
+                                    elif sid == 'fixture:attention-output-projection-1017':
+                                        origin = raw_document.get('import_origin')
+                                        site = raw_document.get('import_site')
+                                        if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
+                                            problems.append(f'{label}: projection gate import origin is not the installed wheel')
                                     derived = edition_checker.derive_gate_verdict(raw_document)
                                     if derived is None:
                                         problems.append(f'{label}: raw gate result has no derivable verdict: {raw}')
@@ -391,8 +466,17 @@ def _load_seam_receipts(
                         probe_identity = detail.get('candidate_identity_sha256') if isinstance(detail, dict) else None
                         if probe_identity != evidence_document.get('execution_identity_sha256'):
                             problems.append(f'{label}: candidate probe identity differs from the envelope')
-                        if not isinstance(detail.get('candidate_source_commit') if isinstance(detail, dict) else None, str):
+                        candidate_commit = detail.get('candidate_source_commit') if isinstance(detail, dict) else None
+                        if not isinstance(candidate_commit, str):
                             problems.append(f'{label}: candidate source commit is missing')
+                        if admission_source is not None:
+                            installed = admission_source.get('installed') or {}
+                            if detail.get('candidate_manifest_sha256') != installed.get('manifest_sha256'):
+                                problems.append(f'{label}: candidate manifest differs from the installation record')
+                            if candidate_commit != installed.get('source_commit'):
+                                problems.append(f'{label}: candidate source commit differs from the installation record')
+                            if evidence_document.get('execution_wheel_sha256') != admission_source.get('ds41f_wheel_sha256'):
+                                problems.append(f'{label}: candidate wheel differs from the installation record')
                         inspect = detail.get('candidate_inspect') if isinstance(detail, dict) else None
                         inspect_sha256 = detail.get('candidate_inspect_sha256') if isinstance(detail, dict) else None
                         if not isinstance(inspect, str) or not isinstance(inspect_sha256, str):
@@ -494,7 +578,8 @@ def evaluate(
         _admission_errors(admission, evidence_root, execution, problems)
 
     loaded, receipt_problems = _load_seam_receipts(
-        payload, seams, execution, edition, edition_sha256, receipt_root, evidence_root)
+        payload, seams, execution, edition, edition_sha256, receipt_root, evidence_root,
+        _admission_source_document(admission, evidence_root))
     problems.extend(receipt_problems)
     by_seam = {row['seam']: row for row in loaded}
 

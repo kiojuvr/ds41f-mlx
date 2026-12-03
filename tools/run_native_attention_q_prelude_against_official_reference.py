@@ -6,7 +6,11 @@ from pathlib import Path
 from typing import Any
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:
+    if os.environ.get('DS41F_CANDIDATE_GATE') == '1':
+        sys.path.append(str(ROOT))
+    else:
+        sys.path.insert(0,str(ROOT))
 from ds41f_mlx.native_prefill import DS4_AUTHORITY_REMOTE, DS4_AUTHORITY_SHA, compile_native_prefill_library, load_native_prefill_library  # noqa
 DEFAULT_CHECKPOINT="/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash"; DEFAULT_REFERENCE="artifacts/attention-q-prelude-official-reference-fixture.json"
 VOCAB_SIZE=129280; DIM=5120; Q_RANK=1280; N_HEADS=64; HEAD_DIM=512; ROPE_DIM=64; WQB_OUT=32768; BLOCK=32
