@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from tools.check_legacy_import_integrity import retained_path
 REQUIRED_CURRENT = {'README.md', 'docs/README.md', 'docs/doc-classification.json'} | {
     f'docs/{name}.md' for name in (
-        'architecture', 'capabilities', 'correctness', 'documentation-policy',
+        'architecture', 'capabilities', 'correctness', 'documentation-policy', 'semantic-baseline',
         'mtp-production-serving', 'operations', 'operator-chat', 'production-sessions',
         'provenance', 'qualification', 'runtime-admission', 'session-state',
     )

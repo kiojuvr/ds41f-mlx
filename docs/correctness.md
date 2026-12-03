@@ -34,6 +34,15 @@ An imported donor, selected runtime or Reference Release never outranks official
 semantics. A reference defect requires explicit investigation/version review,
 not an expected output changed to fit a candidate.
 
+## Versioned semantic edition
+
+The hierarchy above is versioned as a semantic edition. The current edition for
+the supported production variant, its seam classification (`exact`, `specified`,
+`bounded`, `distributional`, `invariant`, `compatibility`), the original-Flash
+reference delta and the conformance receipt are owned by [the semantic
+baseline](semantic-baseline.md). An execution change conforms to that edition; it
+does not define it.
+
 ## Backend-local determinism
 
 Fix checkpoint, backend/runtime, kernel/build, deterministic generation

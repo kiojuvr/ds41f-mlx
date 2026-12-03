@@ -13,7 +13,7 @@ retired. Historical acceptance does not qualify either variant at later HEAD.
 | Checkpoints, immutable packages and admission | [Capabilities](capabilities.md), [Runtime admission](runtime-admission.md) |
 | MTP execution and Recipe 0.2 APIs | [Architecture](architecture.md), [ordinary MTP](mtp-production-serving.md), [API boundary](ordinary-api-boundary.md), [bounded singleton](mtp-local-release-candidate.md), [physical ownership](mtp-architecture-reset.md) |
 | Logical sessions and physical caches | [Logical sessions](production-sessions.md), [session state](session-state.md), [generation](generation.md), [generation controls](generation-policy-investigation.md) |
-| Numerical fidelity | [Correctness](correctness.md), [attention](attention.md), [HC/MoE](moe-hc.md), [Engram](engram.md), [prefill/P5](production-mlx-prefill-substrate.md) |
+| Numerical fidelity | [Correctness](correctness.md), [semantic baseline](semantic-baseline.md), [attention](attention.md), [HC/MoE](moe-hc.md), [Engram](engram.md), [prefill/P5](production-mlx-prefill-substrate.md) |
 | Attribution and reproducibility | [Provenance](provenance.md), [third-party sources](../third_party/mtp/README.md), [reference R1](reference-release-r1.md) |
 | Verification and release | [Source test baseline](verification.md), [qualification](qualification.md), [release review](release-qualification.md), [reference/promotion strategy](reference-release-and-promotion-strategy.md) |
 | Measurements | [2026-12-03 oMLX External Benchmark](../artifacts/omlx-external-benchmark-20261203/report.md), [2026-11-30 measured baseline](performance-baseline-20261130/README.md), [performance interpretation](performance.md) |

@@ -10,7 +10,9 @@ for open decisions and [operations](operations.md) for installed acceptance.
 Official checkpoint/model/protocol semantics remain higher authority than an
 implementation, its validators/receipts or executable R1. A reference defect is
 investigated against official semantics; do not preserve a golden bug or rewrite
-old evidence to make a candidate pass.
+old evidence to make a candidate pass. A [semantic-conformance receipt](semantic-baseline.md)
+binds one execution edition to the current semantic edition; it is an input to
+qualification, not qualification of a capability or release by itself.
 
 A receipt describes its exact input, environment, workload, owner and decision.
 A PASS is not qualification of later HEAD, a similarly named directory or every
