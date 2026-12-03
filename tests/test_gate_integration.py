@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -205,3 +206,53 @@ def test_pytest_skipped_required_case_is_not_run(tmp_path):
     assert run_common_gate._pytest_status(xml) == 'fail'
     xml.write_text('<testsuites><testsuite tests="0" skipped="0" failures="0" errors="0"/></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'not_run'
+
+
+PROJECTION_SEAM = 'fixture:attention-output-projection-1017'
+CHECKPOINT_1017 = Path('/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017')
+INSTALLED_PYTHON = Path('/Volumes/SDXC-512/ds41f-1017/bin/python')
+PROJECTION_FIXTURE = ROOT / 'docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json'
+
+
+def test_real_projection_gate_flows_to_conformance(tmp_path):
+    if not (CHECKPOINT_1017.exists() and INSTALLED_PYTHON.exists() and PROJECTION_FIXTURE.exists()):
+        pytest.skip('1017 checkpoint, installed runtime or projection fixture is not mounted')
+    raw = tmp_path / 'projection.json'
+    envelope = tmp_path / 'projection-envelope.json'
+    seam_receipt = tmp_path / 'projection-receipt.json'
+    inspect = tmp_path / 'candidate-inspect.json'
+    inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
+    candidate = _fake_candidate_python(tmp_path)
+    env = dict(os.environ)
+    env['DS41F_CHECKPOINT'] = str(CHECKPOINT_1017)
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/run_semantic_gate.py'),
+         '--seam', PROJECTION_SEAM, '--admission-record', str(_fake_admission(tmp_path)),
+         '--candidate-python', str(candidate), '--candidate-inspect', str(inspect),
+         '--result', str(raw), '--out', str(envelope)],
+        cwd=ROOT, capture_output=True, text=True, env=env, timeout=600)
+    assert completed.returncode == 0, (completed.stdout, completed.stderr[-2000:])
+    document = json.loads(envelope.read_text())
+    assert document['ok'] is True
+    raw_document = json.loads(raw.read_text())
+    assert raw_document['fixture'] == str(PROJECTION_FIXTURE.resolve())
+    assert raw_document['fixture_sha256'] == hashlib.sha256(PROJECTION_FIXTURE.read_bytes()).hexdigest()
+    assert document['detail']['gate_consumer_sha256'] == checker.sha256_file(
+        ROOT / 'tools/run_native_attention_output_projection_1017_against_official_reference.py')
+
+    emitted = emit_seam_receipt.emit(EDITION, PROJECTION_SEAM, IDENTITY, WHEEL,
+                                     [str(envelope)], seam_receipt, 'real projection gate')
+    assert emitted['status'] == 'pass'
+    edition = checker.load(EDITION)
+    workspace = Workspace(tmp_path / 'workspace')
+    payload = _all_pass(edition, workspace)
+    payload['seam_receipts'] = [
+        path for path in payload['seam_receipts']
+        if json.loads(Path(path).read_text())['seam'] != PROJECTION_SEAM
+    ]
+    payload['seam_receipts'].append(str(seam_receipt))
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt['verdict'] == 'conforms'

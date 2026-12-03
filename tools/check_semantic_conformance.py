@@ -510,6 +510,14 @@ def _load_seam_receipts(
                                         site = raw_document.get('import_site')
                                         if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
                                             problems.append(f'{label}: projection gate import origin is not the installed wheel')
+                                        consumer = seams[sid].get('consumer')
+                                        if consumer:
+                                            consumer_path = (ROOT / consumer).resolve()
+                                            if (not consumer_path.exists()
+                                                    or edition_checker.sha256_file(consumer_path) != seams[sid].get('consumer_sha256')):
+                                                problems.append(f'{label}: projection consumer bytes differ from the edition')
+                                            if detail.get('gate_consumer_sha256') != seams[sid].get('consumer_sha256'):
+                                                problems.append(f'{label}: projection consumer hash differs from the edition')
                                         fixture = seams[sid].get('fixture')
                                         fixture_sha256 = seams[sid].get('fixture_sha256')
                                         if fixture:

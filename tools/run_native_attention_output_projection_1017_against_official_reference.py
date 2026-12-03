@@ -81,7 +81,9 @@ def main() -> int:
     parser.add_argument('--out', default='artifacts/native-attention-output-projection-1017-official-reference-validation.json')
     args = parser.parse_args()
 
-    ref = json.loads(Path(args.reference).read_text())
+    fixture_path = Path(args.reference)
+    fixture_bytes = fixture_path.read_bytes()
+    ref = json.loads(fixture_bytes)
     expected = ref['expected']
     checkpoint = Path(args.checkpoint)
     shard = checkpoint / 'model-00003-of-00048.safetensors'
@@ -152,6 +154,10 @@ def main() -> int:
         'purpose': 'validate the Flash-1017 attention output projection from the official inverse-RoPE output with the production pre_woa primitive and the native grouped wo_a / FP8 wo_b path',
         'checkpoint': str(checkpoint),
         'reference_fixture': args.reference,
+        'import_origin': str(_origin),
+        'import_site': str(_site),
+        'fixture': str(fixture_path.resolve()),
+        'fixture_sha256': hashlib.sha256(fixture_bytes).hexdigest(),
         'official_reference': ref['official_reference'],
         'operation_contract': ref['operation_contract'],
         'native_version': native.version(),

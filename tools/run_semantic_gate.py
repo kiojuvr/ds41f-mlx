@@ -120,6 +120,12 @@ def run(
     if result_path.exists():
         raise ValueError(f'gate result path must be fresh; it already exists: {result_file}')
     result_path.parent.mkdir(parents=True, exist_ok=True)
+    info = seams[seam]
+    consumer = info.get('consumer')
+    if consumer:
+        consumer_path = ROOT / consumer
+        if not consumer_path.exists() or edition_checker.sha256_file(consumer_path) != info.get('consumer_sha256'):
+            raise ValueError(f'registered consumer bytes differ from the edition: {consumer}')
     command = template.format(python=shlex.quote(str(python)),
                               result=shlex.quote(str(result_path)))
     env = dict(os.environ)
@@ -136,11 +142,6 @@ def run(
         raise ValueError(f'gate result has no derivable verdict: {result_file}')
     ok = status == 'pass'
     info = seams[seam]
-    consumer = info.get('consumer')
-    if consumer:
-        consumer_path = ROOT / consumer
-        if not consumer_path.exists() or edition_checker.sha256_file(consumer_path) != info.get('consumer_sha256'):
-            raise ValueError(f'registered consumer bytes differ from the edition: {consumer}')
     fixture = info.get('fixture')
     if fixture:
         fixture_path = ROOT / fixture

@@ -218,7 +218,11 @@ seam. The runner verifies the target consumer's bytes against the edition before
 execution and records the measured hash; the conformance re-verifies the consumer
 file and the declared hash. The direct projection gate receives the registered
 fixture explicitly and records the path and hash it read; the conformance applies
-the same fixture path/hash checks as the common gates. The conformance recomputes a
+the same fixture path/hash checks as the common gates. It also re-verifies the
+envelope's measured consumer hash on that direct path; the projection tool emits the
+fixture path and hash from the bytes it parsed, plus its import origin, and a real
+projection run is covered by an integration test through the conformance receipt.
+The conformance recomputes a
 common gate's final status as `consumer_ok && exit_code == 0`, so a consumer that
 writes PASS and then exits nonzero produces a `does_not_conform` receipt instead of
 an invalid input. Common results declare their `execution_source`: `installed_wheel`

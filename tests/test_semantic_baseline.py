@@ -302,6 +302,8 @@ class Workspace:
                 'candidate_source_commit': 'a' * 40,
                 'candidate_identity_sha256': self.identity,
                 'candidate_manifest_sha256': 'b' * 64,
+                'gate_consumer': str((ROOT / seam_info['consumer']).resolve()) if seam_info.get('consumer') else None,
+                'gate_consumer_sha256': _sha((ROOT / seam_info['consumer']).resolve()) if seam_info.get('consumer') else None,
             },
         }
 
