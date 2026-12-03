@@ -41,7 +41,7 @@ from tools.run_official_attention_output_projection_fixture import (  # noqa: E4
 )
 
 DEFAULT_CHECKPOINT = '/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017'
-REF = 'artifacts/attention-output-projection-1017-official-reference-fixture.json'
+REF = 'docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json'
 
 
 def cmp(a, e, tol):
@@ -74,9 +74,11 @@ def main() -> int:
     checkpoint = Path(args.checkpoint)
     shard = checkpoint / 'model-00003-of-00048.safetensors'
     o = np.asarray(expected['sparse_attn_input_bf16_uint16'], np.uint16)
-    inv = np.asarray(expected['inverse_rotary_output_bf16_uint16'], np.uint16)
     grouped_in = np.asarray(expected['grouped_reshape_bf16_uint16'], np.uint16)
     expected_pre = np.asarray(expected['pre_woa_output_bf16_uint16'], np.uint16)
+    inverse_expected = np.asarray(expected['inverse_rotary_output_bf16_uint16'], np.uint16)
+    fixture_input_consistent = bool(np.array_equal(
+        grouped_in, inverse_expected.reshape(1, inverse_expected.shape[1], GROUPS, WOAIN)))
 
     # Production primitive, then the native projection path.
     import mlx.core as mx
@@ -110,9 +112,11 @@ def main() -> int:
 
     tolerance = ref['operation_contract']['predeclared_tolerance']
     comparisons = {
-        'inverse_rotary_output': cmp(inv, np.asarray(expected['inverse_rotary_output_bf16_uint16'], np.uint16),
-                                    tolerance['intermediate_max_bf16_ulp_lte']),
-        'grouped_reshape': cmp(grouped_in, np.asarray(expected['grouped_reshape_bf16_uint16'], np.uint16), 0),
+        'fixture_input_boundary': {
+            'input_boundary': 'inverse_rotary_output',
+            'grouped_reshape_consistent': fixture_input_consistent,
+            'note': 'the candidate inverse RoPE is outside this gate; the fixture input is the official inverse-RoPE output',
+        },
         'pre_woa_output': cmp(actual_pre, expected_pre, tolerance['pre_woa_max_bf16_ulp_lte']),
         'grouped_wo_a_output': cmp(woa_out, np.asarray(expected['grouped_wo_a_output_bf16_uint16'], np.uint16),
                                   tolerance['intermediate_max_bf16_ulp_lte']),
@@ -122,7 +126,7 @@ def main() -> int:
                                 tolerance['final_max_bf16_ulp_lte']),
     }
     gates = {
-        'inverse_rotary_validated': comparisons['inverse_rotary_output']['within_tolerance'],
+        'fixture_input_boundary_consistent': fixture_input_consistent,
         'pre_woa_bit_exact': comparisons['pre_woa_output']['bit_exact'],
         'grouped_wo_a_validated': comparisons['grouped_wo_a_output']['within_tolerance'],
         'wo_b_validated': comparisons['final_wo_b_output']['within_tolerance'],
@@ -133,7 +137,7 @@ def main() -> int:
         'schema': 'ds41f.native-attention-output-projection-1017-official-reference-validation.v1',
         'classification': 'official_reference_derived_native_validation',
         'not_omlx_derived': True,
-        'purpose': 'validate the Flash-1017 attention output projection with the production pre_woa primitive and the native grouped wo_a / FP8 wo_b path',
+        'purpose': 'validate the Flash-1017 attention output projection from the official inverse-RoPE output with the production pre_woa primitive and the native grouped wo_a / FP8 wo_b path',
         'checkpoint': str(checkpoint),
         'reference_fixture': args.reference,
         'official_reference': ref['official_reference'],
@@ -142,7 +146,7 @@ def main() -> int:
         'ds4_authority': {'remote': DS4_AUTHORITY_REMOTE, 'commit': DS4_AUTHORITY_SHA},
         'comparison': comparisons,
         'gates': gates,
-        'non_claims': ref['non_claims'] + ['does not execute oMLX', 'does not validate Block or HC integration'],
+        'non_claims': ref['non_claims'] + ['does not execute oMLX', 'does not validate Block or HC integration', 'does not execute or validate the candidate inverse RoPE'],
         'ok': all(gates.values()),
     }
     out = Path(args.out)

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tools import check_semantic_conformance as conformance
+from tools import emit_seam_receipt
 from tools import check_semantic_edition as checker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,9 +177,13 @@ class Workspace:
         self.root.mkdir(parents=True, exist_ok=True)
         self.identity = IDENTITY
         self.wheel = WHEEL
+        self.edition_sha = checker.sha256_file(EDITION)
         self.admission = self._file('admission.json', json.dumps({
-            'identity_sha256': self.identity,
-            'wheel_sha256': self.wheel,
+            'after': {
+                'status': 'PASS',
+                'identity_sha256': self.identity,
+                'ds41f_wheel_sha256': self.wheel,
+            },
         }))
         self.receipts: list[str] = []
         self.by_seam: dict[str, str] = {}
@@ -188,21 +193,26 @@ class Workspace:
         path.write_text(text)
         return path
 
-    def evidence(self, seam: str, text: str | None = None) -> dict:
-        path = self._file(f'evidence-{seam}.json', text or json.dumps({'seam': seam, 'result': 'ok'}))
+    def evidence(self, seam: str, *, ok: bool = True, text: str | None = None) -> dict:
+        path = self._file(f'evidence-{seam}.json', text or json.dumps({'seam': seam, 'ok': ok}))
         return {'path': str(path), 'sha256': _sha(path)}
 
     def receipt(self, seam: str, edition: dict, *, status: str = 'pass',
-                identity: str | None = None, evidence: list | None = None,
+                identity: str | None = None, wheel: str | None = None,
+                edition_sha: str | None = None, evidence: list | None = None,
                 extra: dict | None = None) -> str:
+        ok = status == 'pass'
         document = {
-            'schema': 'ds41f.seam-receipt.v1',
+            'schema': 'ds41f.seam-receipt.v2',
             'seam': seam,
             'semantic_edition': edition['edition'],
+            'semantic_edition_sha256': edition_sha or self.edition_sha,
             'execution_identity_sha256': identity or self.identity,
+            'execution_wheel_sha256': wheel or self.wheel,
             'status': status,
+            'result': {'ok': ok},
             'tool': 'pytest seam fixture',
-            'evidence': [] if status == 'not_run' else ([self.evidence(seam)] if evidence is None else evidence),
+            'evidence': [] if status == 'not_run' else ([self.evidence(seam, ok=ok)] if evidence is None else evidence),
             'non_claims': ['test fixture only'],
         }
         document.update(extra or {})
@@ -253,13 +263,13 @@ def test_all_pass_receipt_is_adoption_eligible(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     receipt, problems = conformance.evaluate(
-        edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path, recorded='2026-12-03')
+        edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path, recorded='2026-12-03')
     assert problems == []
     assert receipt['verdict'] == 'conforms'
     assert receipt['evidence_verified'] is True
     assert receipt['coverage_complete'] is True
     assert receipt['adoption_eligible'] is True
-    assert receipt['semantic_edition_sha256'] == 'c' * 64
+    assert receipt['semantic_edition_sha256'] == checker.sha256_file(EDITION)
     assert receipt['coverage_gaps_open'] == []
 
 
@@ -269,7 +279,7 @@ def test_open_gap_blocks_adoption_even_when_conforming(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition_copy, workspace)
     receipt, problems = conformance.evaluate(
-        edition_copy, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+        edition_copy, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'conforms'
     assert receipt['coverage_complete'] is False
@@ -281,7 +291,7 @@ def test_exact_failure_is_a_semantic_violation(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     workspace.receipt('checkpoint-inventory', edition, status='fail', extra={'failure': 'inventory mismatch'})
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'does_not_conform'
     assert receipt['semantic_violation'] is True
@@ -293,7 +303,7 @@ def test_bounded_failure_is_numerical_not_semantic(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     workspace.receipt('fixture:rmsnorm', edition, status='fail')
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'does_not_conform'
     assert receipt['semantic_violation'] is False
@@ -307,7 +317,7 @@ def test_missing_required_receipt_is_incomplete(tmp_path, edition):
         r for r in payload['seam_receipts']
         if json.loads(Path(r).read_text())['seam'] != 'fixture:rmsnorm'
     ]
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'incomplete'
     assert 'fixture:rmsnorm' in [row['seam'] for row in receipt['results'] if row['status'] == 'not_run']
@@ -317,7 +327,7 @@ def test_not_run_required_receipt_is_incomplete(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     workspace.receipt('pre-woa-act-quant', edition, status='not_run')
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'incomplete'
 
@@ -328,7 +338,7 @@ def test_nonexistent_evidence_is_rejected(tmp_path, edition):
     workspace.receipt('checkpoint-inventory', edition, evidence=[
         {'path': str(tmp_path / 'nonexistent.json'), 'sha256': '0' * 64},
     ])
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('evidence file is missing' in problem for problem in problems)
 
@@ -340,7 +350,7 @@ def test_evidence_hash_drift_is_rejected(tmp_path, edition):
         {'path': str(tmp_path / 'evidence.json'), 'sha256': '0' * 64},
     ])
     (tmp_path / 'evidence.json').write_text('drifted')
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('evidence hash differs' in problem for problem in problems)
 
@@ -349,36 +359,123 @@ def test_receipt_from_another_execution_identity_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     workspace.receipt('checkpoint-inventory', edition, identity='d' * 64)
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('execution identity differs' in problem for problem in problems)
+
+
+def test_evidence_fail_verdict_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, status='pass',
+                      evidence=[workspace.evidence('checkpoint-inventory', ok=False)])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('evidence verdict disagrees' in problem for problem in problems)
+
+
+def test_wheel_mismatch_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, wheel='d' * 64)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('execution wheel differs' in problem for problem in problems)
+
+
+def test_edition_sha_mismatch_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, edition_sha='d' * 64)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('semantic_edition_sha256 differs' in problem for problem in problems)
+
+
+def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, edition):
+    result = tmp_path / 'gate-result.json'
+    result.write_text(json.dumps({'ok': True, 'detail': 'projection gate passed'}))
+    out = tmp_path / 'seam-receipt.json'
+    document = emit_seam_receipt.emit(
+        EDITION, 'pre-woa-act-quant', IDENTITY, WHEEL, [str(result)], out, 'test gate')
+    assert document['schema'] == 'ds41f.seam-receipt.v2'
+    assert document['status'] == 'pass'
+    assert document['result'] == {'ok': True}
+    assert document['semantic_edition_sha256'] == checker.sha256_file(EDITION)
+    assert document['execution_wheel_sha256'] == WHEEL
+    assert document['evidence'][0]['sha256'] == _sha(result)
+
+    workspace = Workspace(tmp_path / 'ws')
+    payload = _all_pass(edition, workspace)
+    payload['seam_receipts'] = [
+        path for path in payload['seam_receipts']
+        if json.loads(Path(path).read_text())['seam'] != 'pre-woa-act-quant'
+    ]
+    payload['seam_receipts'].append(str(out))
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt['verdict'] == 'conforms'
+
+
+def test_emitter_rejects_a_result_without_a_verdict(tmp_path):
+    result = tmp_path / 'gate-result.json'
+    result.write_text(json.dumps({'detail': 'no verdict'}))
+    with pytest.raises(ValueError, match='no derivable'):
+        emit_seam_receipt.emit(EDITION, 'pre-woa-act-quant', IDENTITY, WHEEL,
+                               [str(result)], tmp_path / 'out.json', 'test gate')
 
 
 def test_admission_evidence_hash_drift_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     payload['execution']['admission_evidence'][0]['sha256'] = '0' * 64
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('evidence hash differs' in problem for problem in problems)
 
 
-def test_admission_text_must_name_the_candidate(tmp_path, edition):
+def test_admission_with_another_identity_or_wheel_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     other = tmp_path / 'other-admission.json'
-    other.write_text(json.dumps({'identity_sha256': 'e' * 64, 'wheel_sha256': 'f' * 64}))
+    other.write_text(json.dumps({'after': {'status': 'PASS', 'identity_sha256': 'e' * 64,
+                                          'ds41f_wheel_sha256': 'f' * 64}}))
     payload['execution']['admission_evidence'] = [{'path': str(other), 'sha256': _sha(other)}]
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
-    assert any('does not contain the candidate identity' in problem for problem in problems)
+    assert any('binds a PASS status to the candidate identity and wheel' in problem for problem in problems)
+
+
+def test_admission_fail_status_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    failed = tmp_path / 'failed-admission.json'
+    failed.write_text(json.dumps({'after': {'status': 'FAIL', 'identity_sha256': IDENTITY,
+                                           'ds41f_wheel_sha256': WHEEL}}))
+    payload['execution']['admission_evidence'] = [{'path': str(failed), 'sha256': _sha(failed)}]
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('admission evidence reports FAIL' in problem for problem in problems)
+
+
+def test_admission_without_wheel_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    partial = tmp_path / 'partial-admission.json'
+    partial.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
+    payload['execution']['admission_evidence'] = [{'path': str(partial), 'sha256': _sha(partial)}]
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('binds a PASS status to the candidate identity and wheel' in problem for problem in problems)
 
 
 def test_tolerance_on_exact_receipt_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     workspace.receipt('checkpoint-inventory', edition, extra={'tolerance': {'value': 1}})
-    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('tolerance is not admissible' in problem for problem in problems)
 
@@ -388,7 +485,7 @@ def test_compatibility_failure_does_not_change_the_verdict(tmp_path, edition):
     payload = _all_pass(edition, workspace)
     workspace.receipt('fp8-reserved-code-mapping', edition, status='fail')
     receipt, problems = conformance.evaluate(
-        edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+        edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'conforms'
     assert receipt['adoption_eligible'] is True
@@ -400,17 +497,20 @@ def test_unknown_seam_and_duplicate_receipt_are_rejected(tmp_path, edition):
     payload = _all_pass(edition, workspace)
     unknown = tmp_path / 'unknown.json'
     unknown.write_text(json.dumps({
-        'schema': 'ds41f.seam-receipt.v1', 'seam': 'not-a-seam',
-        'semantic_edition': edition['edition'], 'execution_identity_sha256': IDENTITY,
-        'status': 'pass', 'tool': 'x', 'evidence': []}))
+        'schema': 'ds41f.seam-receipt.v2', 'seam': 'not-a-seam',
+        'semantic_edition': edition['edition'],
+        'semantic_edition_sha256': checker.sha256_file(EDITION),
+        'execution_identity_sha256': IDENTITY,
+        'execution_wheel_sha256': WHEEL,
+        'status': 'pass', 'result': {'ok': True}, 'tool': 'x', 'evidence': []}))
     payload['seam_receipts'].append(str(unknown))
-    _, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    _, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert any('unknown seam' in problem for problem in problems)
 
     workspace = Workspace(tmp_path / 'dup')
     payload = _all_pass(edition, workspace)
     payload['seam_receipts'].append(payload['seam_receipts'][0])
-    _, problems = conformance.evaluate(edition, 'c' * 64, payload,
+    _, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
                                        receipt_root=tmp_path / 'dup', evidence_root=tmp_path / 'dup')
     assert any('duplicate seam' in problem for problem in problems)
 
@@ -419,13 +519,13 @@ def test_wrong_profile_and_missing_wheel_are_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     payload['execution']['numerical_profile'] = 'flash-original-woa-v1'
-    _, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    _, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert any('numerical_profile differs' in problem for problem in problems)
 
     workspace = Workspace(tmp_path / 'nowheel')
     payload = _all_pass(edition, workspace)
     payload['execution']['wheel_sha256'] = ''
-    _, problems = conformance.evaluate(edition, 'c' * 64, payload,
+    _, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
                                        receipt_root=tmp_path / 'nowheel', evidence_root=tmp_path / 'nowheel')
     assert any('wheel_sha256' in problem for problem in problems)
 
@@ -442,7 +542,7 @@ def test_receipt_records_the_reference_arm(tmp_path, edition, ledger):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     receipt, problems = conformance.evaluate(
-        edition, 'c' * 64, payload, ledger=ledger, ledger_sha256='d' * 64,
+        edition, checker.sha256_file(EDITION), payload, ledger=ledger, ledger_sha256='d' * 64,
         receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['reference_arm']['id'] == ledger['current_arm']

@@ -49,7 +49,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--checkpoint', default=os.environ.get('DS41F_CHECKPOINT', DEFAULT_CHECKPOINT))
     parser.add_argument('--sparse', default=SP)
-    parser.add_argument('--out', default='artifacts/attention-output-projection-1017-official-reference-fixture.json')
+    parser.add_argument('--out', default='docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json')
     args = parser.parse_args()
 
     checkpoint = Path(args.checkpoint)
@@ -91,7 +91,7 @@ def main() -> int:
         'schema': 'ds41f.attention-output-projection-1017-official-reference-fixture.v1',
         'classification': 'official_reference_derived_independent_arithmetic_contract',
         'not_omlx_derived': True,
-        'purpose': 'Boundary 4 attention output projection with the Flash-1017 pre_woa act_quant; stop before Block/HC',
+        'purpose': 'Boundary 4 attention output projection from the official inverse-RoPE output with the Flash-1017 pre_woa act_quant; stop before Block/HC',
         'checkpoint': str(checkpoint),
         'authority': {
             'official_checkpoint_raw_bits': str(checkpoint),
@@ -136,7 +136,9 @@ def main() -> int:
             'world_size': 1,
         },
         'operation_contract': {
-            'order': 'apply_rotary_emb(o[..., -64:], inverse=True); o.view(B,S,8,-1); act_quant(o, 32, ue8m0, float32, inplace=True); grouped wo_a einsum; flatten; wo_b projection; STOP before Block/HC',
+            'scope': 'starts at the official inverse-RoPE output (grouped reshape); the candidate inverse RoPE is not executed or validated by this fixture or its native gate',
+            'input_boundary': 'inverse_rotary_output',
+            'order': 'input = official inverse-RoPE output (grouped reshape); act_quant(o, 32, ue8m0, float32, inplace=True); grouped wo_a einsum; flatten; wo_b projection; STOP before Block/HC',
             'pre_woa_contract': 'BF16 input/output; independent 32-feature E4M3 quantization; FP32 amax floor 1e-4; FP32 multiply by 1/448; bitwise ceil-log2; ties-to-even; signed zero preserved',
             'wo_a_contract': 'actual checkpoint is FP8; dequantize with F8_E8M0 32x32 scales to BF16, then grouped F32-accum einsum and BF16 output',
             'wo_b_contract': 'validated FP8 linear/GEMM contract over the flattened wo_a output',
@@ -155,6 +157,7 @@ def main() -> int:
             'does not validate Block, HC residual integration, MoE, Compressor/Indexer, logits, full layer, or full model correctness',
             'does not validate tensor-parallel all-reduce',
             'the pre_woa stage is the source-derived CPU oracle, not an executed official kernel',
+            'does not execute or validate the candidate inverse RoPE; the gate starts at the official inverse-RoPE output',
         ],
         'ok': True,
     }

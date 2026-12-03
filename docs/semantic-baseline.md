@@ -80,14 +80,15 @@ or `operation-affected` (the fixture operation includes a delta region and is no
 1017 gate until re-derived or replaced). Both coverage gaps were closed on
 2026-12-03:
 
-- the 1017 projection fixture (`fixture:attention-output-projection-1017`)
-  composes the unchanged inverse-RoPE/wo_a/wo_b stages with the pre_woa
-  `act_quant`; the native gate observes the pre_woa stage bit-exact and every
-  projection stage within tolerance;
+- the tracked 1017 projection fixture (`fixture:attention-output-projection-1017`)
+  starts at the official inverse-RoPE output and composes the unchanged wo_a/wo_b
+  stages with the pre_woa `act_quant`; the native gate observes the pre_woa stage
+  bit-exact and every in-scope projection stage within tolerance. The candidate
+  inverse RoPE is outside this gate;
 - the installed-indexer source gate (`tests/test_index_publication_1017.py`)
-  requires the index-key publication outside every `latent` guard and before the
-  shared read in both the official 1017 `Indexer.forward` and the installed oMLX
-  overlay.
+  requires a publication on both latent branches (one unconditional publication or
+  one in each branch) before the shared read, in both the official 1017
+  `Indexer.forward` and the installed oMLX overlay.
 
 The `coverage_gaps` records carry `status: closed`, the closing seam and the
 evidence. A receipt still reports them, and any future `open` gap blocks adoption.
@@ -145,22 +146,40 @@ arm: schema and seam policy, the runtime registration cross-check, the dependenc
 lock, the pinned fixture/gate hashes and, with `--checkpoint`, the official
 reference files. It does not execute model math.
 
-`check_semantic_conformance.py` consumes **gate-produced seam receipts**, not an
-operator's pass/fail declaration. Each seam receipt carries the seam id, the
-semantic edition, the candidate `execution_identity_sha256`, a status, the tool and
-a list of `{path, sha256}` evidence files. The tool verifies that every named file
-exists and hashes to the recorded value, and that the candidate's admission
-evidence names the same identity and wheel. A missing file, a hash drift, a receipt
-from another identity, a duplicate seam or a tolerance on an exact seam invalidates
-the input; no receipt is issued.
+`check_semantic_conformance.py` consumes **gate-produced seam receipts** (schema
+`ds41f.seam-receipt.v2`), not an operator's pass/fail declaration. Each receipt
+carries the seam id, the semantic-edition id **and file hash**, the candidate
+`execution_identity_sha256` **and wheel sha256**, a status, a structured `result`,
+the tool and a list of `{path, sha256}` evidence files. The tool verifies that
+every named file exists and hashes to the recorded value, derives each gate verdict
+from the evidence itself (`ok`, `status` or `gates`), and requires it to agree with
+the receipt. A missing file, a hash drift, an evidence verdict of `ok: false`, a
+receipt from another identity, edition or wheel, a duplicate seam or a tolerance on
+an exact seam invalidates the input; no receipt is issued. The gate result must be
+produced by the gate; the emitter below refuses a file with no derivable verdict.
+
+The admission evidence is structured JSON, not a text search: it must bind a
+`PASS` status to the exact candidate identity and wheel (for example the
+deployment-state record). A `FAIL` status or a missing field is refused.
+
+Gate scripts write a JSON result and the emitter builds the seam receipt:
+
+```sh
+python tools/emit_seam_receipt.py --seam pre-woa-act-quant \
+  --identity "$IDENTITY" --wheel "$WHEEL" --tool "<command>" \
+  --result gate-result.json --out seam-receipt.json
+```
 
 ```json
 {
-  "schema": "ds41f.seam-receipt.v1",
+  "schema": "ds41f.seam-receipt.v2",
   "seam": "pre-woa-act-quant",
   "semantic_edition": "flash-1017-sem-v1",
+  "semantic_edition_sha256": "<sha256 of the edition file>",
   "execution_identity_sha256": "<candidate identity>",
+  "execution_wheel_sha256": "<candidate wheel sha256>",
   "status": "pass",
+  "result": {"ok": true},
   "tool": "<command or tool id>",
   "evidence": [{"path": "artifacts/.../result.json", "sha256": "<sha256>"}],
   "non_claims": ["..."]
@@ -209,16 +228,20 @@ exact versions, so a new stack normally requires a new package build.
    seam instead of editing the tolerance.
 5. **Run the `invariant` and `distributional` gates.** Preserve the discrete state
    and sampling contracts.
-6. **Adopt only when the receipt is `adoption_eligible`.** Name the new arm from
-   `mtp_identity.inspect`'s `identity_sha256`, append it to the execution ledger,
-   attach the receipt, then measure the performance bridge described in the next
-   section. A failed candidate does not move the semantic edition.
+6. **Treat `adoption_eligible` as the semantic precondition, not the adoption
+   decision.** Do not append the candidate arm or move `current_arm` yet. With the
+   old arm still current, measure the performance bridge described in the next
+   section.
+7. **Decide, then update the ledger.** Only if the bridge passes the performance
+   policy: append the new arm, move `current_arm`, attach the receipt and publish
+   the new performance series. Otherwise keep the old arm current and retain the
+   rejected candidate as evidence.
 
 Decision rule, fixed before the measurement (see `adoption_policy` in the edition):
 
-| Receipt | Performance policy | Decision |
+| Semantic precondition | Performance policy | Final decision |
 | --- | --- | --- |
-| `adoption_eligible` | primary improvement above the noise band and all guardrails pass | adopt and append a ledger arm |
+| `adoption_eligible` | primary improvement above the noise band and all guardrails pass | adopt after the bridge; then append the arm and publish |
 | `adoption_eligible` | improvement inside the noise band, or TTFT/memory guardrail regression | do not adopt for performance; adopt only for an independent forcing reason (security, ABI, a required upstream capability) and record the cost |
 | `adoption_eligible` | primary metric slower | adopt only for a forcing reason and record the cost |
 | not `adoption_eligible` | any | reject; the semantic contract is not traded for speed |
@@ -231,8 +254,10 @@ to an old benchmark campaign as if it were a controlled A/B.
 ## Updating the performance baseline
 
 A new adopted arm gets a **new** performance series in the execution ledger. Every
-retained series is kept; none is overwritten. The decision inputs are fixed in
-`adoption_policy.performance` before measurement:
+retained series is kept; none is overwritten. The bridge is measured while the old
+arm is still current; the ledger is updated only after the performance policy
+passes. The decision inputs are fixed in `adoption_policy.performance` before
+measurement:
 
 - **Primary metric** — median end-to-end generation rate (completion tokens /
   generation seconds) on the standard 8K workload, repeated at 32K and 128K.

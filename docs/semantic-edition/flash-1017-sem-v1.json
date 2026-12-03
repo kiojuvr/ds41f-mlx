@@ -2,9 +2,10 @@
   "adoption_policy": {
     "correctness": {
       "conformance_tool": "tools/check_semantic_conformance.py",
-      "rule": "The adoption gate is adoption_eligible from the conformance receipt: evidence_verified=true, verdict=conforms and coverage_complete=true. No exact, specified, invariant or distributional failure is traded for performance."
+      "rule": "`adoption_eligible` is the semantic precondition for adoption; it does not by itself update the execution ledger or the current arm. No exact, specified, invariant or distributional failure is traded for performance."
     },
     "performance": {
+      "bridge_order": "Measure the bridge with the old arm still current. Do not append the candidate arm or move current_arm until the performance policy passes.",
       "combined_design": "A/B/C: B = platform-only arm (new platform, old code), C = platform plus new code; report B-A (platform), C-B (new code) and C-A (realized)",
       "guardrails": {
         "discrete_behavior": "no invariant seam failure",
@@ -15,7 +16,7 @@
       "minimum_effect": "the paired median improvement must exceed max(1%, 2 x the control arm's run-to-run spread)",
       "no_measurable_gain": "an effect inside the noise band is not an adoption reason; adopt only for an independent forcing reason (security, ABI, a required capability)",
       "primary_metric": "median end-to-end generation rate (completion tokens / generation seconds) over paired repetitions on the standard 8K workload",
-      "rebaseline": "publish a new performance series only after adoption; retain every previous series and record the bridge in the execution ledger",
+      "rebaseline": "After the bridge passes, append the new arm, move current_arm, attach the receipt and publish the new performance series; retain every previous series.",
       "repetitions": "3 alternating paired repetitions per arm; report median and min/max; a single run is not a decision",
       "single_change_design": "A/B: A = the current reference arm, B = the candidate with the single changed variable"
     },
@@ -128,12 +129,12 @@
       "closed_by": [
         "fixture:attention-output-projection-1017"
       ],
-      "closure": "The 1017 projection fixture composes the unchanged inverse-RoPE/wo_a/wo_b stages with the pre_woa act_quant; the native gate observes pre_woa bit-exact and all projection stages within tolerance.",
+      "closure": "The tracked 1017 projection fixture starts at the official inverse-RoPE output and composes pre_woa with the unchanged wo_a/wo_b stages; the native gate observes pre_woa bit-exact and all in-scope projection stages within tolerance. The candidate inverse RoPE is outside this gate.",
       "description": "The retained projection/subblock fixtures were derived from the original-Flash reference and omit the 1017 pre_woa act_quant. The added arithmetic is covered by pre-woa-act-quant, but no full official-reference projection fixture exists at e5decd76.",
       "evidence": [
+        "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
         "tools/run_official_attention_output_projection_1017_fixture.py",
-        "tools/run_native_attention_output_projection_1017_against_official_reference.py",
-        "artifacts/native-attention-output-projection-1017-official-reference-validation.json"
+        "tools/run_native_attention_output_projection_1017_against_official_reference.py"
       ],
       "id": "gap-attention-output-projection-1017",
       "resolution": "Re-derive the projection fixture against the 1017 reference, or add a bounded 1017-specific projection gate, before treating the full projection path as fixture-conformant.",
@@ -547,19 +548,19 @@
       },
       {
         "consumer": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
-        "consumer_sha256": "4a798c71be3ca5eb8ba9b5b1b7fd24abb2abdef08baacd9c07b95bdb4896360d",
+        "consumer_sha256": "114500bea05798b5dc7a8397cf2fdc98295b0e7befe1fff2c3e050c0a7243c3a",
         "delta_impact": "none",
-        "fixture": "artifacts/attention-output-projection-1017-official-reference-fixture.json",
-        "fixture_sha256": "fb8781f4f13e064beb182dadd84b806cb4f8b7a491389109e884ba1d90f205b0",
+        "fixture": "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+        "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
         "id": "fixture:attention-output-projection-1017",
-        "note": "Re-derived at the 1017 reference; composes the unchanged inverse-RoPE/wo_a/wo_b stages with the pre_woa act_quant and validates the production pre_woa primitive plus the native projection path.",
+        "note": "Tracked 1017 projection fixture. Input is the official inverse-RoPE output (grouped reshape); the gate covers pre_woa and the projection stages, not the candidate inverse RoPE.",
         "predeclared_tolerance": {
           "final_max_bf16_ulp_lte": 1,
           "intermediate_max_bf16_ulp_lte": 1,
           "pre_woa_max_bf16_ulp_lte": 0
         },
         "recorder": "tools/run_official_attention_output_projection_1017_fixture.py",
-        "recorder_sha256": "184ef933c409b1e3e4dd06207d2de92d2d3ef07079a9a7da2f64c60191f628ce",
+        "recorder_sha256": "3a033712d958d53e59926b50b68755cda6b9e855e1e7cce7e51219355e8835ba",
         "reference_revision": "flash-1017-e5decd76",
         "required_for_conformance": true
       }

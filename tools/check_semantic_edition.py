@@ -73,6 +73,31 @@ def load(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text())
 
 
+def derive_result_ok(document: Any) -> bool | None:
+    """Derive a gate verdict from a structured result document.
+
+    The accepted shapes are a boolean top-level ``ok``, a ``status`` of PASS/FAIL
+    (or OK), or a ``gates`` mapping of booleans.  A document that exposes none of
+    them is not a gate result and is refused by the conformance gate.
+    """
+    if not isinstance(document, dict):
+        return None
+    ok = document.get('ok')
+    if isinstance(ok, bool):
+        return ok
+    status = document.get('status')
+    if isinstance(status, str):
+        normalized = status.strip().upper()
+        if normalized in {'PASS', 'OK'}:
+            return True
+        if normalized == 'FAIL':
+            return False
+    gates = document.get('gates')
+    if isinstance(gates, dict) and gates and all(isinstance(value, bool) for value in gates.values()):
+        return all(gates.values())
+    return None
+
+
 def ledger_path(edition: dict[str, Any], edition_file: str | Path) -> Path:
     relative = edition.get('execution_ledger')
     if not isinstance(relative, str) or not relative.strip():

@@ -19,6 +19,8 @@ mutation/admission probes against a live or already qualified environment.
 - `check_semantic_conformance.py`: verify gate-produced seam receipts and their
   hashed evidence, then issue the conformance receipt with `adoption_eligible`;
   it does not run gates or accept declared statuses.
+- `emit_seam_receipt.py`: derive a `ds41f.seam-receipt.v2` from gate result JSON
+  documents, pinning the semantic-edition hash and candidate wheel; no gate execution.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,
@@ -46,11 +48,13 @@ inherit their historical results as current qualification.
 
 ## Numerical and retained reproduction tools
 
-`run_official_attention_output_projection_1017_fixture.py` regenerates the 1017
-projection fixture (unchanged projection stages composed with the pre_woa
-`act_quant`); `run_native_attention_output_projection_1017_against_official_reference.py`
-validates the production pre_woa primitive plus the native projection path. Both
-are bounded artifacts, not serving entry points.
+`run_official_attention_output_projection_1017_fixture.py` regenerates the tracked
+1017 projection fixture (post-inverse-RoPE input, pre_woa `act_quant`, unchanged
+projection stages); `run_native_attention_output_projection_1017_against_official_reference.py`
+validates the production pre_woa primitive plus the native projection path.
+`check_index_publication_1017.py` verifies the 1017 index-key publication in the
+official source and the installed overlay on both latent branches. These are
+bounded artifacts, not serving entry points.
 
 `run_official_*_fixture.py`, `run_native_*`, `check_boundary*`, and the M4 same-input
 and source-derived validation tools retain independent numerical/reference value.

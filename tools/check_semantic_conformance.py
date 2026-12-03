@@ -24,7 +24,7 @@ from tools import check_semantic_edition as edition_checker  # noqa: E402
 
 DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 INPUT_SCHEMA = 'ds41f.semantic-conformance-input.v1'
-SEAM_RECEIPT_SCHEMA = 'ds41f.seam-receipt.v1'
+SEAM_RECEIPT_SCHEMA = 'ds41f.seam-receipt.v2'
 RECEIPT_SCHEMA = 'ds41f.semantic-conformance.v1'
 STATUSES = {'pass', 'fail', 'not_run'}
 REQUIRED_EXECUTION = (
@@ -74,11 +74,54 @@ def _verify_evidence(entries: Any, root: Path, label: str, problems: list[str]) 
     return checked
 
 
+def _admission_errors(entries: Any, root: Path, identity: str | None, wheel: str | None,
+                     problems: list[str]) -> None:
+    """Require structured admission evidence with a PASS status and exact identity/wheel."""
+    qualified = False
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
+            continue
+        path = _resolve(entry['path'], root)
+        try:
+            document = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            problems.append(f'admission evidence must be JSON: {entry["path"]}')
+            continue
+        statuses: list[str] = []
+        found_identity = False
+        found_wheel = False
+
+        def walk(node: Any) -> None:
+            nonlocal found_identity, found_wheel
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == 'status' and isinstance(value, str):
+                        statuses.append(value.strip().upper())
+                    if key == 'identity_sha256' and value == identity:
+                        found_identity = True
+                    if key in {'wheel_sha256', 'ds41f_wheel_sha256'} and value == wheel:
+                        found_wheel = True
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(document)
+        if found_identity and found_wheel:
+            if 'FAIL' in statuses:
+                problems.append(f'admission evidence reports FAIL: {entry["path"]}')
+            elif any(status in {'PASS', 'OK'} for status in statuses):
+                qualified = True
+    if not qualified:
+        problems.append('no admission evidence binds a PASS status to the candidate identity and wheel')
+
+
 def _load_seam_receipts(
     payload: dict[str, Any],
     seams: dict[str, dict[str, Any]],
     execution: dict[str, Any],
     edition: dict[str, Any],
+    edition_sha256: str,
     receipt_root: Path,
     evidence_root: Path,
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -115,18 +158,49 @@ def _load_seam_receipts(
         seen.add(sid)
         if document.get('semantic_edition') != edition.get('edition'):
             problems.append(f'{label}: semantic_edition differs from the edition')
+        if document.get('semantic_edition_sha256') != edition_sha256:
+            problems.append(f'{label}: semantic_edition_sha256 differs from the edition file')
         if document.get('execution_identity_sha256') != execution.get('identity_sha256'):
             problems.append(f'{label}: execution identity differs from the candidate')
+        if document.get('execution_wheel_sha256') != execution.get('wheel_sha256'):
+            problems.append(f'{label}: execution wheel differs from the candidate')
+        result = document.get('result')
+        if not isinstance(result, dict) or not isinstance(result.get('ok'), bool):
+            problems.append(f'{label}: result.ok is required')
+            result = None
         status = document.get('status')
         if status not in STATUSES:
             problems.append(f'{label}: status must be pass, fail or not_run')
             continue
+        if status in {'pass', 'fail'} and result is not None:
+            if (status == 'pass') != result['ok']:
+                problems.append(f'{label}: status and result.ok disagree')
         if not str(document.get('tool', '')).strip():
             problems.append(f'{label}: tool is missing')
+        evidence = document.get('evidence')
         if status != 'not_run':
-            _verify_evidence(document.get('evidence'), evidence_root, label, problems)
-        elif document.get('evidence'):
-            _verify_evidence(document.get('evidence'), evidence_root, label, problems)
+            if not isinstance(evidence, list) or not evidence:
+                problems.append(f'{label}: evidence must be a non-empty list')
+            else:
+                _verify_evidence(evidence, evidence_root, label, problems)
+                for item in evidence:
+                    if not isinstance(item, dict) or not isinstance(item.get('path'), str):
+                        continue
+                    resolved = _resolve(item['path'], evidence_root)
+                    if not resolved.exists():
+                        continue
+                    try:
+                        evidence_document = json.loads(resolved.read_text())
+                    except json.JSONDecodeError:
+                        problems.append(f'{label}: evidence is not JSON: {item["path"]}')
+                        continue
+                    derived = edition_checker.derive_result_ok(evidence_document)
+                    if derived is None:
+                        problems.append(f'{label}: evidence has no derivable ok/status/gates: {item["path"]}')
+                    elif result is not None and derived != result['ok']:
+                        problems.append(f'{label}: evidence verdict disagrees with the seam receipt: {item["path"]}')
+        elif evidence:
+            _verify_evidence(evidence, evidence_root, label, problems)
         if seams[sid].get('kind') in SEMANTIC_KINDS and 'tolerance' in document:
             problems.append(f'{label}: a tolerance is not admissible for a {seams[sid].get("kind")} seam')
         loaded.append({
@@ -197,22 +271,15 @@ def evaluate(
         problems.append('execution.numerical_profile differs from the edition')
     if not isinstance(execution.get('overlays'), list) or not execution.get('overlays'):
         problems.append('execution.overlays must be a non-empty list')
-    admission_text = ''
     admission = execution.get('admission_evidence')
     if _verify_evidence(admission, evidence_root, 'execution.admission_evidence', problems) == 0:
         problems.append('execution.admission_evidence has no verified file')
     else:
-        for entry in admission:
-            resolved = _resolve(entry['path'], evidence_root)
-            admission_text += resolved.read_text(errors='replace')
-        identity = execution.get('identity_sha256')
-        wheel = execution.get('wheel_sha256')
-        if identity and identity not in admission_text:
-            problems.append('admission evidence does not contain the candidate identity')
-        if wheel and wheel not in admission_text:
-            problems.append('admission evidence does not contain the candidate wheel sha256')
+        _admission_errors(admission, evidence_root, execution.get('identity_sha256'),
+                          execution.get('wheel_sha256'), problems)
 
-    loaded, receipt_problems = _load_seam_receipts(payload, seams, execution, edition, receipt_root, evidence_root)
+    loaded, receipt_problems = _load_seam_receipts(
+        payload, seams, execution, edition, edition_sha256, receipt_root, evidence_root)
     problems.extend(receipt_problems)
     by_seam = {row['seam']: row for row in loaded}
 
