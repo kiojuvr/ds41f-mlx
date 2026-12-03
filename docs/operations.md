@@ -45,6 +45,18 @@ Runtime+oMLX rollback archive is retained at
 `/Volumes/SDXC-512/ds41f-1017-wpv1-rollback-20261202T151726Z/`, and the Runtime
 is left running on `127.0.0.1:8000` with 355 pipeline evals / 0 failures after
 two real requests.
+The [authorized capacity-freeze deployment](../artifacts/production-capacity-freeze-20261203T003817Z/report.md)
+then installed Runtime source **`fa0eee4`** (ds41f wheel only): the oMLX head,
+checkpoint, numerics, Recipe, native GLM, dependencies and the `1c2c5c38…`
+identity are unchanged. A loaded Runtime now caches and freezes the admitted
+checkpoint capacity document before model load, so a later loss of checkpoint
+file access no longer turns `/health`, `/v1/models` or requests into 500;
+startup admission still needs live access. The live gate made `config.json`
+unreadable (mode 000) on the model-ready process and received 200 from health,
+models and a Chat request, then restored the file mode and verified the content
+hash. The ds41f-only rollback archive is retained at
+`/Volumes/SDXC-512/ds41f-1017-capacity-freeze-rollback-20261203T003817Z/`, and
+the Runtime is left running on `127.0.0.1:8000` with 0 pipeline failures.
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.
