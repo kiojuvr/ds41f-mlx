@@ -383,11 +383,17 @@
         "delta_impact": "none",
         "execution_source": "installed_wheel",
         "fixture": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json",
-        "fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
+        "fixture_revision": "old fixture d058229d27e6ecac regenerated with the current reference helpers; incorporates 2e107d65 routed Expert FP8 activation boundary and 72736681 HC post residual axis; old fixture archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json",
+        "fixture_sha256": "f3ac2e8d6c3ddc9d544f17d13a73c84d13ac9ebe3ba90cf9a61c1ea9cbb58193",
         "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
         "gate_command": "{python} tools/run_common_gate.py --seam fixture:hc-ffn-moe-subblock --out {result}",
         "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:hc-ffn-moe-subblock",
+        "non_claims": [
+          "bounded stage fixture; not full-model semantics",
+          "old fixtured expected values predate 2e107d65 and 72736681",
+          "does not by itself establish categorical or trajectory equality"
+        ],
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
           "f32_max_abs_lte": 0.001,
@@ -668,7 +674,7 @@
       "bounded stage fixtures; not full-model semantics",
       "they do not by themselves establish categorical or trajectory equality"
     ],
-    "reference_revision": "per-member (original-flash-4e9ae236 for legacy members; flash-1017-e5decd76 for the 1017 projection)",
+    "reference_revision": "per-member (original-flash-4e9ae236 for legacy members; flash-1017-e5decd76 for the 1017 projection); hc-ffn-moe-subblock regenerated with the current reference helpers (2e107d65, 72736681)",
     "required_for_conformance": true,
     "tolerance_policy": "Each fixture is the oracle; its consumer tool declares the bounded comparison (BF16 ULP / F32 absolute / discrete equality). Both the fixture and the consumer tool are hash-pinned: a change to either is an oracle change and requires an edition review, never a tolerance widening."
   },
