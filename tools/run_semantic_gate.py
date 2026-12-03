@@ -143,6 +143,8 @@ def run(
     ok = status == 'pass'
     info = seams[seam]
     fixture = info.get('fixture')
+    if info.get('checkpoint') and not Path(str(info['checkpoint'])).exists():
+        raise ValueError(f"registered fixture checkpoint is missing: {info['checkpoint']}")
     if fixture:
         fixture_path = ROOT / fixture
         expected_fixture_sha = info.get('fixture_sha256')

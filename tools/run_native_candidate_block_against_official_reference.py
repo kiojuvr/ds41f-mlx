@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse,hashlib,json,sys
+import argparse,hashlib,json,os,sys
 from pathlib import Path
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]

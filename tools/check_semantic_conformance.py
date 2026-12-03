@@ -287,6 +287,12 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
             consumer = (ROOT / consumer).resolve()
             if not consumer.exists() or edition_checker.sha256_file(consumer) != seam.get('consumer_sha256'):
                 problems.append('common gate consumer bytes differ from the edition')
+            expected_checkpoint = seam.get('checkpoint')
+            if expected_checkpoint:
+                if detail.get('fixture_checkpoint') != expected_checkpoint:
+                    problems.append('common gate fixture checkpoint differs from the edition')
+                if not Path(expected_checkpoint).exists():
+                    problems.append('registered fixture checkpoint is missing')
             if detail.get('consumer_sha256') != seam.get('consumer_sha256'):
                 problems.append('common gate consumer hash differs from the edition')
             exit_code = detail.get('consumer_exit_code')

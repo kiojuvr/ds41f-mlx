@@ -106,10 +106,13 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
         for stale in (raw, sidecar):
             if stale.exists():
                 stale.unlink()
-        completed = subprocess.run(
-            [sys.executable, str(ROOT / 'tools/run_fixture_consumer.py'), str(consumer),
-             str(raw), str(fixture_path)],
-            cwd=ROOT, capture_output=True, text=True)
+        checkpoint = info.get('checkpoint')
+        consumer_source = consumer.read_text()
+        wrapper_args = [sys.executable, str(ROOT / 'tools/run_fixture_consumer.py'),
+                        str(consumer), str(raw), str(fixture_path)]
+        if checkpoint and '--checkpoint' in consumer_source:
+            wrapper_args.append(str(checkpoint))
+        completed = subprocess.run(wrapper_args, cwd=ROOT, capture_output=True, text=True)
         if not raw.exists():
             raise ValueError(f'consumer did not write a result: {consumer} ({completed.stderr[-500:]})')
         consumer_document = json.loads(raw.read_text())
@@ -129,6 +132,7 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
                 'fixture': str(fixture_path.resolve()),
                 'fixture_sha256': _sha(fixture_path),
                 'consumer_exit_code': consumer_exit,
+                'fixture_checkpoint': checkpoint if checkpoint and '--checkpoint' in consumer_source else None,
                 'consumer_ok': bool(consumer_ok),
                 'consumer_result': str(raw),
                 'consumer_result_sha256': _sha(raw),
@@ -142,8 +146,11 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
         xml = result_path.with_suffix('.junit.xml')
         if xml.exists():
             xml.unlink()
+        test_env = dict(os.environ)
+        test_env.pop('DS41F_CANDIDATE_GATE', None)
         completed = subprocess.run([sys.executable, '-m', 'pytest', node, '-q',
-                                    f'--junitxml={xml}'], cwd=ROOT, capture_output=True, text=True)
+                                    f'--junitxml={xml}'], cwd=ROOT, capture_output=True,
+                                   text=True, env=test_env)
         status = _pytest_status(xml)
         head = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
                               capture_output=True, text=True).stdout.strip() or None

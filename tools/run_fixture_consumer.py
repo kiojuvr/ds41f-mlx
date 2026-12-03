@@ -17,11 +17,12 @@ from pathlib import Path
 
 
 def main() -> int:
-    if len(sys.argv) not in (3, 4):
-        print('usage: run_fixture_consumer.py <consumer> <out> [reference]')
+    if len(sys.argv) not in (3, 4, 5):
+        print('usage: run_fixture_consumer.py <consumer> <out> [reference] [checkpoint]')
         return 2
     consumer, out = sys.argv[1], sys.argv[2]
-    reference = sys.argv[3] if len(sys.argv) == 4 else None
+    reference = sys.argv[3] if len(sys.argv) >= 4 else None
+    checkpoint = sys.argv[4] if len(sys.argv) == 5 else None
     import ds41f_mlx
 
     origin = Path(ds41f_mlx.__file__).resolve()
@@ -35,6 +36,8 @@ def main() -> int:
     sys.argv = [consumer, '--out', out]
     if reference:
         sys.argv += ['--reference', reference]
+    if checkpoint:
+        sys.argv += ['--checkpoint', checkpoint]
     runpy.run_path(consumer, run_name='__main__')
     return 0
 

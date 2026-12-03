@@ -245,6 +245,7 @@ class Workspace:
                     'consumer_site': '/tmp/fake/site-packages',
                     'fixture': str(fixture_path) if fixture_path else None,
                     'fixture_sha256': _sha(fixture_path) if fixture_path and fixture_path.exists() else None,
+                    'fixture_checkpoint': seam_info.get('checkpoint'),
                     'consumer_exit_code': 0 if ok else 1,
                     'consumer_ok': ok,
                 }

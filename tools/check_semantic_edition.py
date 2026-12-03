@@ -201,6 +201,7 @@ def expand_seams(edition: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 'expected_testcases': member.get('expected_testcases'),
                 'fixture_sha256': member.get('fixture_sha256'),
                 'consumer_sha256': member.get('consumer_sha256'),
+                'checkpoint': member.get('checkpoint'),
             }
     return seams
 
