@@ -212,6 +212,15 @@ def _pytest_junit_errors(path: Path, node: str, status: Any, exit_code: Any,
             return name == test or name.startswith(test + '[') or name.startswith(test + ' ')
         if not any(in_module(case) and named(case) for case in testcases):
             problems.append('JUnit has no testcase for the registered test')
+    testcase_counts = common_gate._pytest_testcase_counts(path)
+    suite_counts = common_gate._pytest_suite_counts(path)
+    if testcase_counts is None or suite_counts is None:
+        problems.append('common gate JUnit counts cannot be computed')
+    else:
+        if suite_counts != testcase_counts:
+            problems.append('JUnit suite aggregates contradict testcase results')
+        if counts != testcase_counts:
+            problems.append('declared JUnit counts differ from testcase results')
     if expected is not None:
         names = [case.get('name', '') for case in testcases if in_module(case)]
         if len(names) != len(set(names)):
@@ -265,6 +274,23 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
         consumer_site = detail.get('consumer_site')
         if not isinstance(consumer_origin, str) or not isinstance(consumer_site, str) or not consumer_origin.startswith(consumer_site):
             problems.append('common gate consumer origin is missing or outside site-packages')
+        fixture = seam.get('fixture')
+        fixture_sha256 = seam.get('fixture_sha256')
+        if fixture:
+            expected_fixture = (ROOT / fixture).resolve()
+            if not isinstance(detail.get('fixture'), str) or Path(detail['fixture']).resolve() != expected_fixture:
+                problems.append(f'common gate fixture {detail.get("fixture")!r} is not {str(expected_fixture)!r}')
+            if detail.get('fixture_sha256') != fixture_sha256:
+                problems.append('common gate fixture hash differs from the edition')
+            if not expected_fixture.exists() or edition_checker.sha256_file(expected_fixture) != fixture_sha256:
+                problems.append('registered fixture bytes differ from the edition hash')
+            exit_code = detail.get('consumer_exit_code')
+            if not isinstance(exit_code, int):
+                problems.append('common gate consumer exit code is missing')
+            elif document.get('status') == 'pass' and exit_code != 0:
+                problems.append('common gate consumer exit code disagrees with PASS')
+            if detail.get('consumer_ok') is not document.get('ok'):
+                problems.append('common gate consumer verdict disagrees with the gate status')
         consumer_result = detail.get('consumer_result')
         consumer_sha256 = detail.get('consumer_result_sha256')
         if not isinstance(consumer_result, str) or not isinstance(consumer_sha256, str):
@@ -310,7 +336,7 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
                     problems.append(
                         f'common gate JUnit status {junit_status!r} is not {document.get("status")!r}')
                 try:
-                    counts = common_gate._pytest_counts(junit_path)
+                    counts = common_gate._pytest_testcase_counts(junit_path)
                 except Exception:
                     counts = None
                 if counts != detail.get('counts'):

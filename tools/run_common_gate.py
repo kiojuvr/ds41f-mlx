@@ -38,7 +38,23 @@ def _derive(document: Any) -> bool | None:
     return edition_checker.derive_gate_verdict(document)
 
 
-def _pytest_counts(xml_path: Path) -> dict[str, int] | None:
+def _pytest_testcase_counts(xml_path: Path) -> dict[str, int] | None:
+    if not xml_path.exists():
+        return None
+    root = ET.parse(xml_path).getroot()
+    counts = {'tests': 0, 'skipped': 0, 'failures': 0, 'errors': 0}
+    for case in root.iter('testcase'):
+        counts['tests'] += 1
+        if case.find('failure') is not None:
+            counts['failures'] += 1
+        elif case.find('error') is not None:
+            counts['errors'] += 1
+        elif case.find('skipped') is not None:
+            counts['skipped'] += 1
+    return counts
+
+
+def _pytest_suite_counts(xml_path: Path) -> dict[str, int] | None:
     if not xml_path.exists():
         return None
     root = ET.parse(xml_path).getroot()
@@ -51,8 +67,8 @@ def _pytest_counts(xml_path: Path) -> dict[str, int] | None:
 
 
 def _pytest_status(xml_path: Path) -> str:
-    """Read the JUnit XML; failures/errors outrank skips, which are not_run."""
-    counts = _pytest_counts(xml_path)
+    """Read the JUnit testcases; failures/errors outrank skips, which are not_run."""
+    counts = _pytest_testcase_counts(xml_path)
     if counts is None:
         return 'fail'
     if counts['failures'] or counts['errors']:
@@ -79,27 +95,40 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
         if not consumer:
             raise ValueError(f'fixture seam has no consumer: {seam}')
         consumer = ROOT / consumer
+        fixture = info.get('fixture')
+        if not fixture:
+            raise ValueError(f'fixture seam has no registered fixture: {seam}')
+        fixture_path = ROOT / fixture
+        if not fixture_path.exists():
+            raise ValueError(f'registered fixture is missing: {fixture}')
         raw = result_path.with_suffix('.consumer.json')
         sidecar = Path(str(raw) + '.origin.json')
         for stale in (raw, sidecar):
             if stale.exists():
                 stale.unlink()
         completed = subprocess.run(
-            [sys.executable, str(ROOT / 'tools/run_fixture_consumer.py'), str(consumer), str(raw)],
+            [sys.executable, str(ROOT / 'tools/run_fixture_consumer.py'), str(consumer),
+             str(raw), str(fixture_path)],
             cwd=ROOT, capture_output=True, text=True)
         if not raw.exists():
             raise ValueError(f'consumer did not write a result: {consumer} ({completed.stderr[-500:]})')
         consumer_document = json.loads(raw.read_text())
-        ok = _derive(consumer_document)
-        if ok is None:
+        consumer_ok = _derive(consumer_document)
+        if consumer_ok is None:
             raise ValueError(f'consumer result has no verdict: {consumer}')
+        consumer_exit = completed.returncode
+        status = 'pass' if (consumer_ok is True and consumer_exit == 0) else 'fail'
         origin_document = json.loads(sidecar.read_text()) if sidecar.exists() else {}
         document.update({
-            'ok': ok,
-            'status': 'pass' if ok else 'fail',
+            'ok': status == 'pass',
+            'status': status,
             'kind': 'fixture',
             'detail': {
                 'consumer': str(consumer),
+                'fixture': str(fixture_path.resolve()),
+                'fixture_sha256': _sha(fixture_path),
+                'consumer_exit_code': consumer_exit,
+                'consumer_ok': bool(consumer_ok),
                 'consumer_result': str(raw),
                 'consumer_result_sha256': _sha(raw),
                 'consumer_schema': consumer_document.get('schema'),
@@ -128,7 +157,8 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
                 'exit_code': completed.returncode,
                 'junit': str(xml),
                 'junit_sha256': _sha(xml) if xml.exists() else None,
-                'counts': _pytest_counts(xml),
+                'counts': _pytest_testcase_counts(xml),
+                'suite_counts': _pytest_suite_counts(xml),
                 'source_head': head,
                 'source_dirty': dirty,
                 'stdout_tail': completed.stdout[-2000:],

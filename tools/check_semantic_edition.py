@@ -199,6 +199,7 @@ def expand_seams(edition: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 'gate_result_schema': member.get('gate_result_schema'),
                 'execution_source': member.get('execution_source'),
                 'expected_testcases': member.get('expected_testcases'),
+                'fixture_sha256': member.get('fixture_sha256'),
             }
     return seams
 

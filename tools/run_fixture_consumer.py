@@ -17,10 +17,11 @@ from pathlib import Path
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print('usage: run_fixture_consumer.py <consumer> <out>')
+    if len(sys.argv) not in (3, 4):
+        print('usage: run_fixture_consumer.py <consumer> <out> [reference]')
         return 2
     consumer, out = sys.argv[1], sys.argv[2]
+    reference = sys.argv[3] if len(sys.argv) == 4 else None
     import ds41f_mlx
 
     origin = Path(ds41f_mlx.__file__).resolve()
@@ -32,6 +33,8 @@ def main() -> int:
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps({'import_origin': str(origin), 'import_site': str(site)}))
     sys.argv = [consumer, '--out', out]
+    if reference:
+        sys.argv += ['--reference', reference]
     runpy.run_path(consumer, run_name='__main__')
     return 0
 

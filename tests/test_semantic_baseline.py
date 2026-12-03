@@ -235,12 +235,17 @@ class Workspace:
                 consumer_result = self._file(f'consumer-{seam.replace(":", "_")}.json',
                                              json.dumps({'ok': ok}))
                 raw_document['kind'] = 'fixture'
+                fixture_path = (ROOT / seam_info['fixture']).resolve() if seam_info.get('fixture') else None
                 raw_document['detail'] = {
                     'consumer': str((ROOT / seam_info['consumer']).resolve()) if seam_info.get('consumer') else '',
                     'consumer_result': str(consumer_result),
                     'consumer_result_sha256': _sha(consumer_result),
                     'consumer_origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
                     'consumer_site': '/tmp/fake/site-packages',
+                    'fixture': str(fixture_path) if fixture_path else None,
+                    'fixture_sha256': _sha(fixture_path) if fixture_path and fixture_path.exists() else None,
+                    'consumer_exit_code': 0 if ok else 1,
+                    'consumer_ok': ok,
                 }
             else:
                 node = seam_info.get('gate_node') or ''
@@ -562,6 +567,73 @@ def test_raw_gate_result_schema_mismatch_is_rejected(tmp_path, edition):
                                              receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('raw gate result schema' in problem for problem in problems)
+
+
+def test_junit_testcase_failures_cannot_be_hidden_by_suite_counts(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-sinkhorn-order'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    node = checker.expand_seams(edition)[seam]['gate_node']
+    file_part, _, test_name = node.partition('::')
+    module = file_part.replace('/', '.').removesuffix('.py')
+    expected = checker.expand_seams(edition)[seam]['expected_testcases']
+    cases = ''.join(
+        f'<testcase classname="{module}" name="{name}"><failure message="failed"/></testcase>'
+        for name in expected)
+    bad = tmp_path / 'all-failed.xml'
+    bad.write_text(
+        f'<testsuites><testsuite tests="{len(expected)}" skipped="0" failures="0" errors="0">'
+        f'{cases}</testsuite></testsuites>')
+    raw_document['detail']['junit'] = str(bad)
+    raw_document['detail']['junit_sha256'] = _sha(bad)
+    raw_document['detail']['counts'] = {'tests': len(expected), 'skipped': 0, 'failures': 0, 'errors': 0}
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'all-failed-envelope.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('suite aggregates contradict testcase results' in problem for problem in problems)
+
+
+def test_fixture_consumer_exit_code_must_agree(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'fixture:rmsnorm'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document['detail']['consumer_exit_code'] = 1
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'exit-mismatch-envelope.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('consumer exit code disagrees with PASS' in problem for problem in problems)
+
+
+def test_fixture_must_match_the_registered_file(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'fixture:rmsnorm'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document['detail']['fixture_sha256'] = 'd' * 64
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'fixture-mismatch-envelope.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('fixture hash differs from the edition' in problem for problem in problems)
 
 
 def test_parametrized_gate_requires_the_full_testcase_set(tmp_path, edition):

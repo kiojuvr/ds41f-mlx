@@ -135,6 +135,19 @@ def run(
     if status is None:
         raise ValueError(f'gate result has no derivable verdict: {result_file}')
     ok = status == 'pass'
+    info = seams[seam]
+    fixture = info.get('fixture')
+    if fixture:
+        fixture_path = ROOT / fixture
+        expected_fixture_sha = info.get('fixture_sha256')
+        if not fixture_path.exists():
+            raise ValueError(f'registered fixture is missing: {fixture}')
+        if expected_fixture_sha and edition_checker.sha256_file(fixture_path) != expected_fixture_sha:
+            raise ValueError(f'registered fixture bytes differ from the edition: {fixture}')
+        if 'fixture_sha256' in document and document.get('fixture_sha256') != expected_fixture_sha:
+            raise ValueError('gate result fixture hash differs from the edition')
+        if 'fixture' in document and Path(str(document.get('fixture'))).resolve() != fixture_path.resolve():
+            raise ValueError('gate result fixture differs from the edition')
     if status != 'not_run' and (completed.returncode == 0) != ok:
         raise ValueError(
             f'gate exit code {completed.returncode} disagrees with the result verdict {status}')

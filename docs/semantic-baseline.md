@@ -206,24 +206,31 @@ required seam must register a `gate_command`; the edition checker enforces it.
 
 The runner sets `DS41F_CANDIDATE_GATE=1` for the gate command. Fixture consumers
 run behind `run_fixture_consumer.py`, which imports the installed `ds41f_mlx` first,
-requires it under the candidate site-packages and records the origin; the
-conformance re-checks the consumer origin and the consumer result hash and verdict.
-The conformance tool also re-checks the raw result's seam, kind and registered
-consumer or node, so one common-gate PASS cannot be reused for another seam.
-Common results declare their `execution_source`: `installed_wheel` for the fixture
-and direct gates, `source_test` for the pytest nodes (the conftest requires the
-worktree).
+requires it under the candidate site-packages and records the origin. The adapter
+passes the registered fixture explicitly (`--reference`) and records the fixture
+path, its SHA-256 and the consumer exit code. The runner and conformance both
+require the fixture bytes to match the edition, and the consumer exit code and JSON
+verdict to agree with the gate status; a child that writes PASS then exits nonzero
+is a failure, and a PASS result cannot name another fixture. The conformance also
+re-checks the consumer origin, result hash and verdict, raw seam, kind and
+registered consumer or node, so one common-gate PASS cannot be reused for another
+seam. Common results declare their `execution_source`: `installed_wheel` for the
+fixture and direct gates, `source_test` for the pytest nodes (the conftest requires
+the worktree).
 
-pytest gates retain the JUnit XML with its SHA-256. The conformance re-reads the
-XML, requires the exact registered `expected_testcases` set (missing, duplicate or
-extra cases fail), checks the child exit code, re-derives the verdict, lets failures
-and errors outrank skips, and maps a skipped or unexecuted required case to
-`not_run`. A source test is accepted only when its worktree HEAD equals the
-candidate install's source commit and the worktree is clean; otherwise it is not
-adoption evidence. The projection gate asserts its `ds41f_mlx` import origin. The
-Exp(1) gate executes the MLX Exp(1) primitive check in the candidate runtime and
-writes a fresh result; the candidate sampler integration is a separate
-`test_generation_sampler_authority.py` evidence, not this primitive gate.
+pytest gates retain the JUnit XML with its SHA-256. Counts are derived from the
+`<testcase>` children, not the suite summary: a suite whose aggregate contradicts
+its testcases is rejected, so a failures="0" summary cannot hide failed cases. The
+conformance re-reads the XML, requires the exact registered `expected_testcases`
+set (missing, duplicate or extra cases fail), checks the child exit code, re-derives
+the verdict, lets failures and errors outrank skips, and maps a skipped or
+unexecuted required case to `not_run`. A source test is accepted only when its
+worktree HEAD equals the candidate install's source commit and the worktree is
+clean; otherwise it is not adoption evidence. The projection gate asserts its
+`ds41f_mlx` import origin. The Exp(1) gate executes the MLX Exp(1) primitive check
+in the candidate runtime and writes a fresh result; the candidate sampler
+integration is a separate `test_generation_sampler_authority.py` evidence, not this
+primitive gate.
 
 ```sh
 python tools/run_semantic_gate.py --seam indexer-index-k-publication \

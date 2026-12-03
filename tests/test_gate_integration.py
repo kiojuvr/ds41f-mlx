@@ -187,13 +187,21 @@ def test_runner_refuses_a_seam_without_a_registered_command(tmp_path):
 
 def test_pytest_skipped_required_case_is_not_run(tmp_path):
     xml = tmp_path / 'junit.xml'
-    xml.write_text('<testsuites><testsuite tests="1" skipped="1" failures="0" errors="0"/></testsuites>')
+    xml.write_text('<testsuites><testsuite tests="1" skipped="1" failures="0" errors="0">'
+                   '<testcase classname="tests.test_x" name="test_a"><skipped/></testcase>'
+                   '</testsuite></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'not_run'
-    xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0"/></testsuites>')
+    xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0">'
+                   '<testcase classname="tests.test_x" name="test_a"/></testsuite></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'pass'
-    xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="1" errors="0"/></testsuites>')
+    xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="1" errors="0">'
+                   '<testcase classname="tests.test_x" name="test_a"><failure/></testcase>'
+                   '</testsuite></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'fail'
-    xml.write_text('<testsuites><testsuite tests="2" skipped="1" failures="1" errors="0"/></testsuites>')
+    xml.write_text('<testsuites><testsuite tests="2" skipped="1" failures="1" errors="0">'
+                   '<testcase classname="tests.test_x" name="test_a"><failure/></testcase>'
+                   '<testcase classname="tests.test_x" name="test_b"><skipped/></testcase>'
+                   '</testsuite></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'fail'
     xml.write_text('<testsuites><testsuite tests="0" skipped="0" failures="0" errors="0"/></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'not_run'
