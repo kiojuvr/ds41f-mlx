@@ -1,0 +1,1148 @@
+{
+  "adoption_policy": {
+    "correctness": {
+      "conformance_tool": "tools/check_semantic_conformance.py",
+      "rule": "`adoption_eligible` is the semantic precondition for adoption; it does not by itself update the execution ledger or the current arm. No exact, specified, invariant or distributional failure is traded for performance."
+    },
+    "performance": {
+      "bridge_order": "Measure the bridge with the old arm still current. Do not append the candidate arm or move current_arm until the bridge decision: the performance policy passes, or an independent adoption reason is recorded with the measured cost.",
+      "combined_design": "A/B/C: B = platform-only arm (new platform, old code), C = platform plus new code; report B-A (platform), C-B (new code) and C-A (realized)",
+      "guardrails": {
+        "discrete_behavior": "no invariant seam failure",
+        "peak_memory_regression": "not beyond 1%",
+        "ttft_regression": "not beyond max(1%, 2 x the control arm's run-to-run spread)"
+      },
+      "long_context_check": "repeat the primary metric at 32K and 128K and report each separately",
+      "minimum_effect": "the paired median improvement must exceed max(1%, 2 x the control arm's run-to-run spread)",
+      "no_measurable_gain": "an effect inside the noise band is not an adoption reason; adopt only for an independent forcing reason (security, ABI, a required capability)",
+      "primary_metric": "median end-to-end generation rate (completion tokens / generation seconds) over paired repetitions on the standard 8K workload",
+      "rebaseline": "After the bridge decision, append the new arm, move current_arm, attach the receipt and publish the new performance series; retain every previous series.",
+      "repetitions": "3 alternating paired repetitions per arm; report median and min/max; a single run is not a decision",
+      "single_change_design": "A/B: A = the current reference arm, B = the candidate with the single changed variable"
+    },
+    "version": "baseline-adoption-v1"
+  },
+  "authorities": {
+    "execution_architecture": {
+      "role": "architecture, scheduling, ownership and lifetime only",
+      "source": "https://github.com/antirez/ds4.git@0aaea5a238fb41a35106a551e73c8409dfb751ac"
+    },
+    "forbidden_authorities": [
+      {
+        "reason": "Implementation donor, runtime compatibility reference and performance baseline only; never official semantic authority, logits oracle or cache/state oracle.",
+        "source": "omlx"
+      },
+      {
+        "reason": "Platform support and model execution. Its current output does not define correctness; it must conform to this edition.",
+        "source": "mlx"
+      },
+      {
+        "reason": "Optimized implementation; must conform to higher authorities.",
+        "source": "ds41f-runtime"
+      }
+    ],
+    "model_data": {
+      "checkpoint_variant": "flash-1017",
+      "inventory_authority": "ds41f_mlx/mtp_identity.py: VARIANTS[\"flash-1017\"].inventory_sha256 and FLASH_1017_HASHES (48 entries)",
+      "inventory_sha256": "6f72f6259eae6d8ae64eb4d2c6707f9c6568b1b146e672f9a953570756c7c1d6",
+      "metadata": {
+        "config.json": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+        "model.safetensors.index.json": "74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8",
+        "tokenizer.json": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+        "tokenizer_config.json": "6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547"
+      },
+      "name": "DeepSeek-V4.1-Flash-1017",
+      "recorded_snapshot": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+      "shard_count": 48
+    },
+    "model_semantics": {
+      "files": {
+        "inference/README.md": "2834402823199ee24e9a42bdf36a0fc6daf94448f444cb062c042a057a798f1c",
+        "inference/config.json": "2e84f45cf1dac8c7fcbb200e96667d4b913275690668ed496f24c7747207a809",
+        "inference/engram.py": "11f35ecbead8150c35aa002b3d180ef290b05a25afe883a11884f94d476d3897",
+        "inference/generate.py": "8668d67f7d108e32b90d50cb0d8606889ceb2219bfe95741d84e22f70768e9f0",
+        "inference/image_processor.py": "482759e3bcc4e9bb5ee582b244cc563f5d0e163d8b48dda91ebb7106e62f9272",
+        "inference/kernel.py": "1236c3507019ed176f5dba5e04bcea58867cf654818c6cf138ed4845398c2455",
+        "inference/model.py": "e5decd76fe70fd56ef2f10124d245c6f64fb6a0003cc9068a1d3182a168b8d2d",
+        "inference/requirements.txt": "be82bcd5775ccf8361ddd22cac53ef7b3b83434697fc3c61c75870450fb9437e",
+        "inference/vision.py": "5d49edc196a4ef22384abe76d35a40098cbe1e74b586c8f66a2edff4f076b26c"
+      },
+      "lineage": {
+        "original_flash": {
+          "inference/model.py": "4e9ae23620edc8028ccc5d5fef552ab7fdc7dcd6f79608754fe9f67644056f65",
+          "revision": "dba1be0a40aa45a94ad051997016db3960a90277",
+          "status": "Superseded for production semantics; retained as the oracle revision of the official-reference fixture family."
+        }
+      },
+      "revision": "flash-1017-e5decd76",
+      "role": "Official reference implementation shipped inside the 1017 checkpoint snapshot, reviewed at the pinned file identities below. The revision and file bytes identify the authority; the local path is a locator only.",
+      "upstream": {
+        "deepinfer_official": "8b16149741a4935e1dec8cea27853f273b374c5b",
+        "integration": "b0b2a51c6434f524c90ccbb7e8e04c8d759beb97",
+        "reused_implementation": "166a211fa98f86f223aa346b67a4c5a16f775696"
+      }
+    },
+    "protocol_semantics": {
+      "affected_by_execution_update": false,
+      "owner": "docs/ordinary-api-boundary.md",
+      "role": "Official API/protocol and thinking-control semantics. Owned by the ordinary API boundary and the official-route plugin, not by this model-execution edition; execution updates are non-triggers."
+    },
+    "recipe_contract": {
+      "admitted_wheel_sha256": "be5299f4649675ce2e6159a87bcc4a89c05bf24aa3b0bc7ba3f58d5124df38bb",
+      "name": "deepseek_recipe",
+      "native_semantic_boundary_patch": "docs/recipe-02-native-semantic-boundary.patch",
+      "source_revision": "93b0fd229cc9ffa6b1a8c63d42b0bf741bbec170",
+      "version": "0.2.0"
+    }
+  },
+  "boundaries": {
+    "performance": "Not part of this edition; owned by docs/performance.md.",
+    "protocol_semantics": "Official API/thinking-control semantics are owned by docs/ordinary-api-boundary.md and the official-route plugin; this edition does not pin them and execution updates are non-triggers.",
+    "qualification_evidence": "Conformance receipts bind one execution edition to this semantic edition; they do not replace affected capability/release qualification."
+  },
+  "change_triggers": [
+    {
+      "description": "a new or re-released official checkpoint revision changes model data identity",
+      "id": "official-checkpoint-revision"
+    },
+    {
+      "description": "a change to the checkpoint-shipped official reference implementation",
+      "id": "official-reference-revision"
+    },
+    {
+      "description": "a reviewed change in official DeepInfer inference semantics",
+      "id": "official-deepinfer-semantics"
+    },
+    {
+      "description": "a new Recipe contract version",
+      "id": "recipe-contract"
+    },
+    {
+      "description": "an official API/protocol semantics change (owned outside this edition)",
+      "id": "official-api-semantics"
+    }
+  ],
+  "coverage_gaps": [
+    {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "fixture:attention-output-projection-1017"
+      ],
+      "closure": "The tracked 1017 projection fixture starts at the official inverse-RoPE output and composes pre_woa with the unchanged wo_a/wo_b stages; the native gate observes pre_woa bit-exact and all in-scope projection stages within tolerance. The candidate inverse RoPE is outside this gate.",
+      "description": "The retained projection/subblock fixtures were derived from the original-Flash reference and omit the 1017 pre_woa act_quant. The added arithmetic is covered by pre-woa-act-quant, but no full official-reference projection fixture exists at e5decd76.",
+      "evidence": [
+        "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+        "tools/run_official_attention_output_projection_1017_fixture.py",
+        "tools/run_native_attention_output_projection_1017_against_official_reference.py"
+      ],
+      "id": "gap-attention-output-projection-1017",
+      "resolution": "Re-derive the projection fixture against the 1017 reference, or add a bounded 1017-specific projection gate, before treating the full projection path as fixture-conformant.",
+      "seams": [
+        "fixture:attention-output-projection",
+        "fixture:hc-attention-subblock"
+      ],
+      "status": "closed"
+    },
+    {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "indexer-index-k-publication"
+      ],
+      "closure": "The isolated source gate requires the publication outside every latent guard and before the shared index read in both the official 1017 Indexer.forward and the installed oMLX overlay; both arms pass.",
+      "description": "The retained indexer fixture pins the original-Flash Indexer source and does not isolate the 1017 index_k publication move. Source-span-only fixtures (candidate-block, candidate-consumer, compressed-sparse-attn) also carry stale source spans.",
+      "evidence": [
+        "tests/test_index_publication_1017.py"
+      ],
+      "id": "gap-indexer-publication",
+      "resolution": "Add an isolated 1017 index-publication gate (complete and incomplete compression group) and reconcile the source spans.",
+      "seams": [
+        "fixture:indexer-topk"
+      ],
+      "status": "closed"
+    }
+  ],
+  "edition": "flash-1017-sem-v1",
+  "execution_ledger": "execution-ledger.json",
+  "fixture_family": {
+    "id": "official-reference-kernel-fixtures",
+    "kind": "bounded",
+    "members": [
+      {
+        "consumer": "tools/run_native_attention_output_projection_against_official_reference.py",
+        "consumer_sha256": "674ab1de88270e72eeee9d7f20a0d2461472630f88a6f6b73538e5ca74ed969d",
+        "covered_by": [
+          "pre-woa-act-quant",
+          "fixture:attention-output-projection-1017"
+        ],
+        "delta_impact": "operation-affected",
+        "fixture": "artifacts/attention-output-projection-official-reference-fixture.json",
+        "fixture_sha256": "a55062b860c0471f5043448bcbd4ee54806c8b4ff79db3a0bcdda916e1bafbc2",
+        "gap": "The retained fixture was derived from the original-Flash reference and its operation includes a Flash-1017 delta region; it is not a Flash-1017 gate until re-derived at the 1017 reference or replaced by an explicit 1017-specific bounded gate.",
+        "gate": "tools/run_native_attention_output_projection_against_official_reference.py",
+        "id": "fixture:attention-output-projection",
+        "predeclared_tolerance": {
+          "final_max_bf16_ulp_lte": 1,
+          "intermediate_max_bf16_ulp_lte": 1
+        },
+        "recorder": "tools/run_official_attention_output_projection_fixture.py",
+        "recorder_sha256": "0d0659c9d88219e0ea5ef7d2752424bae54f3ceecaecd997562ebbce885f4b40",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": false
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_attention_q_prelude_against_official_reference.py",
+        "consumer_sha256": "c34c17f90a049a5854ece3c4ef77de09912cfea48b4fa4546345c043c0c1cc60",
+        "covered_by": [],
+        "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/attention-q-prelude-official-reference-fixture.json",
+        "fixture_sha256": "f7a28f53f8e6a5374a759895387960cc9d6f50f8f02b1c75f4b41083233be4d2",
+        "gate": "tools/run_native_attention_q_prelude_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:attention-q-prelude --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:attention-q-prelude",
+        "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
+        "predeclared_tolerance": {
+          "final_rotary_max_bf16_ulp_lte": 1,
+          "intermediate_max_bf16_ulp_lte": 1
+        },
+        "recorder": "tools/run_official_attention_q_prelude_fixture.py",
+        "recorder_sha256": "89a3f48caf2c097ab2b5ce969e4c9ee9ae83e5ed20f5385d1ce6e53bc9ddb8b1",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_linear_against_official_reference.py",
+        "consumer_sha256": "3da45b542044f5d134fbafda327ea39865ddf6b2e7ad118390ee18f031921245",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/bf16-linear-official-reference-fixture.json",
+        "fixture_sha256": "d6421083f9f26a43a0dadf814fe1866a5a401642a3491173787ec003531747d1",
+        "gate": "tools/run_native_linear_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:bf16-linear --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:bf16-linear",
+        "predeclared_tolerance": null,
+        "recorder": "tools/run_official_bf16_linear_fixture.py",
+        "recorder_sha256": "5483f860008be0d1a47c0f0704d7d46f8e49ab3deddc43c9aed0898dae445066",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_candidate_block_against_official_reference.py",
+        "consumer_sha256": "e608ff05c68d8062a53ce98399d994e32fcb13499d21839c3302e53e8c035433",
+        "covered_by": [
+          "indexer-index-k-publication"
+        ],
+        "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/candidate-block-official-reference-fixture.json",
+        "fixture_sha256": "15575595bf66f84cb3ca0b06b10901d0362b0cfb1de00c149cec727ad04aca9d",
+        "gate": "tools/run_native_candidate_block_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:candidate-block --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:candidate-block",
+        "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
+        "predeclared_tolerance": {
+          "bool_exact": true,
+          "float_exact": true
+        },
+        "recorder": "tools/run_official_candidate_block_fixture.py",
+        "recorder_sha256": "239b575378cfe717369ce7cfe842ddf89adb52ea61456dd3e07cd242b5c33158",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_candidate_consumer_against_official_reference.py",
+        "consumer_sha256": "65e455e9d0cf2d77ac74b1ccab42898a027512cd4c74b3f0138b85330cb5baa1",
+        "covered_by": [
+          "indexer-index-k-publication"
+        ],
+        "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/candidate-consumer-official-reference-fixture.json",
+        "fixture_sha256": "408a34d4b38730c391573c0805730251f3bcfc331fcb6208a75aa351207401a2",
+        "gate": "tools/run_native_candidate_consumer_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:candidate-consumer --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:candidate-consumer",
+        "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
+        "predeclared_tolerance": {
+          "actual_f32_max_abs_lte": 0.0001,
+          "bf16_max_ulp_lte": 1,
+          "bool_exact": true,
+          "int32_exact": true,
+          "semantic_float_exact": true
+        },
+        "recorder": "tools/run_official_candidate_consumer_fixture.py",
+        "recorder_sha256": "abc02390e951f7b957f64ae3add5038a3e99155102f854aca68754102382dc9d",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_compressed_kv_against_official_reference.py",
+        "consumer_sha256": "25e51685b8257b3fbf681c65f911d8bfc494af47cca243fd9aa7d4680a037c41",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/compressed-kv-official-reference-fixture.json",
+        "fixture_sha256": "49be6095148dea0df9e3fb90cae01cc4b133edd663fdc37f310e889c820ed06f",
+        "gate": "tools/run_native_compressed_kv_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:compressed-kv --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:compressed-kv",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "cache_exact": true,
+          "f32_max_abs_lte": 0.0001,
+          "fp4_bytes_exact": true
+        },
+        "recorder": "tools/run_official_compressed_kv_fixture.py",
+        "recorder_sha256": "a7aa2737049cd8f2d675f4d60ce976cb98b061d29d6697340c677543e6c180af",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_compressed_sparse_attn_validation.py",
+        "consumer_sha256": "87edcc9b849e34fae4d8f1308a2c1102263e1b665ff73be115039178413716d2",
+        "covered_by": [
+          "indexer-index-k-publication"
+        ],
+        "delta_impact": "source-span-only",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/compressed-sparse-attn-official-reference-fixture.json",
+        "fixture_sha256": "5fa53786ddd7e73ad3549d71c32fd21ba9b4ae1f53256e610a1b4a0421ad8549",
+        "gate": "tools/run_native_compressed_sparse_attn_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:compressed-sparse-attn --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:compressed-sparse-attn",
+        "note": "The pinned reference source span includes a Flash-1017 delta line, but the fixture operation is before/after that region. The delta seam must still pass; source-hash reconciliation is required before treating the fixture as a byte-level 1017 source proof.",
+        "predeclared_tolerance": {
+          "assembly_int32_exact": true,
+          "kv_concat_exact": true,
+          "sparse_output_max_bf16_ulp_lte": 2
+        },
+        "recorder": "tools/run_official_compressed_sparse_attn_fixture.py",
+        "recorder_sha256": "768daaa2423a0dfcb64550e170fbd3f73a4310164763aa42a6c6a08c39bfd9a5",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_fp8_linear_against_official_reference.py",
+        "consumer_sha256": "b8ab413033bf6bd86e99a481991dd7d8bc33c3b1698d6bf75f0dfe1dcc8eb1bd",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/fp8-linear-official-reference-fixture.json",
+        "fixture_sha256": "e022e64e22e0ed533b3cd816cc553172e9976af473dc82091cbaa942b6e8cb87",
+        "gate": "tools/run_native_fp8_linear_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:fp8-linear --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:fp8-linear",
+        "predeclared_tolerance": {
+          "max_bf16_ulp_lte": 0
+        },
+        "recorder": "tools/run_official_fp8_linear_fixture.py",
+        "recorder_sha256": "930784a59b48a93009e1cc153b9f100c2828a1844e4e8ff18d3eec4b469a1769",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "consumer": "tools/run_native_hc_attention_subblock_validation.py",
+        "consumer_sha256": "fa70bbdeacac39f3a69a833520809caf40730f28196e683adfc070ea0cb1e3db",
+        "covered_by": [
+          "pre-woa-act-quant",
+          "fixture:attention-output-projection-1017"
+        ],
+        "delta_impact": "operation-affected",
+        "fixture": "artifacts/hc-attention-subblock-official-reference-fixture.json",
+        "fixture_sha256": "99a1334e379c32d268d9bf69a5bbeac1effe755bfdeeddde0598733b4244e03b",
+        "gap": "The retained fixture was derived from the original-Flash reference and its operation includes a Flash-1017 delta region; it is not a Flash-1017 gate until re-derived at the 1017 reference or replaced by an explicit 1017-specific bounded gate.",
+        "gate": "tools/run_native_hc_attention_subblock_validation.py",
+        "id": "fixture:hc-attention-subblock",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.0001,
+          "int32_exact": true
+        },
+        "recorder": "tools/run_official_hc_attention_subblock_fixture.py",
+        "recorder_sha256": "674f499f173f5ac8534500b178c7dda77f81ce9e44f926ff0b6a9089e273f775",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": false
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_hc_ffn_moe_subblock_validation.py",
+        "consumer_sha256": "22a5a4fa739a54a295067812fb0b02f703b34472c3bfa661def5a2a52c83d272",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json",
+        "fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
+        "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:hc-ffn-moe-subblock --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:hc-ffn-moe-subblock",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.001,
+          "indices_exact": true
+        },
+        "recorder": "tools/run_official_hc_ffn_moe_subblock_fixture.py",
+        "recorder_sha256": "07973d0b7fc759ebdaecf240d891f3a2b10793fca8d44870e295bfa5ed66a126",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_hyper_connections_against_official_reference.py",
+        "consumer_sha256": "adc7a0ae7fa0da79b3681e68c93b4eb7d56406b63bb9a086ed44c11cd3b81428",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/hyper-connections-official-reference-fixture.json",
+        "fixture_sha256": "0911ce194564348486a62ec514ef8de536c1250e3fb93881a44a467bdf6e4a66",
+        "gate": "tools/run_native_hyper_connections_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:hyper-connections --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:hyper-connections",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.0001
+        },
+        "recorder": "tools/run_official_hyper_connections_fixture.py",
+        "recorder_sha256": "82f1a606b438d7dd9f96b4ef314c35a5338e0e061eef6454c63eac73f298d4b8",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "consumer": "tools/run_native_indexer_topk_against_official_reference.py",
+        "consumer_sha256": "49032809caf475ad7fa9f28abe8f320a0489a17aa22d4a01b0e38137b6ba29ae",
+        "covered_by": [
+          "indexer-index-k-publication"
+        ],
+        "delta_impact": "operation-affected",
+        "fixture": "artifacts/indexer-topk-official-reference-fixture.json",
+        "fixture_sha256": "bb9676fd492f3c3270497d11e20036330821e5ee7483695ffab1ce4c159b0797",
+        "gap": "The retained fixture was derived from the original-Flash reference and its operation includes a Flash-1017 delta region; it is not a Flash-1017 gate until re-derived at the 1017 reference or replaced by an explicit 1017-specific bounded gate.",
+        "gate": "tools/run_native_indexer_topk_against_official_reference.py",
+        "id": "fixture:indexer-topk",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.0001,
+          "fp4_exact": true,
+          "int32_exact": true
+        },
+        "recorder": "tools/run_official_indexer_topk_fixture.py",
+        "recorder_sha256": "92c9525527abae8bc2aef1663209d72c8dfd681baab92a423fdc67375f5cde92",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": false
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_moe_gate_expert_validation.py",
+        "consumer_sha256": "1068b087e328c6e04459f33432f082f6c4022682cf0254d12f6da972dcc76403",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/moe-gate-expert-official-reference-fixture.json",
+        "fixture_sha256": "9883c1246561a65b692a3dbdceb0c285255b90633c8fc8bb34cb2cc8b858e768",
+        "gate": "tools/run_native_moe_gate_expert_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:moe-gate-expert --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:moe-gate-expert",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.001,
+          "indices_exact": true
+        },
+        "recorder": "tools/run_official_moe_gate_expert_fixture.py",
+        "recorder_sha256": "fa603bf5c890cfa17ab1828cce78ff53dcd8f08d6affdac932527003bb7c6c4a",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_moe_routed_reduction_validation.py",
+        "consumer_sha256": "7cfdc6e4a127ef81edc93329cee1f747a42db74caee6dd6e17387dc9dda59454",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/moe-routed-reduction-official-reference-fixture.json",
+        "fixture_sha256": "8b16bf8916da2fa733af32d50049cafc9928ea3d30f391863480ebb47e0e1db1",
+        "gate": "tools/run_native_moe_routed_reduction_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:moe-routed-reduction --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:moe-routed-reduction",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.001,
+          "indices_exact": true
+        },
+        "recorder": "tools/run_official_moe_routed_reduction_fixture.py",
+        "recorder_sha256": "38d7838660cdb75eedf9fd510fd290c7838429bd81255167f1aea54bcf323833",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_moe_shared_merge_validation.py",
+        "consumer_sha256": "7347064b3e30618f89e9e891ff854c49e4c3010f0c068ceb9840ecc8176186d2",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/moe-shared-merge-official-reference-fixture.json",
+        "fixture_sha256": "eee460cb7f285b0b88f7de80a73c1ae308bca408781661729087b859a92fb890",
+        "gate": "tools/run_native_moe_shared_merge_validation.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:moe-shared-merge --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:moe-shared-merge",
+        "predeclared_tolerance": {
+          "bf16_max_ulp_lte": 1,
+          "f32_max_abs_lte": 0.001
+        },
+        "recorder": "tools/run_official_moe_shared_merge_fixture.py",
+        "recorder_sha256": "59a83d36597ccf32f9cf568e9f922101887241bc75138fdbfe23bd9d8fef5a27",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_embedding_against_official_reference.py",
+        "consumer_sha256": "4e49377541423d294760c39282d61cfc98e33dbede3544e3313fb22d39e69a78",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/parallel-embedding-official-reference-fixture.json",
+        "fixture_sha256": "90ac1c9f26776803336e7005ea9373acee92122f4fcf58beb1d39eb88297c76b",
+        "gate": "tools/run_native_embedding_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:parallel-embedding --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:parallel-embedding",
+        "predeclared_tolerance": null,
+        "recorder": "tools/run_official_parallel_embedding_fixture.py",
+        "recorder_sha256": "a8fc59f4ebc37b041ea146d56613a9227bd931ba1cfbce92e302be6cd08b1a98",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_parallel_head_against_official_reference.py",
+        "consumer_sha256": "5b7cdcfa8606d672bd2f5dc1d49f9c854996a1c6bcf59da4d044d6fba9c37a38",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/parallel-head-official-reference-fixture.json",
+        "fixture_sha256": "74988a9af3e655279f6f51c3ce8a27a180fa0aa05e1e5739cd409664fc0e0259",
+        "gate": "tools/run_native_parallel_head_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:parallel-head --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:parallel-head",
+        "predeclared_tolerance": {
+          "max_abs_error_lte": 0.0001,
+          "max_relative_error_lte": 1e-06
+        },
+        "recorder": "tools/run_official_parallel_head_fixture.py",
+        "recorder_sha256": "d90265b0d3f22d74c709d3ef8cc6409b8887cefc23226ec320fc0a107077bf68",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_rmsnorm_against_official_reference.py",
+        "consumer_sha256": "eaafd82793b965b57b974a5cdac4bf56f6086f617d7c2586dcb794df3f0b6147",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/rmsnorm-official-reference-fixture.json",
+        "fixture_sha256": "392fb5de1bcc0e102e5db8a61702bf8600d1678dcb8edb983da19e54cb2783fc",
+        "gate": "tools/run_native_rmsnorm_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:rmsnorm --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:rmsnorm",
+        "predeclared_tolerance": null,
+        "recorder": "tools/run_official_rmsnorm_fixture.py",
+        "recorder_sha256": "20f1b9caa1a6d31f4787f5ec12108cfec63203981a7d55995797b1f118532192",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_rotary_against_official_reference.py",
+        "consumer_sha256": "b471d0939b4ef31166c74712a2b44fe9a22fb441dd8f3137e1609550219bebb7",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/rotary-official-reference-fixture.json",
+        "fixture_sha256": "4c6cc0af64fcd29af2be0e82a80245b5b37b670d7f115373213cd3f8a9875534",
+        "gate": "tools/run_native_rotary_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:rotary --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:rotary",
+        "predeclared_tolerance": null,
+        "recorder": "tools/run_official_rotary_fixture.py",
+        "recorder_sha256": "dee2d408876dcb097fa4c71c2e75ed3febdd3169f8409b7f6df05256ab512364",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "consumer": null,
+        "consumer_sha256": null,
+        "delta_impact": "none",
+        "fixture": "artifacts/rotary-yarn-official-reference-fixture.json",
+        "fixture_sha256": "aaea9a16882993eb86251cabe2bba54cd434f43e9ef701341a7971a3973934b0",
+        "gate": "fixture:rotary-yarn",
+        "id": "fixture:rotary-yarn",
+        "note": "retained official-reference fixture with no active consumer tool; evidence only until a consumer gate is recorded",
+        "predeclared_tolerance": null,
+        "recorder": null,
+        "recorder_sha256": null,
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": false
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_sparse_attn_against_official_reference.py",
+        "consumer_sha256": "67ec28a5a760b14338b4ab69ce10edbb0a64541f1836e856c794379ce7f5349f",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/sparse-attn-official-reference-fixture.json",
+        "fixture_sha256": "bc83c30445031937350eabcb4b42ca1fb505483ecbe8fcee17261127319d25d1",
+        "gate": "tools/run_native_sparse_attn_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:sparse-attn --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:sparse-attn",
+        "predeclared_tolerance": {
+          "max_bf16_ulp_lte": 2
+        },
+        "recorder": "tools/run_official_sparse_attn_fixture.py",
+        "recorder_sha256": "e02e0bcc9e8890b50884af7f369b1b28b14c70abf7372606c566e4477966d99c",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "consumer": "tools/run_native_window_kv_prelude_against_official_reference.py",
+        "consumer_sha256": "aa82c4cbf33987d8c43310474a0ef4e1d935220a4ab8bf95b1be4ee21b358f10",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "artifacts/window-kv-prelude-official-reference-fixture.json",
+        "fixture_sha256": "bd783ec73bc144429fac355de9c62ac8f7212ee500a3e979e91d934a8511d6dc",
+        "gate": "tools/run_native_window_kv_prelude_against_official_reference.py",
+        "gate_command": "{python} tools/run_common_gate.py --seam fixture:window-kv-prelude --out {result}",
+        "gate_result_schema": "ds41f.common-gate.v1",
+        "id": "fixture:window-kv-prelude",
+        "predeclared_tolerance": {
+          "act_quant_max_bf16_ulp_lte": 0,
+          "cache_exact": true,
+          "intermediate_max_bf16_ulp_lte": 1,
+          "topk_exact": true
+        },
+        "recorder": "tools/run_official_window_kv_prelude_fixture.py",
+        "recorder_sha256": "2b8b0b78517a430f3a08610179c065e86245ce816ef11e373905995206f8a98d",
+        "reference_revision": "original-flash-4e9ae236",
+        "required_for_conformance": true
+      },
+      {
+        "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "consumer": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
+        "consumer_sha256": "04f9d2bb5d0bdaa9d7904fbcf4f1d09de1e25ea92d931703aef2eac48f98360f",
+        "delta_impact": "none",
+        "execution_source": "installed_wheel",
+        "fixture": "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+        "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
+        "gate": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
+        "gate_command": "{python} tools/run_native_attention_output_projection_1017_against_official_reference.py --reference docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json --out {result}",
+        "gate_result_schema": "ds41f.native-attention-output-projection-1017-official-reference-validation.v1",
+        "id": "fixture:attention-output-projection-1017",
+        "note": "Tracked 1017 projection fixture. Input is the official inverse-RoPE output (grouped reshape); the gate covers pre_woa and the projection stages, not the candidate inverse RoPE.",
+        "predeclared_tolerance": {
+          "final_max_bf16_ulp_lte": 1,
+          "intermediate_max_bf16_ulp_lte": 1,
+          "pre_woa_max_bf16_ulp_lte": 0
+        },
+        "recorder": "tools/run_official_attention_output_projection_1017_fixture.py",
+        "recorder_sha256": "3a033712d958d53e59926b50b68755cda6b9e855e1e7cce7e51219355e8835ba",
+        "reference_revision": "flash-1017-e5decd76",
+        "required_for_conformance": true
+      }
+    ],
+    "non_claims": [
+      "bounded stage fixtures; not full-model semantics",
+      "they do not by themselves establish categorical or trajectory equality"
+    ],
+    "reference_revision": "per-member (original-flash-4e9ae236 for legacy members; flash-1017-e5decd76 for the 1017 projection)",
+    "required_for_conformance": true,
+    "tolerance_policy": "Each fixture is the oracle; its consumer tool declares the bounded comparison (BF16 ULP / F32 absolute / discrete equality). Both the fixture and the consumer tool are hash-pinned: a change to either is an oracle change and requires an edition review, never a tolerance widening."
+  },
+  "label": "Official DeepSeek semantics for the Flash-1017 production variant",
+  "non_claims": [
+    "does not execute model math or qualify an execution edition by itself",
+    "does not pin official API/protocol or thinking-control semantics",
+    "does not claim bit identity across valid backends for reduction-order-sensitive floating paths",
+    "does not claim that the retained original-Flash fixtures are full 1017 source proofs",
+    "does not authorize tolerance widening or an execution-derived oracle",
+    "does not bind an execution arm or a performance series; those live in the execution ledger"
+  ],
+  "non_triggers": [
+    "mlx-version",
+    "mlx-metal-version",
+    "mlx-lm-revision",
+    "omlx-version",
+    "omlx-overlay",
+    "native-kernel-build",
+    "compiler-or-toolchain",
+    "host-os-or-hardware",
+    "performance-result",
+    "plugin-or-harness-version"
+  ],
+  "numerical_contract": {
+    "checkpoint_variant": "flash-1017",
+    "fp8_decoder": {
+      "finite_codes": "E4M3 finite weight codes decoded exactly",
+      "reserved_codes": {
+        "0x7f": 480.0,
+        "0xff": -480.0,
+        "adjudication": "The official reference does not specify reserved-code mapping. The pinned decoder maps them to +/-480 while upstream MLX maps them to NaN. This is retained as a compatibility pin; changing it is an edition review, not an upgrade side effect.",
+        "status": "compatibility-pin"
+      }
+    },
+    "pre_woa": {
+      "activation_format": "BF16 input/output with independent 32-feature E4M3 quantization/dequantization",
+      "amax_floor_fp32": "1e-4",
+      "call_sites": [
+        "Attention.forward",
+        "DSparkAttention.forward"
+      ],
+      "evidence": "docs/deepinfer-development.md",
+      "exponent": "bitwise ceil-log2",
+      "order": "after the inverse RoPE and before the grouped wo_a einsum",
+      "rounding": "ties-to-even",
+      "scale_multiply_fp32": "1/448",
+      "signed_zero": "preserved"
+    },
+    "profile": "flash-1017-pre-woa-fp8-v1",
+    "sampling": {
+      "evidence": "docs/archive/validation/mlx-exp1-rng-contract.md",
+      "not_semantic_requirement": "the same bit sequence as PyTorch exponential_(1)",
+      "semantic_requirement": "positive independent Exp(rate=1) samples suitable for the official sampling arithmetic"
+    },
+    "specified_arithmetic": [
+      {
+        "contract": "initial column normalization, then row/column iteration; operand order `value + total`; epsilon addition and division; SIMD transport without changing sum order",
+        "evidence": "docs/performance.md",
+        "name": "hc_split_sinkhorn",
+        "seam": "hc-sinkhorn-order"
+      }
+    ]
+  },
+  "owner": "docs/semantic-baseline.md",
+  "purpose": "Pin what \"correct inference\" means for Flash-1017, classify every conformance seam, and give an execution-baseline update a mechanical gate. This edition is not derived from the admitted execution.",
+  "recorded": "2026-12-03",
+  "reference_delta": [
+    {
+      "effect": "A layer whose compression group is still incomplete publishes its index-key cache to shared attention before returning.",
+      "file": "inference/model.py",
+      "flash_1017": "`shared_attn.index_k = self.k_cache` executes for every `self.owns_k` layer, including when `latent is None` (incomplete compression group).",
+      "function": "Indexer.forward",
+      "gate": "indexer-index-k-publication",
+      "id": "indexer-index-k-publication",
+      "original_flash": "`shared_attn.index_k = self.k_cache` executed only inside `if self.owns_k and latent is not None`."
+    },
+    {
+      "effect": "The grouped wo_a input is FP8-quantized/dequantized with the pre_wo_a contract.",
+      "file": "inference/model.py",
+      "flash_1017": "`act_quant(o, fp8_block_size, scale_fmt, scale_dtype, True)` inserted after the inverse RoPE and before the grouped wo_a einsum.",
+      "function": "Attention.forward",
+      "gate": "pre-woa-act-quant",
+      "id": "pre-woa-act-quant-attention",
+      "original_flash": "no activation quantization before the grouped wo_a einsum"
+    },
+    {
+      "effect": "Both target and DSpark verify paths share the same pre_woa arithmetic boundary.",
+      "file": "inference/model.py",
+      "flash_1017": "the same act_quant insertion in the DSpark verify path.",
+      "function": "DSparkAttention.forward",
+      "gate": "pre-woa-act-quant",
+      "id": "pre-woa-act-quant-dspark",
+      "original_flash": "no activation quantization before the grouped wo_a einsum"
+    }
+  ],
+  "schema": "ds41f.semantic-edition.v1",
+  "seams": [
+    {
+      "comparison": "bit-exact",
+      "evidence": [
+        "ds41f_mlx/mtp_identity.py",
+        "tests/test_flash_1017_qualification.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_selected_inventory_replaces_original_without_changing_layout"
+      ],
+      "gate": "checkpoint-inventory",
+      "gate_command": "{python} tools/run_common_gate.py --seam checkpoint-inventory --out {result}",
+      "gate_node": "tests/test_flash_1017_qualification.py::test_selected_inventory_replaces_original_without_changing_layout",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "checkpoint-inventory",
+      "kind": "exact",
+      "non_claims": [
+        "does not execute model math"
+      ],
+      "oracle": {
+        "provider": "official-checkpoint",
+        "reference": "DeepSeek-V4.1-Flash-1017 at revision 1bae0e10...; inventory authority ds41f_mlx/mtp_identity.py FLASH_1017_HASHES and VARIANTS[\"flash-1017\"].inventory_sha256"
+      },
+      "required_for_conformance": true,
+      "requirement": "The 48-shard Flash-1017 checkpoint inventory and its metadata are byte-identified at revision 1bae0e10..."
+    },
+    {
+      "comparison": "bit-exact",
+      "evidence": [
+        "ds41f_mlx/runtime/admitted_resources.json",
+        "ds41f_mlx/mtp_identity.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_checkpoint_selection_requires_exact_assets[False-flash]",
+        "test_checkpoint_selection_requires_exact_assets[False-flash-1017]",
+        "test_checkpoint_selection_requires_exact_assets[True-flash]",
+        "test_checkpoint_selection_requires_exact_assets[True-flash-1017]"
+      ],
+      "gate": "tokenizer-serialization",
+      "gate_command": "{python} tools/run_common_gate.py --seam tokenizer-serialization --out {result}",
+      "gate_node": "tests/test_flash_1017_qualification.py::test_checkpoint_selection_requires_exact_assets",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "tokenizer-serialization",
+      "kind": "exact",
+      "non_claims": [
+        "does not validate protocol encoding beyond the admitted tokenizer bytes"
+      ],
+      "oracle": {
+        "provider": "official-checkpoint",
+        "reference": "tokenizer.json c90dfa01... and tokenizer_config.json 6ac8c8dc..."
+      },
+      "required_for_conformance": true,
+      "requirement": "The checkpoint tokenizer and tokenizer serialization are byte-identical."
+    },
+    {
+      "comparison": "bit-exact",
+      "evidence": [
+        "docs/deepinfer-development.md",
+        "tests/test_flash_1017_qualification.py",
+        "tools/probe_flash_1017_pre_woa.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_pre_woa_metal_boundary_is_distinct_from_generic_quantization"
+      ],
+      "gate": "pre-woa-act-quant",
+      "gate_command": "{python} tools/run_common_gate.py --seam pre-woa-act-quant --out {result}",
+      "gate_node": "tests/test_flash_1017_qualification.py::test_pre_woa_metal_boundary_is_distinct_from_generic_quantization",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "pre-woa-act-quant",
+      "kind": "specified",
+      "non_claims": [
+        "does not validate the rest of the attention block"
+      ],
+      "oracle": {
+        "provider": "official-derived-oracle",
+        "reference": "Flash-1017 inference/model.py Attention.forward and DSparkAttention.forward; official-derived CPU oracle tools/probe_flash_1017_pre_woa.py"
+      },
+      "required_for_conformance": true,
+      "requirement": "Both Flash-1017 call sites execute the specified pre_woa activation quantization bit-for-bit against the official-derived CPU oracle.",
+      "scope": "BF16 boundary, independent 32-feature E4M3 quantization, amax floor 1e-4, FP32 multiply by 1/448, ceil-log2 exponent, ties-to-even, signed zero and row-chunk invariance."
+    },
+    {
+      "comparison": "bit-exact",
+      "evidence": [
+        "tests/test_bit_exact_kernels.py",
+        "docs/performance.md"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_sinkhorn_serial_order[1-1]",
+        "test_sinkhorn_serial_order[1-4]",
+        "test_sinkhorn_serial_order[1-5]",
+        "test_sinkhorn_serial_order[1-63]",
+        "test_sinkhorn_serial_order[1-64]",
+        "test_sinkhorn_serial_order[1-65]",
+        "test_sinkhorn_serial_order[1-129]",
+        "test_sinkhorn_serial_order[3-1]",
+        "test_sinkhorn_serial_order[3-4]",
+        "test_sinkhorn_serial_order[3-5]",
+        "test_sinkhorn_serial_order[3-63]",
+        "test_sinkhorn_serial_order[3-64]",
+        "test_sinkhorn_serial_order[3-65]",
+        "test_sinkhorn_serial_order[3-129]",
+        "test_sinkhorn_serial_order[20-1]",
+        "test_sinkhorn_serial_order[20-4]",
+        "test_sinkhorn_serial_order[20-5]",
+        "test_sinkhorn_serial_order[20-63]",
+        "test_sinkhorn_serial_order[20-64]",
+        "test_sinkhorn_serial_order[20-65]",
+        "test_sinkhorn_serial_order[20-129]"
+      ],
+      "gate": "hc-sinkhorn-order",
+      "gate_command": "{python} tools/run_common_gate.py --seam hc-sinkhorn-order --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_sinkhorn_serial_order",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "hc-sinkhorn-order",
+      "kind": "specified",
+      "non_claims": [
+        "does not validate the surrounding HC mixes family"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "official inference/kernel.py hc_split_sinkhorn (1236c3507019ed176f5dba5e04bcea58867cf654818c6cf138ed4845398c2455, identical in original Flash and Flash-1017)"
+      },
+      "required_for_conformance": true,
+      "requirement": "HC split Sinkhorn preserves the official iteration order, the operand order `value + total`, epsilon addition and division, and the serial sum order.",
+      "scope": "serial-order equality over rows/iters; SIMD transport must not change arithmetic or sum order"
+    },
+    {
+      "comparison": "source-conformance",
+      "evidence": [
+        "docs/deepinfer-development.md",
+        "tests/test_bit_exact_kernels.py",
+        "tests/test_index_publication_1017.py"
+      ],
+      "execution_source": "installed_wheel",
+      "gate": "index-publication-1017",
+      "gate_command": "{python} tools/check_index_publication_1017.py --out {result}",
+      "gate_result_schema": "ds41f.index-publication-1017.v1",
+      "id": "indexer-index-k-publication",
+      "kind": "specified",
+      "non_claims": [
+        "source review plus ordinary acceptance; no isolated numerical fixture is retained for this publication move"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "Flash-1017 inference/model.py Indexer.forward (original-Flash delta)"
+      },
+      "required_for_conformance": true,
+      "requirement": "Every owns_k layer publishes its index-key cache to shared attention, including when the current compression group has no completed latent.",
+      "source_span_reconciliation": "The retained original-Flash indexer fixture span is stale for 1017; tests/test_index_publication_1017.py parses the 1017 Indexer.forward and the installed oMLX Indexer directly."
+    },
+    {
+      "comparison": "bit-exact",
+      "evidence": [
+        "docs/performance.md",
+        "tests/test_bit_exact_kernels.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_gemv_pinned_mlx[dtype0-1280-5120]",
+        "test_gemv_pinned_mlx[dtype0-512-5120]",
+        "test_gemv_pinned_mlx[dtype0-5120-2304]",
+        "test_gemv_pinned_mlx[dtype0-4096-1280]",
+        "test_gemv_pinned_mlx[dtype0-32768-1280]",
+        "test_gemv_pinned_mlx[dtype1-1280-5120]",
+        "test_gemv_pinned_mlx[dtype1-512-5120]",
+        "test_gemv_pinned_mlx[dtype1-5120-2304]",
+        "test_gemv_pinned_mlx[dtype1-4096-1280]",
+        "test_gemv_pinned_mlx[dtype1-32768-1280]"
+      ],
+      "gate": "fp8-finite-code-decoding",
+      "gate_command": "{python} tools/run_common_gate.py --seam fp8-finite-code-decoding --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_gemv_pinned_mlx",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "fp8-finite-code-decoding",
+      "kind": "exact",
+      "non_claims": [
+        "reserved codes are classified separately"
+      ],
+      "oracle": {
+        "provider": "official-format",
+        "reference": "E4M3 finite codes as exercised by the retained all-code kernel test"
+      },
+      "required_for_conformance": true,
+      "requirement": "All finite E4M3 weight codes decode exactly as the checkpoint format specifies."
+    },
+    {
+      "comparison": "pinned-execution",
+      "evidence": [
+        "docs/performance.md",
+        "tests/test_bit_exact_kernels.py"
+      ],
+      "expected_testcases": [
+        "test_gemv_all_fp8_codes_including_reserved[dtype0]",
+        "test_gemv_all_fp8_codes_including_reserved[dtype1]"
+      ],
+      "gate": "fp8-reserved-code-mapping",
+      "gate_command": "{python} tools/run_common_gate.py --seam fp8-reserved-code-mapping --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_gemv_all_fp8_codes_including_reserved",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "fp8-reserved-code-mapping",
+      "kind": "compatibility",
+      "non_claims": [
+        "the official reference does not specify reserved-code mapping; this pin is a compatibility choice, not a semantic requirement"
+      ],
+      "oracle": {
+        "provider": "pinned-execution",
+        "reference": "pinned fp8.h decoder semantics; not an official-reference claim"
+      },
+      "pinned_behavior": {
+        "0x7f": 480.0,
+        "0xff": -480.0
+      },
+      "required_for_conformance": false,
+      "requirement": "The pinned decoder maps reserved 0x7f/0xff to +/-480 while upstream MLX maps them to NaN."
+    },
+    {
+      "comparison": "property",
+      "evidence": [
+        "docs/correctness.md",
+        "tests/test_bit_exact_kernels.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_connected_logits_state_verify_rollback[flash]",
+        "test_connected_logits_state_verify_rollback[flash-1017]"
+      ],
+      "gate": "greedy-determinism",
+      "gate_command": "{python} tools/run_common_gate.py --seam greedy-determinism --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "greedy-determinism",
+      "kind": "invariant",
+      "non_claims": [
+        "does not promise cross-backend or cross-version token identity"
+      ],
+      "oracle": {
+        "provider": "official-derived-oracle",
+        "reference": "backend-local determinism contract; no cross-backend golden"
+      },
+      "property": "same execution edition + same input/state + greedy => identical token decisions",
+      "required_for_conformance": true,
+      "requirement": "Within one execution edition, identical input, state and greedy configuration reproduce the same discrete output."
+    },
+    {
+      "comparison": "property",
+      "evidence": [
+        "docs/dspark-target-verify-upstream-audit.md",
+        "tests/test_bit_exact_kernels.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_connected_logits_state_verify_rollback[flash]",
+        "test_connected_logits_state_verify_rollback[flash-1017]"
+      ],
+      "gate": "dspark-verify-state",
+      "gate_command": "{python} tools/run_common_gate.py --seam dspark-verify-state --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "dspark-verify-state",
+      "kind": "invariant",
+      "non_claims": [
+        "does not require identical floating trajectories"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "official DSpark/verify semantics; reviewed implementation audit"
+      },
+      "property": "route IDs, top-k sets, acceptance and rollback decisions remain valid on produced values",
+      "required_for_conformance": true,
+      "requirement": "DSpark routing, top-k, acceptance and rollback preserve the Target/Draft state contract on backend-produced values."
+    },
+    {
+      "comparison": "property",
+      "evidence": [
+        "docs/session-state.md",
+        "tests/test_bit_exact_kernels.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_connected_logits_state_verify_rollback[flash]",
+        "test_connected_logits_state_verify_rollback[flash-1017]"
+      ],
+      "gate": "paired-cache-publication",
+      "gate_command": "{python} tools/run_common_gate.py --seam paired-cache-publication --out {result}",
+      "gate_node": "tests/test_bit_exact_kernels.py::test_connected_logits_state_verify_rollback",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "paired-cache-publication",
+      "kind": "invariant",
+      "non_claims": [
+        "does not validate every session lifecycle"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "reviewed state-lifecycle contract; zero-replay publication rules"
+      },
+      "property": "publication frontier, paired state and no-replay settlement hold",
+      "required_for_conformance": true,
+      "requirement": "Paired Target/Draft cache frontiers publish and replay without retained-history replay."
+    },
+    {
+      "comparison": "statistical",
+      "evidence": [
+        "docs/archive/validation/mlx-exp1-rng-contract.md",
+        "docs/archive/validation/connected-mlx-stochastic-sampling-contract.md",
+        "tests/test_generation_sampler_authority.py"
+      ],
+      "execution_source": "installed_wheel",
+      "gate": "exp1-sampling",
+      "gate_command": "{python} tools/check_exp1_rng_gate.py --out {result}",
+      "gate_result_schema": "ds41f.exp1-rng-gate.v1",
+      "id": "exp1-sampling",
+      "kind": "distributional",
+      "non_claims": [
+        "bounded distributional check of the MLX Exp(1) primitive",
+        "does not execute the candidate sampler path",
+        "not bit-stream parity with PyTorch exponential_(1)"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "official source expression torch.empty_like(probs).exponential_(1); distribution, not bit stream"
+      },
+      "required_for_conformance": true,
+      "requirement": "The MLX Exp(1) primitive used by the official sampling arithmetic produces positive independent samples with the required moments. The candidate sampler integration is covered by tests/test_generation_sampler_authority.py, not this primitive gate.",
+      "test": "distributional and stream-independence checks in docs/archive/validation/mlx-exp1-rng-contract.md; PyTorch bit parity is explicitly not a requirement"
+    },
+    {
+      "comparison": "property",
+      "evidence": [
+        "ds41f_mlx/mtp_identity.py",
+        "docs/runtime-admission.md",
+        "tests/test_fresh_vision_patch_admission.py"
+      ],
+      "execution_source": "source_test",
+      "expected_testcases": [
+        "test_incident_messages_refusal_is_actionable_4xx_with_bounded_evidence",
+        "test_chat_completions_without_restoration_is_a_coverage_refusal",
+        "test_streaming_messages_emits_error_event_instead_of_silent_close",
+        "test_streaming_chat_completions_emits_error_frame",
+        "test_production_session_survives_a_pre_native_capacity_refusal",
+        "test_full_reuse_charges_no_fresh_vision_work",
+        "test_boundary_at_limit_minus_one_and_plus_one",
+        "test_cache_outcomes_are_distinguished",
+        "test_hint_identity_change_compaction_and_eviction_never_become_a_hit",
+        "test_coverage_refusal_classifies_the_admission_stage",
+        "test_capability_metadata_publishes_the_fresh_workload_budget"
+      ],
+      "gate": "vision-capacity-policy",
+      "gate_command": "{python} tools/run_common_gate.py --seam vision-capacity-policy --out {result}",
+      "gate_node": "tests/test_fresh_vision_patch_admission.py",
+      "gate_result_schema": "ds41f.common-gate.v1",
+      "id": "vision-capacity-policy",
+      "kind": "invariant",
+      "non_claims": [
+        "does not qualify every image workload"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "checkpoint variant registration and image admission policy"
+      },
+      "property": "image admission/capacity reads the registered variant policy, not a profile-name literal",
+      "required_for_conformance": true,
+      "requirement": "The Flash-1017 variant registers sequential per-image pixel validation and the historical patch discount; an unregistered profile fails closed."
+    }
+  ],
+  "status": "current",
+  "supersedes": [
+    {
+      "edition": "official-semantics-authority-v0",
+      "original_flash_model_py_sha256": "4e9ae23620edc8028ccc5d5fef552ab7fdc7dcd6f79608754fe9f67644056f65",
+      "reason": "Provenance-only pin (CLEAN provenance, not numerical validation) for the original Flash snapshot. Production is Flash-1017; this edition pins the 1017 reference and retains the original Flash only as the oracle revision of the retained fixture family.",
+      "revision": "dba1be0a40aa45a94ad051997016db3960a90277",
+      "scope": "original Flash snapshot"
+    }
+  ]
+}

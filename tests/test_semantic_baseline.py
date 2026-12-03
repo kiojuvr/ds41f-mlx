@@ -90,6 +90,34 @@ def test_fixture_gate_command_is_retained(edition):
     assert 'run_native_attention_output_projection_1017_against_official_reference.py' in seam['gate_command']
 
 
+def test_reference_hc_ffn_check_is_not_a_required_runtime_gate(edition):
+    seams = checker.expand_seams(edition)
+    reference = next(m for m in edition['fixture_family']['members']
+                     if m['id'] == 'fixture:hc-ffn-moe-subblock')
+    assert reference.get('required_for_conformance') is False
+    assert reference.get('reference_check_only') is True
+    runtime = seams['hc-ffn-moe-subblock-runtime']
+    assert runtime.get('required_for_conformance') is True
+    assert 'check_runtime_hc_ffn_expert_path.py' in runtime['gate_command']
+    assert runtime.get('gate_result_schema') == 'ds41f.runtime-hc-ffn-expert-path.v1'
+
+
+def test_oracle_revision_preserves_the_prior_edition(edition):
+    revision = edition['oracle_revision']
+    prior = ROOT / revision['prior_edition']['path']
+    assert prior.exists()
+    assert _sha(prior) == revision['prior_edition']['sha256']
+    archived_receipt = ROOT / revision['prior_edition']['receipts'][0]
+    receipt = json.loads(archived_receipt.read_text())
+    assert receipt['semantic_edition_sha256'] == revision['prior_edition']['sha256']
+    member = next(m for m in edition['fixture_family']['members']
+                  if m['id'] == revision['fixture'])
+    assert member['fixture_sha256'] == revision['new_fixture_sha256']
+    old = ROOT / 'docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json'
+    assert old.exists()
+    assert _sha(old) == revision['old_fixture_sha256']
+
+
 def test_projection_1017_fixture_is_required(edition):
     member = next(m for m in edition['fixture_family']['members']
                   if m['id'] == 'fixture:attention-output-projection-1017')

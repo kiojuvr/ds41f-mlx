@@ -392,7 +392,8 @@
         "non_claims": [
           "bounded stage fixture; not full-model semantics",
           "old fixtured expected values predate 2e107d65 and 72736681",
-          "does not by itself establish categorical or trajectory equality"
+          "does not by itself establish categorical or trajectory equality",
+          "reference-vs-fixture reproducibility only; not the candidate runtime Expert path"
         ],
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -401,8 +402,9 @@
         },
         "recorder": "tools/run_official_hc_ffn_moe_subblock_fixture.py",
         "recorder_sha256": "07973d0b7fc759ebdaecf240d891f3a2b10793fca8d44870e295bfa5ed66a126",
+        "reference_check_only": true,
         "reference_revision": "original-flash-4e9ae236",
-        "required_for_conformance": true
+        "required_for_conformance": false
       },
       {
         "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
@@ -737,6 +739,25 @@
         "name": "hc_split_sinkhorn",
         "seam": "hc-sinkhorn-order"
       }
+    ]
+  },
+  "oracle_revision": {
+    "fixture": "fixture:hc-ffn-moe-subblock",
+    "id": "hc-ffn-2026-12-04",
+    "new_fixture_sha256": "f3ac2e8d6c3ddc9d544f17d13a73c84d13ac9ebe3ba90cf9a61c1ea9cbb58193",
+    "old_fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
+    "prior_edition": {
+      "edition": "flash-1017-sem-v1",
+      "path": "docs/semantic-edition/editions/flash-1017-sem-v1-662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd.json",
+      "receipts": [
+        "docs/semantic-edition/receipts/candidate-a9bc961-does-not-conform.json"
+      ],
+      "sha256": "662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd"
+    },
+    "reason": "saved fixture predates the routed-Expert FP8 activation and HC post residual-axis reference fixes; tolerances unchanged",
+    "reference_fixes": [
+      "2e107d65",
+      "72736681"
     ]
   },
   "owner": "docs/semantic-baseline.md",
@@ -1139,6 +1160,29 @@
       "property": "image admission/capacity reads the registered variant policy, not a profile-name literal",
       "required_for_conformance": true,
       "requirement": "The Flash-1017 variant registers sequential per-image pixel validation and the historical patch discount; an unregistered profile fails closed."
+    },
+    {
+      "comparison": "within-predeclared-tolerance",
+      "evidence": [
+        "tools/check_runtime_hc_ffn_expert_path.py",
+        "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json"
+      ],
+      "execution_source": "installed_wheel",
+      "gate": "tools/check_runtime_hc_ffn_expert_path.py",
+      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path.py --fixture artifacts/hc-ffn-moe-subblock-official-reference-fixture.json --out {result}",
+      "gate_result_schema": "ds41f.runtime-hc-ffn-expert-path.v1",
+      "id": "hc-ffn-moe-subblock-runtime",
+      "kind": "bounded",
+      "non_claims": [
+        "runtime Expert path only; hc_post is a separate stage check",
+        "bounded fixed-input stage comparison; not full-model semantics"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json (revised 2026-12-04)"
+      },
+      "required_for_conformance": true,
+      "requirement": "The candidate installed Runtime Expert path reproduces the independent oracle for the fixed ffn_norm input, expert ids and routing weights through weighted intermediate, w2, routed sum and shared merge. The hc_post stage check is separate evidence and does not establish full MoE conformance."
     }
   ],
   "status": "current",

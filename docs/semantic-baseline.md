@@ -304,6 +304,12 @@ Runtime admission: the tool proves the artifacts exist, hash, and are bound to t
 candidate identity; it does not prove that a human executed the command. The
 recorded `tool` string and receipt file hashes make the run auditable.
 
+An oracle revision is the controlled exception: it preserves the prior edition
+file and hash under `docs/semantic-edition/editions/`, keeps the old fixture and
+its receipts, records the old/new fixture hashes and reference fixes in
+`oracle_revision`, and new receipts pin the revised edition. The old receipt
+therefore remains reproducible against the preserved edition file.
+
 ## Updating the execution baseline
 
 Use this sequence for an MLX, oMLX, native-kernel or compiler update. The update is

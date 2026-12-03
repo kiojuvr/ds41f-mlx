@@ -285,6 +285,35 @@ def _validate_adoption_policy(policy: Any, problems: list[str]) -> None:
         problems.append('adoption_policy.performance.minimum_effect is missing')
 
 
+def _oracle_revision_problems(edition: dict[str, Any], root: Path) -> list[str]:
+    revision = edition.get('oracle_revision')
+    if revision is None:
+        return []
+    if not isinstance(revision, dict):
+        return ['oracle_revision must be an object']
+    problems: list[str] = []
+    prior = revision.get('prior_edition') or {}
+    path = prior.get('path')
+    if not isinstance(path, str):
+        problems.append('oracle revision prior edition path is missing')
+    else:
+        prior_path = root / path
+        if not prior_path.exists():
+            problems.append(f'oracle revision prior edition is missing: {path}')
+        elif sha256_file(prior_path) != prior.get('sha256'):
+            problems.append('oracle revision prior edition hash differs')
+    for key in ('old_fixture_sha256', 'new_fixture_sha256'):
+        if not isinstance(revision.get(key), str) or not SHA.fullmatch(revision[key]):
+            problems.append(f'oracle revision {key} must be 64-hex')
+    member = next((row for row in edition.get('fixture_family', {}).get('members', [])
+                   if row.get('id') == revision.get('fixture')), None)
+    if member is None:
+        problems.append('oracle revision fixture member is missing')
+    elif member.get('fixture_sha256') != revision.get('new_fixture_sha256'):
+        problems.append('oracle revision new fixture hash differs from the member')
+    return problems
+
+
 def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     problems: list[str] = []
     if edition.get('schema') != 'ds41f.semantic-edition.v1':
@@ -471,6 +500,8 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     _validate_adoption_policy(edition.get('adoption_policy'), problems)
     if not edition.get('non_claims'):
         problems.append('non_claims must be non-empty')
+
+    problems.extend(_oracle_revision_problems(edition, root))
     return problems
 
 
