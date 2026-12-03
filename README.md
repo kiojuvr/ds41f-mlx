@@ -385,37 +385,50 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 
 ## Measured performance
 
-**Benchmark: oMLX External Benchmark**, measured 2026-11-01 using unmodified
+**Benchmark: oMLX External Benchmark**, measured 2026-12-03 using unmodified
 [jundot/omlx](https://github.com/jundot/omlx) benchmark/client functions at
 [`17fce1d939f65a3cb92616862710c3007ea32b95`](https://github.com/jundot/omlx/tree/17fce1d939f65a3cb92616862710c3007ea32b95).
 **Mac Studio M3 Ultra / 512 GB**, actual **DeepSeek-V4.1-Flash-1017** checkpoint;
-Production `ds41f-mlx==0.23.0` from `960036e9`, **`mtp-serving-v1`, native GLM,
-paired MTP, corrected Recipe 0.2.0**.
+Production `ds41f-mlx==0.23.0` from `c035f553`, five oMLX overlays including the
+WP-V1 head, **`mtp-serving-v1`, `DecodePipeline(8)`, native GLM, paired MTP,
+corrected Recipe 0.2.0**.
 
 Single requests over loopback Chat Completions, `code_python`, **128 requested
 generation tokens**, **temperature 0**, reasoning **none** (effective top-p 1.0).
-Official quick warmup: target 32 prompt tokens / 8 generation tokens. Model already
-loaded; fresh UUID-prefixed prompts, no cache flush or batch tests.
-[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark/report.md).
+Official quick warmup: target 32 prompt tokens / 8 generation tokens. Model
+loaded; fresh UUID-prefixed prompts, no cache flush or batch tests. The process
+was freshly restarted before the run; no rebuild or re-admission.
+[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261203/report.md).
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,161 / 128 | 2.901 | 400.1 | 29.5 | 7.247 |
-| 4K | 4,514 / 128 | 9.925 | 454.8 | 28.9 | 14.362 |
-| 8K | 8,307 / 128 | 17.625 | 471.3 | 28.6 | 22.103 |
-| 16K | 15,916 / 128 | 23.059 | 690.2 | 29.0 | 27.469 |
-| 32K | 31,032 / 128 | 38.497 | 806.1 | 29.7 | 42.801 |
-| 64K | 61,935 / 128 | 74.786 | 828.2 | 28.2 | 79.330 |
-| 128K | 121,763 / 128 | 155.107 | 785.0 | 24.7 | 160.284 |
-| 200K | 184,990 / 128 | 245.073 | 754.8 | 24.1 | 250.387 |
+| 1K | 1,158 / 128 | 3.093 | 374.4 | 35.6 | 6.687 |
+| 4K | 4,513 / 128 | 10.787 | 418.4 | 34.5 | 14.500 |
+| 8K | 8,308 / 128 | 18.911 | 439.3 | 39.1 | 22.187 |
+| 16K | 15,914 / 128 | 24.148 | 659.0 | 30.5 | 28.350 |
+| 32K | 31,029 / 128 | 39.769 | 780.2 | 34.0 | 43.537 |
+| 64K | 61,938 / 128 | 77.557 | 798.6 | 31.2 | 81.654 |
+| 128K | 121,761 / 128 | 160.354 | 759.3 | 29.3 | 164.727 |
+| 200K | 184,987 / 128 | 242.543 | 762.7 | 29.1 | 246.940 |
 
 Targets are approximate (200K = 200,000; other K labels are powers of two).
 Streamed usage reported **0 cached tokens** for every trial; all ended with
 `finish_reason=length`. **External TTFT includes HTTP/delivery overhead**;
 processing is **actual prompt tokens / TTFT**, not native prefill throughput.
 Generation is **completion tokens / first-to-last-content span**, per upstream;
-SSE heartbeats are not content. **MTP acceptance is not measured.** These are
+SSE heartbeats are not content. **MTP acceptance is not measured by this table**;
+the Runtime's per-request cycles and acceptance are in the report. These are
 single observations, not an SLA or a latency guarantee at the context ceiling.
+
+This installation includes the decode changes deployed after the
+[2026-11-01 campaign](artifacts/omlx-external-benchmark/report.md): generation is
+**5.2–36.7 % higher (median +19.0 %)**, while cold TTFT is −1.0 to +8.7 % and
+end-to-end is −7.7 to +3.2 % under the same single-cold-request workload. Prefill
+dominates long-context TTFT, so a decode gain moves that end-to-end wait only
+where generation is a material share; it compounds on warm pairs, continuations
+and long generations, which this campaign does not measure. The TTFT comparison
+also spans a freshly restarted Runtime process and is not a controlled prefill
+A/B; see the report for the process state and paired evidence.
 
 ## Current limitations
 

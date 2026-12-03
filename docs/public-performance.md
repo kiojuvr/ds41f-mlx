@@ -1,7 +1,8 @@
 # Ordinary MTP public benchmark — 2026-10-16
 
 Historical native-execution receipt, superseded for README publication by the
-[oMLX External Benchmark](../artifacts/omlx-external-benchmark/report.md).
+[2026-12-03 oMLX External Benchmark](../artifacts/omlx-external-benchmark-20261203/report.md),
+and before that by the [2026-11-01 campaign](../artifacts/omlx-external-benchmark/report.md).
 References below to README columns/medians describe the earlier publication,
 not the current external measurements.
 

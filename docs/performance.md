@@ -17,12 +17,24 @@ receipts are not rewritten.
 
 ## Current public benchmark
 
-The README's current figures use the [oMLX External Benchmark](../artifacts/omlx-external-benchmark/report.md)
-against Flash-1017 Production: single requests, `code_python`, approximate 1K–200K
+The README's current figures use the [2026-12-03 oMLX External
+Benchmark](../artifacts/omlx-external-benchmark-20261203/report.md) against
+Flash-1017 Production (`ds41f-mlx==0.23.0` from `c035f553`, five oMLX overlays,
+E11 `DecodePipeline(8)`): single requests, `code_python`, approximate 1K–200K
 prompt targets, 128 requested generation tokens, temperature 0 and reasoning none.
 External TTFT includes HTTP/delivery overhead; processing throughput is a TTFT-based
 estimate, not native prefill throughput. Generation uses the official external
-first-to-last-content span; MTP acceptance is not measured.
+first-to-last-content span; MTP acceptance is not measured by the table, although
+the report retains the Runtime's per-request cycles and acceptance. The
+installation includes the E11 and WP-V1 decode changes deployed after the
+2026-11-01 campaign; their paired measurements are in the
+[roadmap](performance-optimization-roadmap.md).
+
+The [2026-11-01 campaign](../artifacts/omlx-external-benchmark/report.md) remains
+the historical record under the same client and settings. The [2026-11-30
+measured baseline](performance-baseline-20261130/README.md) records the earlier
+installed payload at 2K–200K with 512-token generations, cold/warm/continuation
+requests, Runtime phases and MTP acceptance.
 
 The earlier [2026-10-16 ordinary MTP benchmark](public-performance.md) records the
 then-current native default on M3 Ultra / 512 GB: 8K, 32K and 256K cold prompts plus
