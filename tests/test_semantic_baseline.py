@@ -92,6 +92,34 @@ def test_fixture_gate_command_is_retained(edition):
     assert 'run_native_attention_output_projection_1017_against_official_reference.py' in seam['gate_command']
 
 
+def test_adoption_ready_requires_a_valid_edition(tmp_path):
+    archived = (ROOT / 'docs/semantic-edition/editions/'
+                'flash-1017-sem-v1-662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd.json')
+    out = tmp_path / 'check.json'
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'),
+         '--edition', str(archived), '--require-evidence', '--out', str(out)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert completed.returncode == 1
+    receipt = json.loads(out.read_text())
+    assert receipt['ok'] is False
+    assert receipt['adoption_ready'] is False
+
+
+def test_recheck_fails_when_the_receipt_is_missing(tmp_path):
+    checkpoint = Path('/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017')
+    if not checkpoint.exists() or not (ROOT / '.git').exists():
+        pytest.skip('checkpoint or git repository is not mounted')
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/recheck_archived_edition.py'),
+         '--checkpoint', str(checkpoint), '--receipt', str(tmp_path / 'missing.json')],
+        cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert completed.returncode == 1
+    record = json.loads(completed.stdout)
+    assert record['ok'] is False
+    assert record['receipt_missing'].endswith('missing.json')
+
+
 def test_archived_edition_rechecks_at_its_revision(tmp_path):
     checkpoint = Path('/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017')
     if not checkpoint.exists() or not (ROOT / '.git').exists():

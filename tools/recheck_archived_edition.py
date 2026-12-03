@@ -6,6 +6,10 @@ its fixture hashes refer to the tree of the revision that produced it.  This too
 checks out that revision into a detached worktree, verifies the archived edition
 and receipt hashes against it, runs the worktree's own edition checker with the
 recorded checkpoint, and removes the worktree.
+
+This is an edition-level recheck: the worktree checker verifies the edition
+structure, ledger, fixture hashes and checkpoint. It does not re-verify the
+individual seam receipts or their evidence.
 """
 from __future__ import annotations
 
@@ -51,11 +55,18 @@ def run(edition_file: Path, revision: str, receipt: Path | None, checkpoint: str
         old_edition = worktree / 'docs/semantic-edition/flash-1017-sem-v1.json'
         record['worktree_edition_sha256'] = _sha(old_edition)
         record['edition_matches_worktree'] = record['worktree_edition_sha256'] == record['archived_edition_sha256']
-        if receipt is not None and receipt.exists():
-            receipt_document = json.loads(receipt.read_text())
-            record['receipt_edition_sha256'] = receipt_document.get('semantic_edition_sha256')
-            record['receipt_matches_archived'] = (
-                record['receipt_edition_sha256'] == record['archived_edition_sha256'])
+        receipt_ok = True
+        if receipt is not None:
+            if not receipt.exists():
+                record['receipt_missing'] = str(receipt)
+                receipt_ok = False
+            else:
+                receipt_document = json.loads(receipt.read_text())
+                record['receipt_edition_sha256'] = receipt_document.get('semantic_edition_sha256')
+                record['receipt_matches_archived'] = (
+                    record['receipt_edition_sha256'] == record['archived_edition_sha256'])
+                receipt_ok = record['receipt_matches_archived']
+        record['receipt_checked'] = receipt is not None
         command = [sys.executable, str(worktree / 'tools/check_semantic_edition.py'),
                    '--require-evidence']
         if checkpoint:
@@ -65,7 +76,7 @@ def run(edition_file: Path, revision: str, receipt: Path | None, checkpoint: str
         record['checker_stdout'] = completed.stdout[-4000:]
         record['checker_stderr'] = completed.stderr[-2000:]
         record['ok'] = (record['edition_matches_worktree']
-                        and record.get('receipt_matches_archived', True)
+                        and receipt_ok
                         and completed.returncode == 0)
     finally:
         if keep:

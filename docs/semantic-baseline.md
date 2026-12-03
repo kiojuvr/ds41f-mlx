@@ -308,9 +308,11 @@ An oracle revision is the controlled exception: it preserves the prior edition
 file and hash under `docs/semantic-edition/editions/`, keeps the old fixture and
 its receipts, records the old/new fixture hashes and reference fixes in
 `oracle_revision`, and new receipts pin the revised edition. The old receipt's
-edition hash matches the preserved file; full re-verification uses the recorded Git
-revision and `recheck_archived_edition.py`, which restores the old ledger and
-fixtures in a detached worktree and re-runs that tree's checker.
+edition hash matches the preserved file; an edition-level recheck uses the recorded
+Git revision and `recheck_archived_edition.py`, which restores the old ledger and
+fixtures in a detached worktree, re-runs that tree's edition checker, and matches
+the old receipt's edition hash. It does not re-verify the individual seam receipts
+or their evidence.
 
 ## Updating the execution baseline
 

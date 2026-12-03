@@ -747,7 +747,8 @@ def main() -> int:
         'ledger_sha256': sha256_file(ledger_file) if ledger is not None else None,
         'checks': checks,
         'gate_tools_missing': gate_missing,
-        'adoption_ready': not gate_missing,
+        'gate_tools_present': not gate_missing,
+        'adoption_ready': bool(ok and not gate_missing),
         'ok': ok,
     }
     if args.out:
