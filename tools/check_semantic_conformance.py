@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Issue or template a semantic-conformance receipt for one execution edition.
+"""Issue a semantic-conformance receipt for one candidate execution edition.
 
-This tool validates a candidate input and derives the verdict mechanically; it does
-not execute the gates.  The gates remain the retained fixtures, tests and acceptance
-tools named by each seam in the semantic edition.
+The tool does not execute gates and does not accept an operator's pass/fail
+declaration.  It consumes gate-produced ``ds41f.seam-receipt.v1`` documents,
+verifies the hash of every evidence file they name, and binds those receipts to
+one execution identity and one wheel.  ``adoption_eligible`` is the only field an
+adoption decision may use; it also requires that no coverage gap is open.
 """
 from __future__ import annotations
 
@@ -22,11 +24,13 @@ from tools import check_semantic_edition as edition_checker  # noqa: E402
 
 DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 INPUT_SCHEMA = 'ds41f.semantic-conformance-input.v1'
+SEAM_RECEIPT_SCHEMA = 'ds41f.seam-receipt.v1'
 RECEIPT_SCHEMA = 'ds41f.semantic-conformance.v1'
 STATUSES = {'pass', 'fail', 'not_run'}
 REQUIRED_EXECUTION = (
     'name',
     'identity_sha256',
+    'wheel_sha256',
     'checkpoint_variant',
     'numerical_profile',
     'mlx',
@@ -37,10 +41,137 @@ REQUIRED_EXECUTION = (
 SEMANTIC_KINDS = {'exact', 'specified', 'invariant', 'distributional'}
 
 
+def _resolve(path: str | Path, root: Path) -> Path:
+    candidate = Path(path)
+    return candidate if candidate.is_absolute() else root / candidate
+
+
+def _verify_evidence(entries: Any, root: Path, label: str, problems: list[str]) -> int:
+    if not isinstance(entries, list) or not entries:
+        problems.append(f'{label}: evidence must be a non-empty list')
+        return 0
+    checked = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            problems.append(f'{label}: evidence entry must be an object')
+            continue
+        path = entry.get('path')
+        digest = entry.get('sha256')
+        if not isinstance(path, str) or not path:
+            problems.append(f'{label}: evidence entry needs a path')
+            continue
+        if not isinstance(digest, str) or not edition_checker.SHA.fullmatch(digest):
+            problems.append(f'{label}: evidence entry needs a 64-hex sha256')
+            continue
+        resolved = _resolve(path, root)
+        if not resolved.exists():
+            problems.append(f'{label}: evidence file is missing: {path}')
+            continue
+        if edition_checker.sha256_file(resolved) != digest:
+            problems.append(f'{label}: evidence hash differs: {path}')
+            continue
+        checked += 1
+    return checked
+
+
+def _load_seam_receipts(
+    payload: dict[str, Any],
+    seams: dict[str, dict[str, Any]],
+    execution: dict[str, Any],
+    edition: dict[str, Any],
+    receipt_root: Path,
+    evidence_root: Path,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    problems: list[str] = []
+    receipts = payload.get('seam_receipts')
+    if not isinstance(receipts, list):
+        return [], ['seam_receipts must be a list']
+    loaded: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in receipts:
+        if not isinstance(entry, str) or not entry:
+            problems.append('seam receipt entry must be a path string')
+            continue
+        path = _resolve(entry, receipt_root)
+        if not path.exists():
+            problems.append(f'seam receipt is missing: {entry}')
+            continue
+        try:
+            document = json.loads(path.read_text())
+        except json.JSONDecodeError as exc:
+            problems.append(f'seam receipt is not JSON: {entry} ({exc})')
+            continue
+        label = f'receipt {entry}'
+        if document.get('schema') != SEAM_RECEIPT_SCHEMA:
+            problems.append(f'{label}: unexpected schema')
+            continue
+        sid = document.get('seam')
+        if sid not in seams:
+            problems.append(f'{label}: unknown seam {sid!r}')
+            continue
+        if sid in seen:
+            problems.append(f'{label}: duplicate seam {sid}')
+            continue
+        seen.add(sid)
+        if document.get('semantic_edition') != edition.get('edition'):
+            problems.append(f'{label}: semantic_edition differs from the edition')
+        if document.get('execution_identity_sha256') != execution.get('identity_sha256'):
+            problems.append(f'{label}: execution identity differs from the candidate')
+        status = document.get('status')
+        if status not in STATUSES:
+            problems.append(f'{label}: status must be pass, fail or not_run')
+            continue
+        if not str(document.get('tool', '')).strip():
+            problems.append(f'{label}: tool is missing')
+        if status != 'not_run':
+            _verify_evidence(document.get('evidence'), evidence_root, label, problems)
+        elif document.get('evidence'):
+            _verify_evidence(document.get('evidence'), evidence_root, label, problems)
+        if seams[sid].get('kind') in SEMANTIC_KINDS and 'tolerance' in document:
+            problems.append(f'{label}: a tolerance is not admissible for a {seams[sid].get("kind")} seam')
+        loaded.append({
+            'seam': sid,
+            'status': status,
+            'receipt': entry,
+            'receipt_sha256': edition_checker.sha256_file(path),
+            'evidence_count': len(document.get('evidence') or []),
+        })
+    return loaded, problems
+
+
+def _load_ledger(edition: dict[str, Any], edition_file: str | Path) -> dict[str, Any] | None:
+    try:
+        path = edition_checker.ledger_path(edition, edition_file)
+    except ValueError:
+        return None
+    return edition_checker.load(path) if path.exists() else None
+
+
+def _reference_arm(ledger: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not ledger:
+        return None
+    current = next((arm for arm in ledger.get('arms', [])
+                    if isinstance(arm, dict) and arm.get('status') == 'current'), None)
+    if not current:
+        return None
+    return {
+        'id': current.get('id'),
+        'identity_sha256': current.get('identity_sha256'),
+        'wheel_sha256': current.get('wheel_sha256'),
+        'mlx': current.get('mlx'),
+        'omlx': current.get('omlx'),
+    }
+
+
 def evaluate(
     edition: dict[str, Any],
     edition_sha256: str,
     payload: dict[str, Any],
+    *,
+    ledger: dict[str, Any] | None = None,
+    ledger_sha256: str | None = None,
+    receipt_root: Path = ROOT,
+    evidence_root: Path = ROOT,
     recorded: str | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate the candidate input and derive the receipt.  Errors mean invalid input."""
@@ -51,45 +182,39 @@ def evaluate(
     if payload.get('semantic_edition') != edition.get('edition'):
         problems.append('input semantic_edition differs from the edition')
     execution = payload.get('execution') or {}
+    if not isinstance(execution, dict):
+        return None, ['execution must be an object']
     for key in REQUIRED_EXECUTION:
         if not str(execution.get(key, '')).strip():
             problems.append(f'execution.{key} is required')
-    if not edition_checker.SHA.fullmatch(str(execution.get('identity_sha256', ''))):
-        problems.append('execution.identity_sha256 must be 64-hex')
+    for key in ('identity_sha256', 'wheel_sha256'):
+        _value = execution.get(key)
+        if not isinstance(_value, str) or not edition_checker.SHA.fullmatch(_value):
+            problems.append(f'execution.{key} must be 64-hex')
     if execution.get('checkpoint_variant') != edition['authorities']['model_data'].get('checkpoint_variant'):
         problems.append('execution.checkpoint_variant differs from the edition')
     if execution.get('numerical_profile') != edition['numerical_contract'].get('profile'):
         problems.append('execution.numerical_profile differs from the edition')
-    overlays = execution.get('overlays', [])
-    if not isinstance(overlays, list):
-        problems.append('execution.overlays must be a list when present')
+    if not isinstance(execution.get('overlays'), list) or not execution.get('overlays'):
+        problems.append('execution.overlays must be a non-empty list')
+    admission_text = ''
+    admission = execution.get('admission_evidence')
+    if _verify_evidence(admission, evidence_root, 'execution.admission_evidence', problems) == 0:
+        problems.append('execution.admission_evidence has no verified file')
+    else:
+        for entry in admission:
+            resolved = _resolve(entry['path'], evidence_root)
+            admission_text += resolved.read_text(errors='replace')
+        identity = execution.get('identity_sha256')
+        wheel = execution.get('wheel_sha256')
+        if identity and identity not in admission_text:
+            problems.append('admission evidence does not contain the candidate identity')
+        if wheel and wheel not in admission_text:
+            problems.append('admission evidence does not contain the candidate wheel sha256')
 
-    results = payload.get('results')
-    if not isinstance(results, list):
-        problems.append('results must be a list')
-        results = []
-    by_seam: dict[str, dict[str, Any]] = {}
-    for result in results:
-        if not isinstance(result, dict):
-            problems.append('result entry must be an object')
-            continue
-        sid = result.get('seam')
-        if sid not in seams:
-            problems.append(f'unknown seam {sid!r}')
-            continue
-        if sid in by_seam:
-            problems.append(f'duplicate result for seam {sid}')
-            continue
-        status = result.get('status')
-        if status not in STATUSES:
-            problems.append(f'{sid}: status must be pass, fail or not_run')
-            continue
-        if status != 'not_run' and not result.get('evidence'):
-            problems.append(f'{sid}: {status} requires evidence')
-        kind = seams[sid].get('kind')
-        if kind in SEMANTIC_KINDS and 'tolerance' in result:
-            problems.append(f'{sid}: a tolerance is not admissible for a {kind} seam')
-        by_seam[sid] = result
+    loaded, receipt_problems = _load_seam_receipts(payload, seams, execution, edition, receipt_root, evidence_root)
+    problems.extend(receipt_problems)
+    by_seam = {row['seam']: row for row in loaded}
 
     failures: list[str] = []
     missing: list[str] = []
@@ -98,17 +223,19 @@ def evaluate(
     rows: list[dict[str, Any]] = []
     for sid, seam in seams.items():
         required = bool(seam.get('required_for_conformance'))
-        result = by_seam.get(sid)
-        status = result.get('status') if result else 'not_run'
-        row = {
+        row = by_seam.get(sid)
+        status = row['status'] if row else 'not_run'
+        result = {
             'seam': sid,
             'kind': seam.get('kind'),
             'required_for_conformance': required,
             'status': status,
         }
-        if result and result.get('evidence'):
-            row['evidence'] = result['evidence']
-        rows.append(row)
+        if row:
+            result['receipt'] = row['receipt']
+            result['receipt_sha256'] = row['receipt_sha256']
+            result['evidence_count'] = row['evidence_count']
+        rows.append(result)
         if required:
             if status == 'pass':
                 passed.append(sid)
@@ -127,19 +254,26 @@ def evaluate(
         verdict = 'conforms'
     semantic_failures = [sid for sid in failures if seams[sid].get('kind') in SEMANTIC_KINDS]
     numerical_failures = [sid for sid in failures if seams[sid].get('kind') not in SEMANTIC_KINDS]
-    if problems:
-        return None, problems
+    open_gaps = [gap for gap in edition.get('coverage_gaps', [])
+                 if isinstance(gap, dict) and gap.get('status') == 'open']
+    coverage_complete = not open_gaps
+    evidence_verified = True  # a valid input has every named evidence file hash-verified
     receipt = {
         'schema': RECEIPT_SCHEMA,
         'recorded_utc': recorded or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
         'semantic_edition': edition.get('edition'),
         'semantic_edition_sha256': edition_sha256,
+        'execution_ledger_sha256': ledger_sha256,
+        'reference_arm': _reference_arm(ledger),
         'execution': execution,
         'verdict': verdict,
+        'evidence_verified': evidence_verified,
+        'coverage_complete': coverage_complete,
+        'adoption_eligible': bool(evidence_verified and verdict == 'conforms' and coverage_complete),
         'semantic_violation': bool(semantic_failures),
         'numerical_violation': bool(numerical_failures),
         'counts': {
-            'required': len(seams) - sum(1 for seam in seams.values() if not seam.get('required_for_conformance')),
+            'required': sum(1 for seam in seams.values() if seam.get('required_for_conformance')),
             'passed': len(passed),
             'failed': len(failures),
             'not_run': len(missing),
@@ -147,9 +281,12 @@ def evaluate(
         },
         'violations': {'semantic': semantic_failures, 'numerical': numerical_failures},
         'optional_failures': optional_failures,
+        'coverage_gaps_open': [gap.get('id') for gap in open_gaps],
         'results': rows,
         'coverage_gaps': edition.get('coverage_gaps', []),
     }
+    if problems:
+        return None, problems
     return receipt, []
 
 
@@ -161,6 +298,7 @@ def template(edition: dict[str, Any]) -> dict[str, Any]:
         'execution': {
             'name': '<checkpoint-variant>-<date>-<feature-tag>',
             'identity_sha256': '<mtp_identity.inspect identity_sha256>',
+            'wheel_sha256': '<candidate wheel sha256>',
             'checkpoint_variant': edition['authorities']['model_data'].get('checkpoint_variant'),
             'numerical_profile': edition['numerical_contract'].get('profile'),
             'mlx': '',
@@ -168,17 +306,10 @@ def template(edition: dict[str, Any]) -> dict[str, Any]:
             'mlx_lm': '',
             'omlx': '',
             'overlays': [],
-            'wheel_sha256': '',
+            'admission_evidence': [],
         },
-        'results': [
-            {
-                'seam': sid,
-                'required_for_conformance': bool(seam.get('required_for_conformance')),
-                'status': 'not_run',
-                'evidence': [],
-            }
-            for sid, seam in seams.items()
-        ],
+        'seam_receipts': [],
+        'required_seams': [sid for sid, seam in seams.items() if seam.get('required_for_conformance')],
     }
 
 
@@ -188,6 +319,8 @@ def main() -> int:
     parser.add_argument('--input', help='candidate conformance input JSON')
     parser.add_argument('--out', help='write the conformance receipt JSON')
     parser.add_argument('--template', action='store_true', help='print a candidate input template and exit')
+    parser.add_argument('--receipt-root', default=str(ROOT), help='root for seam receipt paths')
+    parser.add_argument('--evidence-root', default=str(ROOT), help='root for evidence paths')
     args = parser.parse_args()
 
     edition = edition_checker.load(args.edition)
@@ -207,8 +340,30 @@ def main() -> int:
     if not args.input:
         parser.error('--input is required unless --template is used')
 
+    ledger = _load_ledger(edition, args.edition)
+    ledger_sha = None
+    ledger_problems: list[str] = []
+    if ledger is not None:
+        ledger_sha = edition_checker.sha256_file(edition_checker.ledger_path(edition, args.edition))
+        ledger_problems = edition_checker.validate_ledger(ledger, edition)
+    else:
+        ledger_problems = ['execution ledger is missing']
+    if ledger_problems:
+        print('FAIL execution ledger is invalid')
+        for problem in ledger_problems:
+            print(f'  {problem}')
+        return 1
+
     payload = edition_checker.load(args.input)
-    receipt, problems = evaluate(edition, edition_sha, payload)
+    receipt, problems = evaluate(
+        edition,
+        edition_sha,
+        payload,
+        ledger=ledger,
+        ledger_sha256=ledger_sha,
+        receipt_root=Path(args.receipt_root),
+        evidence_root=Path(args.evidence_root),
+    )
     if problems:
         print('FAIL conformance input is invalid')
         for problem in problems:
@@ -220,6 +375,9 @@ def main() -> int:
     counts = receipt['counts']
     print(
         f"PASS conformance receipt: verdict={receipt['verdict']} "
+        f"evidence_verified={receipt['evidence_verified']} "
+        f"coverage_complete={receipt['coverage_complete']} "
+        f"adoption_eligible={receipt['adoption_eligible']} "
         f"required={counts['required']} passed={counts['passed']} "
         f"failed={counts['failed']} not_run={counts['not_run']}"
     )

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Validate the versioned semantic edition and its pinned authorities.
+"""Validate the versioned semantic edition, its execution ledger and pinned evidence.
 
 Model-free by default.  The checker verifies schema and seam policy, the runtime
 registration and dependency-lock cross-checks, and the hashes of evidence that is
 present in the checkout. ``--checkpoint`` additionally re-hashes the small official
 reference files and checkpoint metadata; the 48-shard byte check remains the
 installed admission's job.
+
+The semantic edition is immutable with respect to execution changes.  Adopted arms
+and performance series live in the separate, append-only execution ledger, so an
+identity-preserving rebuild never changes the semantic-edition hash.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
 DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 
 KINDS = {'exact', 'specified', 'bounded', 'distributional', 'invariant', 'compatibility'}
@@ -43,6 +48,18 @@ TRIGGER_IDS = {
 }
 REQUIRED_NON_TRIGGERS = {'mlx-version', 'mlx-metal-version', 'mlx-lm-revision', 'omlx-version', 'omlx-overlay'}
 EXECUTION_TRIGGER_TOKENS = ('mlx', 'omlx', 'overlay', 'native-kernel', 'compiler', 'performance')
+GAP_STATUSES = {'open', 'closed', 'waived'}
+ADOPTION_PERFORMANCE_KEYS = {
+    'primary_metric',
+    'long_context_check',
+    'repetitions',
+    'minimum_effect',
+    'guardrails',
+    'single_change_design',
+    'combined_design',
+    'no_measurable_gain',
+    'rebaseline',
+}
 SHA = re.compile(r'^[0-9a-f]{64}$')
 REV = re.compile(r'^[0-9a-f]{40}$')
 EDITION = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)+$')
@@ -54,6 +71,14 @@ def sha256_file(path: Path) -> str:
 
 def load(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text())
+
+
+def ledger_path(edition: dict[str, Any], edition_file: str | Path) -> Path:
+    relative = edition.get('execution_ledger')
+    if not isinstance(relative, str) or not relative.strip():
+        raise ValueError('edition.execution_ledger is missing')
+    ledger = Path(relative)
+    return ledger if ledger.is_absolute() else (Path(edition_file).resolve().parent / ledger)
 
 
 def _require_sha(problems: list[str], value: Any, label: str) -> None:
@@ -70,15 +95,17 @@ def expand_seams(edition: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """All seam ids, including the fixture-family members."""
     seams: dict[str, dict[str, Any]] = {}
     for seam in edition.get('seams', []):
-        seams[seam['id']] = seam
+        if isinstance(seam, dict) and seam.get('id'):
+            seams[seam['id']] = seam
     family = edition.get('fixture_family', {})
-    for member in family.get('members', []):
-        seams[member['id']] = {
-            'id': member['id'],
-            'kind': family.get('kind', 'bounded'),
-            'required_for_conformance': bool(member.get('required_for_conformance')),
-            'fixture': member.get('fixture'),
-        }
+    for member in family.get('members', []) if isinstance(family, dict) else []:
+        if isinstance(member, dict) and member.get('id'):
+            seams[member['id']] = {
+                'id': member['id'],
+                'kind': family.get('kind', 'bounded'),
+                'required_for_conformance': bool(member.get('required_for_conformance')),
+                'fixture': member.get('fixture'),
+            }
     return seams
 
 
@@ -100,12 +127,10 @@ def _validate_seam(seam: dict[str, Any], problems: list[str]) -> None:
         problems.append(f'{sid}: oracle provider {provider!r} is not admissible for kind {kind}')
     if provider in COMPAT_PROVIDERS and kind != 'compatibility':
         problems.append(f'{sid}: a pinned-execution oracle is only admissible for a compatibility seam')
-    reference = str(oracle.get('reference', '')).strip()
-    if not reference:
+    if not str(oracle.get('reference', '')).strip():
         problems.append(f'{sid}: empty oracle reference')
-    comparison = seam.get('comparison')
-    if comparison not in COMPARISON[kind]:
-        problems.append(f'{sid}: comparison {comparison!r} is not admissible for kind {kind}')
+    if seam.get('comparison') not in COMPARISON[kind]:
+        problems.append(f'{sid}: comparison {seam.get("comparison")!r} is not admissible for kind {kind}')
     evidence = seam.get('evidence')
     if not isinstance(evidence, list) or not evidence:
         problems.append(f'{sid}: evidence must be a non-empty list')
@@ -123,6 +148,29 @@ def _validate_seam(seam: dict[str, Any], problems: list[str]) -> None:
             problems.append(f'{sid}: compatibility seam needs pinned_behavior')
 
 
+def _validate_adoption_policy(policy: Any, problems: list[str]) -> None:
+    if not isinstance(policy, dict):
+        problems.append('adoption_policy must be an object')
+        return
+    if not str(policy.get('version', '')).strip():
+        problems.append('adoption_policy.version is missing')
+    correctness = policy.get('correctness') or {}
+    if not isinstance(correctness, dict) or not str(correctness.get('rule', '')).strip():
+        problems.append('adoption_policy.correctness.rule is missing')
+    performance = policy.get('performance') or {}
+    if not isinstance(performance, dict):
+        problems.append('adoption_policy.performance must be an object')
+        return
+    missing = ADOPTION_PERFORMANCE_KEYS - set(performance)
+    if missing:
+        problems.append(f'adoption_policy.performance is missing {sorted(missing)}')
+    guardrails = performance.get('guardrails') or {}
+    if not isinstance(guardrails, dict) or not guardrails:
+        problems.append('adoption_policy.performance.guardrails is missing')
+    if not str(performance.get('minimum_effect', '')).strip():
+        problems.append('adoption_policy.performance.minimum_effect is missing')
+
+
 def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     problems: list[str] = []
     if edition.get('schema') != 'ds41f.semantic-edition.v1':
@@ -134,6 +182,11 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     owner = edition.get('owner')
     if not isinstance(owner, str) or not (root / owner).exists():
         problems.append('owner document is missing')
+    if not isinstance(edition.get('execution_ledger'), str) or not edition['execution_ledger'].strip():
+        problems.append('execution_ledger pointer is missing')
+    for mutable in ('execution_edition', 'performance_reference'):
+        if mutable in edition:
+            problems.append(f'{mutable} is mutable execution data; move it to the execution ledger')
 
     authorities = edition.get('authorities') or {}
     for key in ('model_data', 'model_semantics', 'recipe_contract', 'execution_architecture', 'protocol_semantics'):
@@ -176,19 +229,18 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     if not isinstance(delta, list) or not delta:
         problems.append('reference_delta must be non-empty')
         delta = []
-    if True:
-        delta_ids: set[str] = set()
-        for item in delta:
-            if not isinstance(item, dict):
-                problems.append('reference_delta entry must be an object')
-                continue
-            if not isinstance(item, dict) or not item.get('id'):
-                problems.append('reference_delta entry without id')
-                continue
-            delta_ids.add(item['id'])
-            for key in ('file', 'function', 'effect', 'gate'):
-                if not str(item.get(key, '')).strip():
-                    problems.append(f"reference_delta.{item['id']}: {key} is missing")
+    delta_ids: set[str] = set()
+    for item in delta:
+        if not isinstance(item, dict):
+            problems.append('reference_delta entry must be an object')
+            continue
+        if not item.get('id'):
+            problems.append('reference_delta entry without id')
+            continue
+        delta_ids.add(item['id'])
+        for key in ('file', 'function', 'effect', 'gate'):
+            if not str(item.get(key, '')).strip():
+                problems.append(f"reference_delta.{item['id']}: {key} is missing")
 
     seams = edition.get('seams')
     if not isinstance(seams, list) or not seams:
@@ -249,9 +301,24 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
             if not isinstance(gap, dict):
                 problems.append('coverage_gaps entry must be an object')
                 continue
+            if gap.get('status') not in GAP_STATUSES:
+                problems.append(f"coverage_gaps.{gap.get('id')}: status must be open, closed or waived")
             for sid in gap.get('seams', []):
                 if sid not in seen:
                     problems.append(f"coverage_gaps.{gap.get('id')}: unknown seam {sid}")
+
+    expanded = expand_seams(edition)
+    for spec in contract.get('specified_arithmetic', []):
+        if not isinstance(spec, dict):
+            problems.append('specified_arithmetic entry must be an object')
+            continue
+        sid = spec.get('seam')
+        if sid not in expanded:
+            problems.append(f"specified_arithmetic.{spec.get('name')}: seam {sid!r} is not a seam")
+        elif expanded[sid].get('kind') != 'specified':
+            problems.append(f"specified_arithmetic.{spec.get('name')}: seam {sid!r} is not specified")
+        elif not expanded[sid].get('required_for_conformance'):
+            problems.append(f"specified_arithmetic.{spec.get('name')}: seam {sid!r} is not required")
 
     triggers = edition.get('change_triggers')
     if not isinstance(triggers, list) or not triggers:
@@ -272,35 +339,80 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     if missing:
         problems.append(f'non_triggers is missing {sorted(missing)}')
 
-    execution = edition.get('execution_edition') or {}
-    if not isinstance(execution, dict):
-        problems.append('execution_edition must be an object')
-        execution = {}
-    reference = execution.get('reference') or {}
-    if not isinstance(reference, dict):
-        problems.append('execution_edition.reference must be an object')
-        reference = {}
-    _require_sha(problems, reference.get('identity_sha256'), 'execution_edition.reference.identity_sha256')
-    if reference.get('numerical_profile') != contract.get('profile'):
-        problems.append('execution_edition.reference.numerical_profile must match numerical_contract')
-    if reference.get('checkpoint_variant') != model_data.get('checkpoint_variant'):
-        problems.append('execution_edition.reference.checkpoint_variant must match model_data')
-    for key in ('wheel_sha256', 'execution_manifest_sha256', 'omlx_head_sha256'):
-        if reference.get(key) is not None:
-            _require_sha(problems, reference.get(key), f'execution_edition.reference.{key}')
-    benchmarked = reference.get('benchmarked_arm') or {}
-    if benchmarked:
-        if benchmarked.get('identity_sha256') != reference.get('identity_sha256'):
-            problems.append('benchmarked_arm identity differs from the reference execution identity')
-        _require_sha(problems, benchmarked.get('wheel_sha256'), 'execution_edition.reference.benchmarked_arm.wheel_sha256')
-    performance = edition.get('performance_reference') or {}
-    if not isinstance(performance, dict):
-        problems.append('performance_reference must be an object')
-        performance = {}
-    if (performance.get('bridge') or {}).get('status') != 'required_before_rebaseline':
-        problems.append('performance_reference.bridge.status must be required_before_rebaseline')
+    _validate_adoption_policy(edition.get('adoption_policy'), problems)
     if not edition.get('non_claims'):
         problems.append('non_claims must be non-empty')
+    return problems
+
+
+def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path = ROOT) -> list[str]:
+    problems: list[str] = []
+    if ledger.get('schema') != 'ds41f.execution-ledger.v1':
+        problems.append('unexpected ledger schema')
+    if ledger.get('edition') != edition.get('edition'):
+        problems.append('ledger edition differs from the semantic edition')
+    naming = ledger.get('naming')
+    if not isinstance(naming, dict) or not all(str(naming.get(key, '')).strip() for key in ('key', 'display', 'rule')):
+        problems.append('ledger naming block is incomplete')
+    arms = ledger.get('arms')
+    if not isinstance(arms, list) or not arms:
+        problems.append('ledger arms must be non-empty')
+        return problems
+    ids: set[str] = set()
+    current: list[str] = []
+    for arm in arms:
+        if not isinstance(arm, dict):
+            problems.append('ledger arm must be an object')
+            continue
+        aid = arm.get('id')
+        if not isinstance(aid, str) or not aid:
+            problems.append('ledger arm without id')
+            continue
+        if aid in ids:
+            problems.append(f'duplicate ledger arm {aid}')
+        ids.add(aid)
+        if arm.get('status') not in {'current', 'benchmarked', 'retired'}:
+            problems.append(f'{aid}: status must be current, benchmarked or retired')
+        if arm.get('status') == 'current':
+            current.append(aid)
+        _require_sha(problems, arm.get('identity_sha256'), f'{aid}.identity_sha256')
+        if arm.get('checkpoint_variant') != edition['authorities']['model_data'].get('checkpoint_variant'):
+            problems.append(f'{aid}: checkpoint_variant differs from the edition')
+        if arm.get('numerical_profile') != edition['numerical_contract'].get('profile'):
+            problems.append(f'{aid}: numerical_profile differs from the edition')
+        for key in ('mlx', 'mlx_metal', 'mlx_lm', 'omlx', 'wheel_sha256', 'source_commit'):
+            if not str(arm.get(key, '')).strip():
+                problems.append(f'{aid}: {key} is missing')
+        for key in ('wheel_sha256', 'execution_manifest_sha256', 'omlx_wheel_sha256', 'omlx_head_sha256'):
+            if arm.get(key) is not None:
+                _require_sha(problems, arm.get(key), f'{aid}.{key}')
+        if not str(arm.get('evidence', '')).strip():
+            problems.append(f'{aid}: evidence is missing')
+        if not isinstance(arm.get('overlays'), list) or not arm['overlays']:
+            problems.append(f'{aid}: overlays must be a non-empty list')
+    if len(current) != 1:
+        problems.append(f'ledger must contain exactly one current arm, found {len(current)}')
+    if ledger.get('current_arm') not in ids:
+        problems.append('ledger current_arm does not name an arm')
+    elif current and ledger.get('current_arm') != current[0]:
+        problems.append('ledger current_arm differs from the arm marked current')
+    series = ledger.get('performance_series')
+    if not isinstance(series, list) or not series:
+        problems.append('ledger performance_series must be non-empty')
+    else:
+        for entry in series:
+            if not isinstance(entry, dict) or not str(entry.get('id', '')).strip() or not str(entry.get('path', '')).strip():
+                problems.append('performance_series entry needs id and path')
+    bridge = ledger.get('bridge')
+    if not isinstance(bridge, dict):
+        problems.append('ledger bridge must be an object')
+    else:
+        if bridge.get('status') not in {'not_measured', 'measured'}:
+            problems.append('ledger bridge.status must be not_measured or measured')
+        if bridge.get('status') == 'measured' and not bridge.get('measured'):
+            problems.append('a measured bridge needs a measured record')
+        if not str(bridge.get('policy', '')).strip():
+            problems.append('ledger bridge.policy is missing')
     return problems
 
 
@@ -331,14 +443,17 @@ def runtime_cross_checks(edition: dict[str, Any]) -> list[str]:
     return problems
 
 
-def lock_cross_check(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
-    """The reference execution must still be the pinned dependency lock."""
+def lock_cross_check(ledger: dict[str, Any], root: Path = ROOT) -> list[str]:
+    """The current reference arm must still be the pinned dependency lock."""
     problems: list[str] = []
     lock = root / 'third_party/mtp/requirements-normal-local.lock'
     if not lock.exists():
         return ['dependency lock is missing']
     lines = [line.strip() for line in lock.read_text().splitlines()]
-    reference = edition['execution_edition']['reference']
+    current = next((arm for arm in ledger.get('arms', [])
+                    if isinstance(arm, dict) and arm.get('status') == 'current'), None)
+    if current is None:
+        return ['ledger has no current arm']
     pins = {}
     for line in lines:
         if line.startswith('mlx=='):
@@ -347,14 +462,14 @@ def lock_cross_check(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
             pins['mlx-metal'] = line.split('==', 1)[1]
         elif line.startswith('mlx-lm @ '):
             pins['mlx-lm'] = line.rsplit('@', 1)[1]
-    if pins.get('mlx') != reference.get('mlx'):
-        problems.append('lock mlx version differs from the reference execution')
-    if pins.get('mlx-metal') != reference.get('mlx_metal'):
-        problems.append('lock mlx-metal version differs from the reference execution')
+    if pins.get('mlx') != current.get('mlx'):
+        problems.append('lock mlx version differs from the current arm')
+    if pins.get('mlx-metal') != current.get('mlx_metal'):
+        problems.append('lock mlx-metal version differs from the current arm')
     commit = pins.get('mlx-lm', '')
-    suffix = str(reference.get('mlx_lm', '')).split('+g')[-1]
-    if not commit.startswith(suffix) or not suffix:
-        problems.append('lock mlx-lm commit differs from the reference execution')
+    suffix = str(current.get('mlx_lm', '')).split('+g')[-1]
+    if not suffix or not commit.startswith(suffix):
+        problems.append('lock mlx-lm commit differs from the current arm')
     return problems
 
 
@@ -417,12 +532,23 @@ def main() -> int:
     args = parser.parse_args()
 
     edition = load(args.edition)
-    checks: dict[str, Any] = {}
-    problems = checks.setdefault('structure', [])
-    problems.extend(validate_edition(edition))
+    checks: dict[str, Any] = {'structure': validate_edition(edition)}
+    try:
+        ledger_file = ledger_path(edition, args.edition)
+    except ValueError as exc:
+        checks['structure'].append(str(exc))
+        ledger_file = None
+    if ledger_file is not None and ledger_file.exists():
+        ledger = load(ledger_file)
+        checks['ledger'] = validate_ledger(ledger, edition)
+        checks['lock'] = lock_cross_check(ledger)
+    else:
+        ledger = None
+        name = ledger_file.name if ledger_file is not None else '<unresolved>'
+        checks['ledger'] = [f'execution ledger is missing: {name}']
+        checks['lock'] = ['not checked without the execution ledger']
     if not args.no_runtime:
         checks['runtime'] = runtime_cross_checks(edition)
-    checks['lock'] = lock_cross_check(edition)
     evidence, evidence_summary = evidence_checks(edition, require=args.require_evidence)
     checks['evidence'] = evidence
     checks['evidence_files'] = evidence_summary
@@ -438,17 +564,18 @@ def main() -> int:
         'schema': 'ds41f.semantic-edition-check.v1',
         'edition': edition.get('edition'),
         'edition_sha256': sha256_file(Path(args.edition)),
+        'ledger_sha256': sha256_file(ledger_file) if ledger is not None else None,
         'checks': checks,
         'ok': ok,
     }
     if args.out:
         Path(args.out).write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
     if ok:
-        print(f"PASS semantic edition {edition.get('edition')}: schema, seams, authorities and pinned evidence verified")
+        print(f"PASS semantic edition {edition.get('edition')}: contract, ledger, seams and pinned evidence verified")
         return 0
     print(f"FAIL semantic edition {edition.get('edition')}")
     for name, values in checks.items():
-        if name == 'evidence_files' or not values:
+        if name in ('evidence_files', 'checkpoint_requested') or not values:
             continue
         for value in values:
             print(f'  {name}: {value}')

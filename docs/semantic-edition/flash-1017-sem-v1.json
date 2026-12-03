@@ -1,4 +1,26 @@
 {
+  "adoption_policy": {
+    "correctness": {
+      "conformance_tool": "tools/check_semantic_conformance.py",
+      "rule": "The adoption gate is adoption_eligible from the conformance receipt: evidence_verified=true, verdict=conforms and coverage_complete=true. No exact, specified, invariant or distributional failure is traded for performance."
+    },
+    "performance": {
+      "combined_design": "A/B/C: B = platform-only arm (new platform, old code), C = platform plus new code; report B-A (platform), C-B (new code) and C-A (realized)",
+      "guardrails": {
+        "discrete_behavior": "no invariant seam failure",
+        "peak_memory_regression": "not beyond 1%",
+        "ttft_regression": "not beyond max(1%, 2 x the control arm's run-to-run spread)"
+      },
+      "long_context_check": "repeat the primary metric at 32K and 128K and report each separately",
+      "minimum_effect": "the paired median improvement must exceed max(1%, 2 x the control arm's run-to-run spread)",
+      "no_measurable_gain": "an effect inside the noise band is not an adoption reason; adopt only for an independent forcing reason (security, ABI, a required capability)",
+      "primary_metric": "median end-to-end generation rate (completion tokens / generation seconds) over paired repetitions on the standard 8K workload",
+      "rebaseline": "publish a new performance series only after adoption; retain every previous series and record the bridge in the execution ledger",
+      "repetitions": "3 alternating paired repetitions per arm; report median and min/max; a single run is not a decision",
+      "single_change_design": "A/B: A = the current reference arm, B = the candidate with the single changed variable"
+    },
+    "version": "baseline-adoption-v1"
+  },
   "authorities": {
     "execution_architecture": {
       "role": "architecture, scheduling, ownership and lifetime only",
@@ -108,7 +130,8 @@
       "seams": [
         "fixture:attention-output-projection",
         "fixture:hc-attention-subblock"
-      ]
+      ],
+      "status": "open"
     },
     {
       "description": "The retained indexer fixture pins the original-Flash Indexer source and does not isolate the 1017 index_k publication move. Source-span-only fixtures (candidate-block, candidate-consumer, compressed-sparse-attn) also carry stale source spans.",
@@ -116,51 +139,12 @@
       "resolution": "Add an isolated 1017 index-publication gate (complete and incomplete compression group) and reconcile the source spans.",
       "seams": [
         "fixture:indexer-topk"
-      ]
+      ],
+      "status": "open"
     }
   ],
   "edition": "flash-1017-sem-v1",
-  "execution_edition": {
-    "naming": {
-      "display": "<checkpoint-variant>-<date>-<feature-tag>",
-      "key": "identity_sha256",
-      "rule": "A new execution edition is named only when it is adopted. The identity_sha256 from mtp_identity.inspect is the authoritative key; the display name is convenience."
-    },
-    "reference": {
-      "benchmarked_arm": {
-        "evidence": "artifacts/omlx-external-benchmark-20261203/report.md",
-        "execution_manifest_sha256": "25a9dab6995e80d8965a283d4f0781a68372c3461abf930be5e944e72c02fcc0",
-        "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
-        "name": "prod-2026-12-03-e11-wpv1",
-        "note": "The published 2026-12-03 performance series belongs to this arm. The delta to the reference arm is three transport/admission commits (bodyless session DELETE, per-variant Vision policy registration, capacity-metadata freeze); model math, oMLX, checkpoint, numerics and dependencies are unchanged and the identity is identical.",
-        "source_commit": "c035f5534bc2b11dadbdf3129bb0872615353962",
-        "wheel_sha256": "bfe2769e5c30d93e4b7a09177d7c8fb211ec103aab3a20ff6120a660ad838c99"
-      },
-      "checkpoint_variant": "flash-1017",
-      "evidence": "artifacts/production-capacity-freeze-20261203T003817Z/report.md",
-      "execution_manifest_sha256": "ccb395d096ae044dd2adf25696a99d5dad34a7cd0c2ba4b18672e0c09d822f00",
-      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
-      "mlx": "0.32.2",
-      "mlx_lm": "0.31.4.dev132+g94cdcae13",
-      "mlx_metal": "0.32.2",
-      "name": "prod-2026-12-03-capacity-freeze",
-      "numerical_profile": "flash-1017-pre-woa-fp8-v1",
-      "omlx": "0.7.0",
-      "omlx_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
-      "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
-      "omlx_wheel_sha256": "935d8cecb1a5bf68b9262aedc74e4e0d79b4150a1f1c6481a246e782c3d8ff12",
-      "overlays": [
-        "compressed-growth",
-        "bit-exact-kernels",
-        "template-reuse",
-        "context-copy",
-        "head-weight-once"
-      ],
-      "recorded": "2026-12-03",
-      "source_commit": "fa0eee44a4c4e946f38ccef854d230fdd677ba37",
-      "wheel_sha256": "2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6"
-    }
-  },
+  "execution_ledger": "execution-ledger.json",
   "fixture_family": {
     "id": "official-reference-kernel-fixtures",
     "kind": "bounded",
@@ -556,7 +540,8 @@
     "does not pin official API/protocol or thinking-control semantics",
     "does not claim bit identity across valid backends for reduction-order-sensitive floating paths",
     "does not claim that the retained original-Flash fixtures are full 1017 source proofs",
-    "does not authorize tolerance widening or an execution-derived oracle"
+    "does not authorize tolerance widening or an execution-derived oracle",
+    "does not bind an execution arm or a performance series; those live in the execution ledger"
   ],
   "non_triggers": [
     "mlx-version",
@@ -605,22 +590,12 @@
       {
         "contract": "initial column normalization, then row/column iteration; operand order `value + total`; epsilon addition and division; SIMD transport without changing sum order",
         "evidence": "docs/performance.md",
-        "name": "hc_split_sinkhorn"
+        "name": "hc_split_sinkhorn",
+        "seam": "hc-sinkhorn-order"
       }
     ]
   },
   "owner": "docs/semantic-baseline.md",
-  "performance_reference": {
-    "bridge": {
-      "rule": "A new execution edition must measure a controlled A/B against the reference execution on the standard corpus before a new performance series is published. The old series is retained, never overwritten.",
-      "status": "required_before_rebaseline"
-    },
-    "canonical_source": "docs/performance.md",
-    "series": [
-      "measured-20261130 (docs/performance-baseline-20261130)",
-      "published-20261203 (artifacts/omlx-external-benchmark-20261203)"
-    ]
-  },
   "purpose": "Pin what \"correct inference\" means for Flash-1017, classify every conformance seam, and give an execution-baseline update a mechanical gate. This edition is not derived from the admitted execution.",
   "recorded": "2026-12-03",
   "reference_delta": [
@@ -709,6 +684,25 @@
       "required_for_conformance": true,
       "requirement": "Both Flash-1017 call sites execute the specified pre_woa activation quantization bit-for-bit against the official-derived CPU oracle.",
       "scope": "BF16 boundary, independent 32-feature E4M3 quantization, amax floor 1e-4, FP32 multiply by 1/448, ceil-log2 exponent, ties-to-even, signed zero and row-chunk invariance."
+    },
+    {
+      "comparison": "bit-exact",
+      "evidence": [
+        "tests/test_bit_exact_kernels.py",
+        "docs/performance.md"
+      ],
+      "id": "hc-sinkhorn-order",
+      "kind": "specified",
+      "non_claims": [
+        "does not validate the surrounding HC mixes family"
+      ],
+      "oracle": {
+        "provider": "official-reference",
+        "reference": "official inference/kernel.py hc_split_sinkhorn (1236c3507019ed176f5dba5e04bcea58867cf654818c6cf138ed4845398c2455, identical in original Flash and Flash-1017)"
+      },
+      "required_for_conformance": true,
+      "requirement": "HC split Sinkhorn preserves the official iteration order, the operand order `value + total`, epsilon addition and division, and the serial sum order.",
+      "scope": "serial-order equality over rows/iters; SIMD transport must not change arithmetic or sum order"
     },
     {
       "comparison": "source-conformance",

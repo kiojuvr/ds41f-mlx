@@ -1,7 +1,13 @@
-"""Model-free regressions for the semantic edition and the conformance receipt."""
+"""Model-free regressions for the semantic edition, ledger, seam receipts and receipt.
+
+The conformance input is deliberately evidence-first: a seam receipt is a gate
+artifact and every evidence file it names is hash-verified.  These tests cover the
+refusals for missing files, hash drift and identity drift, not only happy paths.
+"""
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -12,11 +18,18 @@ from tools import check_semantic_edition as checker
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
+IDENTITY = 'a' * 64
+WHEEL = 'b' * 64
 
 
 @pytest.fixture(scope='module')
 def edition():
     return checker.load(EDITION)
+
+
+@pytest.fixture(scope='module')
+def ledger(edition):
+    return checker.load(checker.ledger_path(edition, EDITION))
 
 
 def _mutated(edition, mutate):
@@ -25,16 +38,24 @@ def _mutated(edition, mutate):
     return bad
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def test_edition_is_valid(edition):
     assert checker.validate_edition(edition) == []
+
+
+def test_ledger_is_valid(edition, ledger):
+    assert checker.validate_ledger(ledger, edition) == []
 
 
 def test_runtime_registration_matches_the_edition(edition):
     assert checker.runtime_cross_checks(edition) == []
 
 
-def test_dependency_lock_still_pins_the_reference_execution(edition):
-    assert checker.lock_cross_check(edition) == []
+def test_dependency_lock_still_pins_the_current_arm(edition, ledger):
+    assert checker.lock_cross_check(ledger) == []
 
 
 def test_fixture_and_gate_tool_hashes(edition):
@@ -51,6 +72,15 @@ def test_checkpoint_reference_hashes_when_the_snapshot_is_present(edition):
     if not checkpoint.is_dir():
         pytest.skip('recorded checkpoint snapshot is not mounted')
     assert checker.checkpoint_checks(edition, checkpoint) == []
+
+
+def test_semantic_edition_has_no_mutable_execution_fields(edition):
+    assert 'execution_edition' not in edition
+    assert 'performance_reference' not in edition
+    assert edition['execution_ledger'] == 'execution-ledger.json'
+    ledger_file = checker.ledger_path(edition, EDITION)
+    assert ledger_file.name == 'execution-ledger.json'
+    assert ledger_file.exists()
 
 
 def _mutate_oracle(bad):
@@ -75,13 +105,21 @@ def _mutate_affected_required(bad):
     member['required_for_conformance'] = True
 
 
-def _mutate_benchmarked_identity(bad):
-    bad['execution_edition']['reference']['benchmarked_arm']['identity_sha256'] = 'f' * 64
-
-
 def _mutate_reference_reuse(bad):
     lineage = bad['authorities']['model_semantics']['lineage']['original_flash']
     bad['authorities']['model_semantics']['files']['inference/model.py'] = lineage['inference/model.py']
+
+
+def _mutate_mutable_execution(bad):
+    bad['execution_edition'] = {'reference': {}}
+
+
+def _mutate_gap_status(bad):
+    bad['coverage_gaps'][0]['status'] = 'forgotten'
+
+
+def _mutate_specified_seam(bad):
+    bad['numerical_contract']['specified_arithmetic'][0]['seam'] = 'not-a-seam'
 
 
 @pytest.mark.parametrize('mutate,match', [
@@ -91,122 +129,323 @@ def _mutate_reference_reuse(bad):
     (_mutate_non_triggers, 'non_triggers is missing'),
     (_mutate_affected_required, 'operation-affected'),
     (_mutate_reference_reuse, 'must not reuse'),
-    (_mutate_benchmarked_identity, 'benchmarked_arm identity'),
+    (_mutate_mutable_execution, 'mutable execution data'),
+    (_mutate_gap_status, 'status must be open'),
+    (_mutate_specified_seam, 'is not a seam'),
 ])
 def test_edition_fails_closed(edition, mutate, match):
     problems = checker.validate_edition(_mutated(edition, mutate))
     assert any(match in problem for problem in problems), problems
 
 
-def _payload(edition, statuses=None):
-    payload = conformance.template(edition)
-    payload['execution'].update({
-        'name': 'candidate-2026-12-03-test',
-        'identity_sha256': 'a' * 64,
-        'mlx': '0.99.0',
-        'mlx_metal': '0.99.0',
-        'mlx_lm': '0.31.4.dev132+g94cdcae13',
-        'omlx': '0.7.0',
-        'overlays': ['compressed-growth'],
-    })
-    for row in payload['results']:
-        if row['required_for_conformance']:
-            row['status'] = 'pass'
-            row['evidence'] = [f'evidence for {row["seam"]}']
-    for seam, (status, evidence) in (statuses or {}).items():
-        row = next(row for row in payload['results'] if row['seam'] == seam)
-        row['status'] = status
-        row['evidence'] = evidence
-    return payload
+def test_two_current_arms_are_rejected(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['arms'][1]['status'] = 'current'
+    assert any('exactly one current arm' in problem for problem in checker.validate_ledger(bad, edition))
 
 
-def test_all_pass_receipt_conforms(edition):
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, _payload(edition), recorded='2026-12-03')
+def test_current_arm_mismatch_is_rejected(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['current_arm'] = 'not-an-arm'
+    assert any('current_arm' in problem for problem in checker.validate_ledger(bad, edition))
+
+
+def test_measured_bridge_without_record_is_rejected(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['status'] = 'measured'
+    assert any('measured bridge' in problem for problem in checker.validate_ledger(bad, edition))
+
+
+class Workspace:
+    def __init__(self, tmp_path: Path):
+        self.root = tmp_path
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.identity = IDENTITY
+        self.wheel = WHEEL
+        self.admission = self._file('admission.json', json.dumps({
+            'identity_sha256': self.identity,
+            'wheel_sha256': self.wheel,
+        }))
+        self.receipts: list[str] = []
+        self.by_seam: dict[str, str] = {}
+
+    def _file(self, name: str, text: str) -> Path:
+        path = self.root / name
+        path.write_text(text)
+        return path
+
+    def evidence(self, seam: str, text: str | None = None) -> dict:
+        path = self._file(f'evidence-{seam}.json', text or json.dumps({'seam': seam, 'result': 'ok'}))
+        return {'path': str(path), 'sha256': _sha(path)}
+
+    def receipt(self, seam: str, edition: dict, *, status: str = 'pass',
+                identity: str | None = None, evidence: list | None = None,
+                extra: dict | None = None) -> str:
+        document = {
+            'schema': 'ds41f.seam-receipt.v1',
+            'seam': seam,
+            'semantic_edition': edition['edition'],
+            'execution_identity_sha256': identity or self.identity,
+            'status': status,
+            'tool': 'pytest seam fixture',
+            'evidence': [] if status == 'not_run' else ([self.evidence(seam)] if evidence is None else evidence),
+            'non_claims': ['test fixture only'],
+        }
+        document.update(extra or {})
+        path = self._file(f'seam-{seam}-{len(self.receipts)}.json', json.dumps(document))
+        if seam in self.by_seam:
+            self.receipts.remove(self.by_seam[seam])
+        self.by_seam[seam] = str(path)
+        self.receipts.append(str(path))
+        return str(path)
+
+    def input(self, edition: dict, *, receipts: list[str] | None = None) -> dict:
+        return {
+            'schema': conformance.INPUT_SCHEMA,
+            'semantic_edition': edition['edition'],
+            'execution': {
+                'name': 'candidate-test',
+                'identity_sha256': self.identity,
+                'wheel_sha256': self.wheel,
+                'checkpoint_variant': edition['authorities']['model_data']['checkpoint_variant'],
+                'numerical_profile': edition['numerical_contract']['profile'],
+                'mlx': '0.32.5',
+                'mlx_metal': '0.32.5',
+                'mlx_lm': '0.31.4.dev132+g94cdcae13',
+                'omlx': '0.7.0',
+                'overlays': ['compressed-growth'],
+                'admission_evidence': [{
+                    'path': str(self.admission),
+                    'sha256': _sha(self.admission),
+                }],
+            },
+            'seam_receipts': self.receipts if receipts is None else receipts,
+        }
+
+
+def _required(edition):
+    seams = checker.expand_seams(edition)
+    return [sid for sid, seam in seams.items() if seam.get('required_for_conformance')]
+
+
+def _all_pass(edition, workspace):
+    for seam in _required(edition):
+        workspace.receipt(seam, edition)
+    return workspace.input(edition)
+
+
+def _waived(edition):
+    copy_edition = copy.deepcopy(edition)
+    for gap in copy_edition['coverage_gaps']:
+        gap['status'] = 'waived'
+    return copy_edition
+
+
+def test_all_pass_receipt_conforms_but_open_gaps_block_adoption(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    receipt, problems = conformance.evaluate(
+        edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path, recorded='2026-12-03')
     assert problems == []
     assert receipt['verdict'] == 'conforms'
-    assert receipt['semantic_violation'] is False
-    assert receipt['semantic_edition_sha256'] == 'b' * 64
-    assert receipt['counts']['failed'] == 0
-    assert receipt['coverage_gaps'] == edition['coverage_gaps']
+    assert receipt['evidence_verified'] is True
+    assert receipt['coverage_complete'] is False
+    assert receipt['adoption_eligible'] is False
+    assert receipt['semantic_edition_sha256'] == 'c' * 64
+    assert receipt['coverage_gaps_open']
 
 
-def test_exact_failure_is_a_semantic_violation(edition):
-    payload = _payload(edition, {'checkpoint-inventory': ('fail', ['inventory mismatch'])})
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
+def test_waived_gaps_make_conforming_candidate_adoption_eligible(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    edition_copy = _waived(edition)
+    payload = _all_pass(edition_copy, workspace)
+    receipt, problems = conformance.evaluate(
+        edition_copy, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt['verdict'] == 'conforms'
+    assert receipt['coverage_complete'] is True
+    assert receipt['adoption_eligible'] is True
+
+
+def test_exact_failure_is_a_semantic_violation(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, status='fail', extra={'failure': 'inventory mismatch'})
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'does_not_conform'
     assert receipt['semantic_violation'] is True
     assert receipt['violations']['semantic'] == ['checkpoint-inventory']
+    assert receipt['adoption_eligible'] is False
 
 
-def test_bounded_failure_is_numerical_not_semantic(edition):
-    payload = _payload(edition, {'fixture:rmsnorm': ('fail', ['outside predeclared tolerance'])})
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
+def test_bounded_failure_is_numerical_not_semantic(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('fixture:rmsnorm', edition, status='fail')
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'does_not_conform'
     assert receipt['semantic_violation'] is False
     assert receipt['numerical_violation'] is True
 
 
-def test_distributional_failure_is_a_semantic_violation(edition):
-    payload = _payload(edition, {'exp1-sampling': ('fail', ['distribution test failed'])})
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
-    assert problems == []
-    assert receipt['verdict'] == 'does_not_conform'
-    assert receipt['semantic_violation'] is True
-
-
-def test_missing_required_seam_is_incomplete(edition):
-    payload = _payload(edition)
-    payload['results'] = [row for row in payload['results'] if row['seam'] != 'fixture:rmsnorm']
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
+def test_missing_required_receipt_is_incomplete(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    payload['seam_receipts'] = [
+        r for r in payload['seam_receipts']
+        if json.loads(Path(r).read_text())['seam'] != 'fixture:rmsnorm'
+    ]
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'incomplete'
-    assert 'fixture:rmsnorm' in [row['seam'] for row in receipt['results']]
+    assert 'fixture:rmsnorm' in [row['seam'] for row in receipt['results'] if row['status'] == 'not_run']
 
 
-def test_not_run_required_seam_is_incomplete(edition):
-    payload = _payload(edition, {'pre-woa-act-quant': ('not_run', [])})
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
+def test_not_run_required_receipt_is_incomplete(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('pre-woa-act-quant', edition, status='not_run')
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'incomplete'
 
 
-def test_compatibility_failure_does_not_change_the_verdict(edition):
-    payload = _payload(edition, {'fp8-reserved-code-mapping': ('fail', ['upstream NaN mapping'])})
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
-    assert problems == []
-    assert receipt['verdict'] == 'conforms'
-    assert receipt['optional_failures'] == ['fp8-reserved-code-mapping']
+def test_nonexistent_evidence_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, evidence=[
+        {'path': str(tmp_path / 'nonexistent.json'), 'sha256': '0' * 64},
+    ])
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('evidence file is missing' in problem for problem in problems)
 
 
-def test_tolerance_on_an_exact_seam_is_rejected(edition):
-    payload = _payload(edition)
-    row = next(row for row in payload['results'] if row['seam'] == 'checkpoint-inventory')
-    row['tolerance'] = {'value': 1}
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
+def test_evidence_hash_drift_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, evidence=[
+        {'path': str(tmp_path / 'evidence.json'), 'sha256': '0' * 64},
+    ])
+    (tmp_path / 'evidence.json').write_text('drifted')
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('evidence hash differs' in problem for problem in problems)
+
+
+def test_receipt_from_another_execution_identity_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, identity='d' * 64)
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('execution identity differs' in problem for problem in problems)
+
+
+def test_admission_evidence_hash_drift_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    payload['execution']['admission_evidence'][0]['sha256'] = '0' * 64
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('evidence hash differs' in problem for problem in problems)
+
+
+def test_admission_text_must_name_the_candidate(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    other = tmp_path / 'other-admission.json'
+    other.write_text(json.dumps({'identity_sha256': 'e' * 64, 'wheel_sha256': 'f' * 64}))
+    payload['execution']['admission_evidence'] = [{'path': str(other), 'sha256': _sha(other)}]
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('does not contain the candidate identity' in problem for problem in problems)
+
+
+def test_tolerance_on_exact_receipt_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('checkpoint-inventory', edition, extra={'tolerance': {'value': 1}})
+    receipt, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('tolerance is not admissible' in problem for problem in problems)
 
 
-def test_wrong_profile_is_rejected(edition):
-    payload = _payload(edition)
-    payload['execution']['numerical_profile'] = 'flash-original-woa-v1'
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
-    assert receipt is None
-    assert any('numerical_profile differs' in problem for problem in problems)
+def test_compatibility_failure_does_not_change_the_verdict(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    edition_copy = _waived(edition)
+    payload = _all_pass(edition_copy, workspace)
+    workspace.receipt('fp8-reserved-code-mapping', edition_copy, status='fail')
+    receipt, problems = conformance.evaluate(
+        edition_copy, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt['verdict'] == 'conforms'
+    assert receipt['adoption_eligible'] is True
+    assert receipt['optional_failures'] == ['fp8-reserved-code-mapping']
 
 
-def test_unknown_seam_is_rejected(edition):
-    payload = _payload(edition)
-    payload['results'].append({'seam': 'not-a-seam', 'status': 'pass', 'evidence': ['x']})
-    receipt, problems = conformance.evaluate(edition, 'b' * 64, payload)
-    assert receipt is None
+def test_unknown_seam_and_duplicate_receipt_are_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    unknown = tmp_path / 'unknown.json'
+    unknown.write_text(json.dumps({
+        'schema': 'ds41f.seam-receipt.v1', 'seam': 'not-a-seam',
+        'semantic_edition': edition['edition'], 'execution_identity_sha256': IDENTITY,
+        'status': 'pass', 'tool': 'x', 'evidence': []}))
+    payload['seam_receipts'].append(str(unknown))
+    _, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert any('unknown seam' in problem for problem in problems)
 
+    workspace = Workspace(tmp_path / 'dup')
+    payload = _all_pass(edition, workspace)
+    payload['seam_receipts'].append(payload['seam_receipts'][0])
+    _, problems = conformance.evaluate(edition, 'c' * 64, payload,
+                                       receipt_root=tmp_path / 'dup', evidence_root=tmp_path / 'dup')
+    assert any('duplicate seam' in problem for problem in problems)
 
-def test_owner_document_names_the_edition():
+
+def test_wrong_profile_and_missing_wheel_are_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    payload['execution']['numerical_profile'] = 'flash-original-woa-v1'
+    _, problems = conformance.evaluate(edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+    assert any('numerical_profile differs' in problem for problem in problems)
+
+    workspace = Workspace(tmp_path / 'nowheel')
+    payload = _all_pass(edition, workspace)
+    payload['execution']['wheel_sha256'] = ''
+    _, problems = conformance.evaluate(edition, 'c' * 64, payload,
+                                       receipt_root=tmp_path / 'nowheel', evidence_root=tmp_path / 'nowheel')
+    assert any('wheel_sha256' in problem for problem in problems)
+
+
+def test_template_lists_every_required_seam(edition):
+    payload = conformance.template(edition)
+    assert payload['seam_receipts'] == []
+    required = _required(edition)
+    assert len(payload['required_seams']) == len(required)
+    assert set(payload['required_seams']) == set(required)
+
+
+def test_receipt_records_the_reference_arm(tmp_path, edition, ledger):
+    workspace = Workspace(tmp_path)
+    edition_copy = _waived(edition)
+    payload = _all_pass(edition_copy, workspace)
+    receipt, problems = conformance.evaluate(
+        edition_copy, 'c' * 64, payload, ledger=ledger, ledger_sha256='d' * 64,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt['reference_arm']['id'] == ledger['current_arm']
+    assert receipt['execution_ledger_sha256'] == 'd' * 64
+
+
+def test_owner_document_names_the_edition_and_ledger():
     text = (ROOT / 'docs/semantic-baseline.md').read_text()
     assert 'flash-1017-sem-v1' in text
+    assert 'execution-ledger.json' in text
+    assert 'seam-receipt' in text
+    assert 'adoption_eligible' in text
     assert 'check_semantic_edition.py' in text
     assert 'check_semantic_conformance.py' in text

@@ -42,20 +42,22 @@ It pins:
   boundary, the specified Sinkhorn order, the finite-code FP8 decoding and the
   Exp(1) sampling requirement.
 - **Seams** — every conformance gate, classified by kind (below).
-- **Reference execution and performance series** — the adopted execution edition
-  and the retained measurement sources, for comparison only.
+- **Adoption policy** — the pre-declared correctness and performance decision
+  rules (`adoption_policy`).
 
-It does not make MLX, oMLX, the overlay order, native kernels, the compiler or any
-performance value part of the semantic requirement. The recorded reference
-execution is the comparison point for the next update, not an authority.
+The adopted execution arms and performance series are **not** in this file. They
+live in the separate, append-only [execution
+ledger](semantic-edition/execution-ledger.json), which the edition names by file
+name only. The semantic-edition hash therefore stays fixed across an execution
+rebuild; the ledger appends an arm. The currently deployed arm is
+`prod-2026-12-03-capacity-freeze` (wheel `2f31bcd9...`, identity `1c2c5c38...`);
+the published 2026-12-03 series belongs to its benchmarked predecessor
+`bfe2769e...`. The two differ only by identity-preserving transport/admission
+commits, and the ledger records the split instead of averaging it away.
 
-The reference execution is the currently deployed arm
-(`prod-2026-12-03-capacity-freeze`, wheel `2f31bcd9...`, identity `1c2c5c38...`).
-The published 2026-12-03 performance series belongs to its benchmarked
-predecessor arm (`bfe2769e...`). Those two arms differ only by three
-identity-preserving transport/admission commits; the edition records the split
-rather than averaging it away. An identity-preserving wheel rebuild is therefore
-still the same execution edition, but its provenance fields must be updated.
+The edition does not make MLX, oMLX, the overlay order, native kernels, the
+compiler or any performance value part of the semantic requirement. The ledger's
+current arm is the comparison point for the next update, not an authority.
 
 ### Why the original-Flash pin is superseded
 
@@ -111,24 +113,50 @@ Rules that follow from [the correctness policy](correctness.md):
 - **The 1017 pre_woa boundary stays bit-exact** because it contains discontinuous
   operations (amax floor, ceil-log2, ties-to-even, signed zero) that feed a discrete
   code. A tolerance is not meaningful across a discontinuity.
+- **Every specified arithmetic entry names its required seam.** The pre_woa
+  boundary maps to `pre-woa-act-quant` and the HC Sinkhorn order maps to
+  `hc-sinkhorn-order`; an entry without a required `specified` seam is a checker
+  failure.
 
 ## Conformance receipt
 
-An execution edition is certified by a receipt, not by a green test log.
+An execution arm is certified by a receipt, not by a green test log.
 
 ```sh
 python tools/check_semantic_edition.py --checkpoint "$DS41F_CHECKPOINT"
 python tools/check_semantic_conformance.py --template > candidate-input.json
+# each gate writes a ds41f.seam-receipt.v1 document with hashed evidence
 python tools/check_semantic_conformance.py --input candidate-input.json --out candidate-receipt.json
 ```
 
-`check_semantic_edition.py` verifies the edition itself: schema and seam policy,
-the runtime registration cross-check, the dependency-lock cross-check, the pinned
-evidence hashes and, with `--checkpoint`, the official reference files. It does not
-execute model math.
+`check_semantic_edition.py` verifies the immutable edition and the current ledger
+arm: schema and seam policy, the runtime registration cross-check, the dependency
+lock, the pinned fixture/gate hashes and, with `--checkpoint`, the official
+reference files. It does not execute model math.
 
-`check_semantic_conformance.py` validates a candidate input and issues one of three
-verdicts:
+`check_semantic_conformance.py` consumes **gate-produced seam receipts**, not an
+operator's pass/fail declaration. Each seam receipt carries the seam id, the
+semantic edition, the candidate `execution_identity_sha256`, a status, the tool and
+a list of `{path, sha256}` evidence files. The tool verifies that every named file
+exists and hashes to the recorded value, and that the candidate's admission
+evidence names the same identity and wheel. A missing file, a hash drift, a receipt
+from another identity, a duplicate seam or a tolerance on an exact seam invalidates
+the input; no receipt is issued.
+
+```json
+{
+  "schema": "ds41f.seam-receipt.v1",
+  "seam": "pre-woa-act-quant",
+  "semantic_edition": "flash-1017-sem-v1",
+  "execution_identity_sha256": "<candidate identity>",
+  "status": "pass",
+  "tool": "<command or tool id>",
+  "evidence": [{"path": "artifacts/.../result.json", "sha256": "<sha256>"}],
+  "non_claims": ["..."]
+}
+```
+
+The aggregate receipt has one of three verdicts:
 
 - `conforms` — every required seam passed.
 - `does_not_conform` — at least one required seam failed; `semantic_violation` is
@@ -137,10 +165,19 @@ verdicts:
 - `incomplete` — a required seam is missing or `not_run`.
 
 A `compatibility` result is reported but never changes the verdict. The receipt
-carries the semantic-edition SHA-256 and the execution `identity_sha256`, so a
-later session can tell exactly which pair was certified. The tool validates the
-receipt; it does not run the gates. The gates remain the retained fixtures, tests
-and acceptance tools named by each seam.
+also carries `evidence_verified`, `coverage_complete` and `adoption_eligible`.
+`adoption_eligible` is true only when the verdict is `conforms`, every named
+artifact was hash-verified, and no coverage gap is `open`. **This is the only field
+an adoption decision may use.** A `waived` gap is an explicit edition review; an
+`open` gap blocks adoption even when every declared seam passes.
+
+The receipt binds the semantic-edition SHA-256 (the immutable file) to the
+execution `identity_sha256` and wheel. Editing or appending a ledger arm therefore
+cannot invalidate a past receipt: the ledger hash is recorded for provenance, not
+as part of the semantic binding. The trust boundary is the local operator, as in
+Runtime admission: the tool proves the artifacts exist, hash, and are bound to the
+candidate identity; it does not prove that a human executed the command. The
+recorded `tool` string and receipt file hashes make the run auditable.
 
 ## Updating the execution baseline
 
@@ -160,19 +197,19 @@ exact versions, so a new stack normally requires a new package build.
    seam instead of editing the tolerance.
 5. **Run the `invariant` and `distributional` gates.** Preserve the discrete state
    and sampling contracts.
-6. **Adopt only on `conforms`.** Name the new execution edition from
-   `mtp_identity.inspect`'s `identity_sha256`, attach the receipt, then measure the
-   performance bridge described in the next section. A failed candidate does not
-   move the semantic edition.
+6. **Adopt only when the receipt is `adoption_eligible`.** Name the new arm from
+   `mtp_identity.inspect`'s `identity_sha256`, append it to the execution ledger,
+   attach the receipt, then measure the performance bridge described in the next
+   section. A failed candidate does not move the semantic edition.
 
-Decision rule, fixed before the measurement:
+Decision rule, fixed before the measurement (see `adoption_policy` in the edition):
 
-| Gate result | Performance | Decision |
+| Receipt | Performance policy | Decision |
 | --- | --- | --- |
-| conforms | faster | adopt and issue a new execution edition |
-| conforms | slower or equal | adopt only for an independent forcing reason (security, ABI, a required upstream capability); record the cost |
-| does not conform | any | reject; the semantic contract is not traded for speed |
-| incomplete | any | not a decision point; finish the gates or leave the baseline unchanged |
+| `adoption_eligible` | primary improvement above the noise band and all guardrails pass | adopt and append a ledger arm |
+| `adoption_eligible` | improvement inside the noise band, or TTFT/memory guardrail regression | do not adopt for performance; adopt only for an independent forcing reason (security, ABI, a required upstream capability) and record the cost |
+| `adoption_eligible` | primary metric slower | adopt only for a forcing reason and record the cost |
+| not `adoption_eligible` | any | reject; the semantic contract is not traded for speed |
 
 Measure with one model instance at a time, the same host, checkpoint, corpus and
 protocol. Record the identity of both arms. A fresh process or a concurrent
@@ -181,15 +218,31 @@ to an old benchmark campaign as if it were a controlled A/B.
 
 ## Updating the performance baseline
 
-A new execution edition gets a **new** performance series. The retained series is
-never overwritten. Before publishing new numbers, measure a bridge against the
-reference execution (A: old stack and old code, B: new stack and old code, C: new
-stack and new code) and report `B-A` (platform), `C-B` (new code) and `C-A`
-(realized). [Performance interpretation](performance.md) owns the published
-figures; the [2026-11-30 measured baseline](performance-baseline-20261130/README.md)
-and the [2026-12-03 external benchmark](../artifacts/omlx-external-benchmark-20261203/report.md)
-remain their own recorded series. The public benchmark is a new campaign, not an
-internal bridge.
+A new adopted arm gets a **new** performance series in the execution ledger. Every
+retained series is kept; none is overwritten. The decision inputs are fixed in
+`adoption_policy.performance` before measurement:
+
+- **Primary metric** — median end-to-end generation rate (completion tokens /
+  generation seconds) on the standard 8K workload, repeated at 32K and 128K.
+- **Repetitions** — three alternating paired repetitions per arm; report median and
+  min/max. A single run is not a decision.
+- **Minimum effect** — the paired median improvement must exceed
+  `max(1%, 2 x the control arm's run-to-run spread)`.
+- **Guardrails** — TTFT and peak memory within the same noise rule, and no
+  invariant seam failure.
+- **Design** — a single changed variable uses A/B (A: current arm, B: candidate).
+  A candidate that combines a platform update with new code uses A/B/C
+  (B: platform-only, old code; C: platform plus code) and reports `B-A` (platform),
+  `C-B` (new code) and `C-A` (realized).
+- **No measurable gain is not an adoption reason.** The effect must be distinguishable
+  from the control's run-to-run spread.
+
+The bridge result is recorded in the ledger. [Performance
+interpretation](performance.md) owns the published figures; the [2026-11-30
+measured baseline](performance-baseline-20261130/README.md) and the [2026-12-03
+external benchmark](../artifacts/omlx-external-benchmark-20261203/report.md) remain
+their own recorded series. The public benchmark is a new campaign, not an internal
+bridge.
 
 ## Changing the semantic edition
 
@@ -198,6 +251,11 @@ official checkpoint revision, official reference revision, reviewed DeepInfer
 semantics, Recipe contract, or official API semantics. Write a new edition file,
 keep the previous one, and record the supersession and the reason. The edition is
 not edited in place to make a candidate pass.
+
+The execution ledger is append-only and is **not** part of the semantic-edition
+hash. A new adopted arm appends an entry and moves `current_arm`; a performance
+series is added only after adoption. Changing the ledger never changes the
+semantic contract.
 
 ## Non-claims
 

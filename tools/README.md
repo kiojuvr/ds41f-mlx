@@ -13,10 +13,12 @@ mutation/admission probes against a live or already qualified environment.
 - `check_glm_build_fidelity.py`, `qualify_glm_admission.py`,
   `qualify_execution_admission.py`: bounded numerical/admission checks, not fallback
   selectors. Installed payload hashing and checkpoint admission remain authoritative.
-- `check_semantic_edition.py`: validate the versioned semantic edition, its seam
-  policy, runtime registration and pinned fixture/gate hashes; no model execution.
-- `check_semantic_conformance.py`: validate a candidate execution input against
-  the semantic edition and issue the conformance receipt; it does not run gates.
+- `check_semantic_edition.py`: validate the immutable semantic edition and the
+  append-only execution ledger: seam policy, adoption policy, runtime registration,
+  dependency lock and pinned fixture/gate hashes; no model execution.
+- `check_semantic_conformance.py`: verify gate-produced seam receipts and their
+  hashed evidence, then issue the conformance receipt with `adoption_eligible`;
+  it does not run gates or accept declared statuses.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,
