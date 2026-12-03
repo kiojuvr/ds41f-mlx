@@ -132,7 +132,7 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
                 'fixture': str(fixture_path.resolve()),
                 'fixture_sha256': _sha(fixture_path),
                 'consumer_exit_code': consumer_exit,
-                'fixture_checkpoint': checkpoint if checkpoint and '--checkpoint' in consumer_source else None,
+                'fixture_checkpoint': checkpoint,
                 'consumer_ok': bool(consumer_ok),
                 'consumer_result': str(raw),
                 'consumer_result_sha256': _sha(raw),
