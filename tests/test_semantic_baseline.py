@@ -239,24 +239,34 @@ class Workspace:
                     'consumer': str((ROOT / seam_info['consumer']).resolve()) if seam_info.get('consumer') else '',
                     'consumer_result': str(consumer_result),
                     'consumer_result_sha256': _sha(consumer_result),
+                    'consumer_origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
+                    'consumer_site': '/tmp/fake/site-packages',
                 }
             else:
                 node = seam_info.get('gate_node') or ''
                 file_part, _, test_name = node.partition('::')
                 module = file_part.replace('/', '.').removesuffix('.py')
-                testcase = f'<testcase classname="{module}" name="{test_name or "test_file"}"/>'
+                expected = seam_info.get('expected_testcases') or [test_name or 'test_file']
+                cases = []
+                for index, name in enumerate(expected):
+                    if not ok and index == 0:
+                        cases.append(f'<testcase classname="{module}" name="{name}"><failure message="failed"/></testcase>')
+                    else:
+                        cases.append(f'<testcase classname="{module}" name="{name}"/>')
                 junit = self._file(
                     f'junit-{seam.replace(":", "_")}.xml',
-                    '<testsuites><testsuite tests="1" skipped="0" failures="%d" errors="0">%s</testsuite></testsuites>'
-                    % (0 if ok else 1, testcase),
+                    '<testsuites><testsuite tests="%d" skipped="0" failures="%d" errors="0">%s</testsuite></testsuites>'
+                    % (len(expected), 0 if ok else 1, ''.join(cases)),
                 )
                 raw_document['kind'] = 'pytest'
                 raw_document['detail'] = {
                     'node': seam_info.get('gate_node'),
                     'junit': str(junit),
                     'junit_sha256': _sha(junit),
-                    'counts': {'tests': 1, 'skipped': 0, 'failures': 0 if ok else 1, 'errors': 0},
+                    'counts': {'tests': len(expected), 'skipped': 0, 'failures': 0 if ok else 1, 'errors': 0},
                     'exit_code': 0 if ok else 1,
+                    'source_head': 'a' * 40,
+                    'source_dirty': False,
                 }
         if schema == 'ds41f.native-attention-output-projection-1017-official-reference-validation.v1':
             raw_document['import_origin'] = '/tmp/fake/site-packages/ds41f_mlx/__init__.py'
@@ -554,6 +564,53 @@ def test_raw_gate_result_schema_mismatch_is_rejected(tmp_path, edition):
     assert any('raw gate result schema' in problem for problem in problems)
 
 
+def test_parametrized_gate_requires_the_full_testcase_set(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-sinkhorn-order'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    node = checker.expand_seams(edition)[seam]['gate_node']
+    file_part, _, test_name = node.partition('::')
+    module = file_part.replace('/', '.').removesuffix('.py')
+    one = tmp_path / 'one-case.xml'
+    one.write_text(
+        '<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0">'
+        f'<testcase classname="{module}" name="{test_name}[1-1]"/></testsuite></testsuites>')
+    raw_document['detail']['junit'] = str(one)
+    raw_document['detail']['junit_sha256'] = _sha(one)
+    raw_document['detail']['counts'] = {'tests': 1, 'skipped': 0, 'failures': 0, 'errors': 0}
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'one-case-envelope.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('JUnit misses required testcases' in problem for problem in problems)
+
+
+def test_source_test_must_match_the_candidate_build_source(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'checkpoint-inventory'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document['detail']['source_head'] = 'c' * 40
+    raw_document['detail']['source_dirty'] = True
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'source-mismatch-envelope.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('source test worktree head is not the candidate build source' in problem for problem in problems)
+    assert any('source test worktree is dirty' in problem for problem in problems)
+
+
 def test_common_gate_with_unrelated_junit_or_bad_exit_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
@@ -641,10 +698,12 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
     node = seam_info.get('gate_node') or ''
     file_part, _, test_name = node.partition('::')
     module = file_part.replace('/', '.').removesuffix('.py')
+    expected = seam_info.get('expected_testcases') or [test_name or 'test_file']
+    cases = ''.join(f'<testcase classname="{module}" name="{name}"/>' for name in expected)
     junit = tmp_path / 'junit.xml'
     junit.write_text(
-        '<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0">'
-        f'<testcase classname="{module}" name="{test_name or "test_file"}"/></testsuite></testsuites>')
+        f'<testsuites><testsuite tests="{len(expected)}" skipped="0" failures="0" errors="0">'
+        f'{cases}</testsuite></testsuites>')
     raw.write_text(json.dumps({
         'schema': seam_info['gate_result_schema'],
         'seam': seam,
@@ -653,8 +712,8 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
         'kind': 'pytest',
         'detail': {'node': seam_info.get('gate_node'), 'junit': str(junit),
                    'junit_sha256': _sha(junit),
-                   'counts': {'tests': 1, 'skipped': 0, 'failures': 0, 'errors': 0},
-                   'exit_code': 0},
+                   'counts': {'tests': len(expected), 'skipped': 0, 'failures': 0, 'errors': 0},
+                   'exit_code': 0, 'source_head': 'a' * 40, 'source_dirty': False},
         'ok': True,
     }))
     inspect = tmp_path / 'candidate-inspect.json'

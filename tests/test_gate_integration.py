@@ -52,7 +52,8 @@ def _fake_admission(tmp_path: Path):
 
 def _fake_candidate_python(tmp_path: Path) -> Path:
     path = tmp_path / 'fake-python'
-    real = shlex.quote(sys.executable)
+    real_python = Path('/Volumes/SDXC-512/ds41f-1017/bin/python')
+    real = shlex.quote(str(real_python)) if real_python.exists() else shlex.quote(sys.executable)
     probe = json.dumps({
         'ok': True,
         'origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',

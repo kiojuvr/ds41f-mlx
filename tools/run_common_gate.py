@@ -80,16 +80,20 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
             raise ValueError(f'fixture seam has no consumer: {seam}')
         consumer = ROOT / consumer
         raw = result_path.with_suffix('.consumer.json')
-        if raw.exists():
-            raw.unlink()
-        completed = subprocess.run([sys.executable, str(consumer), '--out', str(raw)],
-                                   cwd=ROOT, capture_output=True, text=True)
+        sidecar = Path(str(raw) + '.origin.json')
+        for stale in (raw, sidecar):
+            if stale.exists():
+                stale.unlink()
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / 'tools/run_fixture_consumer.py'), str(consumer), str(raw)],
+            cwd=ROOT, capture_output=True, text=True)
         if not raw.exists():
             raise ValueError(f'consumer did not write a result: {consumer} ({completed.stderr[-500:]})')
         consumer_document = json.loads(raw.read_text())
         ok = _derive(consumer_document)
         if ok is None:
             raise ValueError(f'consumer result has no verdict: {consumer}')
+        origin_document = json.loads(sidecar.read_text()) if sidecar.exists() else {}
         document.update({
             'ok': ok,
             'status': 'pass' if ok else 'fail',
@@ -99,6 +103,8 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
                 'consumer_result': str(raw),
                 'consumer_result_sha256': _sha(raw),
                 'consumer_schema': consumer_document.get('schema'),
+                'consumer_origin': origin_document.get('import_origin'),
+                'consumer_site': origin_document.get('import_site'),
             },
         })
     elif info.get('gate_node'):
@@ -109,6 +115,10 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
         completed = subprocess.run([sys.executable, '-m', 'pytest', node, '-q',
                                     f'--junitxml={xml}'], cwd=ROOT, capture_output=True, text=True)
         status = _pytest_status(xml)
+        head = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True).stdout.strip() or None
+        dirty = bool(subprocess.run(['git', '-C', str(ROOT), 'status', '--porcelain'],
+                                    capture_output=True, text=True).stdout.strip())
         document.update({
             'ok': status == 'pass',
             'status': status,
@@ -119,6 +129,8 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
                 'junit': str(xml),
                 'junit_sha256': _sha(xml) if xml.exists() else None,
                 'counts': _pytest_counts(xml),
+                'source_head': head,
+                'source_dirty': dirty,
                 'stdout_tail': completed.stdout[-2000:],
                 'stderr_tail': completed.stderr[-2000:],
             },

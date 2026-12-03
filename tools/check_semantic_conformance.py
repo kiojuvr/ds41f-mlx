@@ -189,7 +189,8 @@ def _admission_inspect_errors(document: Any, identity: str | None) -> list[str]:
 
 
 def _pytest_junit_errors(path: Path, node: str, status: Any, exit_code: Any,
-                         counts: dict[str, int] | None) -> list[str]:
+                         counts: dict[str, int] | None,
+                         expected: list[str] | None = None) -> list[str]:
     problems: list[str] = []
     try:
         root = ET.parse(path).getroot()
@@ -211,6 +212,16 @@ def _pytest_junit_errors(path: Path, node: str, status: Any, exit_code: Any,
             return name == test or name.startswith(test + '[') or name.startswith(test + ' ')
         if not any(in_module(case) and named(case) for case in testcases):
             problems.append('JUnit has no testcase for the registered test')
+    if expected is not None:
+        names = [case.get('name', '') for case in testcases if in_module(case)]
+        if len(names) != len(set(names)):
+            problems.append('JUnit contains duplicate testcases')
+        missing = set(expected) - set(names)
+        extra = set(names) - set(expected)
+        if missing:
+            problems.append(f'JUnit misses required testcases: {sorted(missing)[:3]}')
+        if extra:
+            problems.append(f'JUnit contains unexpected testcases: {sorted(extra)[:3]}')
     if status == 'pass' and exit_code != 0:
         problems.append('pytest exit code disagrees with PASS')
     if status == 'fail' and exit_code == 0:
@@ -220,7 +231,8 @@ def _pytest_junit_errors(path: Path, node: str, status: Any, exit_code: Any,
     return problems
 
 
-def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]) -> list[str]:
+def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any],
+                        admission_source: dict[str, Any] | None = None) -> list[str]:
     """Validate a common-gate result against its seam, kind and registered consumer."""
     problems: list[str] = []
     if document.get('seam') != sid:
@@ -249,6 +261,10 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
         stored = detail.get('consumer')
         if not isinstance(stored, str) or Path(stored).resolve() != expected_consumer:
             problems.append(f'common gate consumer {stored!r} is not {str(expected_consumer)!r}')
+        consumer_origin = detail.get('consumer_origin')
+        consumer_site = detail.get('consumer_site')
+        if not isinstance(consumer_origin, str) or not isinstance(consumer_site, str) or not consumer_origin.startswith(consumer_site):
+            problems.append('common gate consumer origin is missing or outside site-packages')
         consumer_result = detail.get('consumer_result')
         consumer_sha256 = detail.get('consumer_result_sha256')
         if not isinstance(consumer_result, str) or not isinstance(consumer_sha256, str):
@@ -301,7 +317,13 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
                     problems.append('common gate JUnit counts differ from the declared counts')
                 problems.extend(_pytest_junit_errors(junit_path, expected_node,
                                                     document.get('status'), detail.get('exit_code'),
-                                                    counts))
+                                                    counts, seam.get('expected_testcases')))
+                if seam.get('execution_source') == 'source_test':
+                    installed = (admission_source or {}).get('installed') or {}
+                    if detail.get('source_head') != installed.get('source_commit'):
+                        problems.append('source test worktree head is not the candidate build source')
+                    if detail.get('source_dirty') is not False:
+                        problems.append('source test worktree is dirty')
     return problems
 
 
@@ -448,7 +470,7 @@ def _load_seam_receipts(
                                     elif expected_schema == COMMON_GATE_SCHEMA:
                                         problems.extend(
                                             f'{label}: {problem}'
-                                            for problem in _common_gate_errors(raw_document, sid, seams[sid]))
+                                            for problem in _common_gate_errors(raw_document, sid, seams[sid], admission_source))
                                     elif sid == 'fixture:attention-output-projection-1017':
                                         origin = raw_document.get('import_origin')
                                         site = raw_document.get('import_site')

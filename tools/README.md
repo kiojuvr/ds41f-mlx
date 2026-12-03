@@ -32,7 +32,9 @@ mutation/admission probes against a live or already qualified environment.
 - `run_common_gate.py`: execute a registered fixture consumer or pytest node and
   write a `ds41f.common-gate.v1` result for the runner.
 - `probe_candidate_env.py`: run under `<candidate-python> -I` to verify the installed
-  Runtime origin and admission before a gate is accepted.
+  Runtime origin, identity and manifest before a gate is accepted.
+- `run_fixture_consumer.py`: run a registered fixture consumer with the installed
+  package pinned, and record its import origin for the gate.
 - `check_exp1_rng_gate.py`: execute the MLX Exp(1) primitive distribution check
   and write a `ds41f.exp1-rng-gate.v1` result; the sampler integration is separate.
 - `check_repository_self_containment.py`: current documentation owners, live links

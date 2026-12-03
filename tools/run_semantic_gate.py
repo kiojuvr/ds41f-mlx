@@ -122,7 +122,9 @@ def run(
     result_path.parent.mkdir(parents=True, exist_ok=True)
     command = template.format(python=shlex.quote(str(python)),
                               result=shlex.quote(str(result_path)))
-    completed = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True)
+    env = dict(os.environ)
+    env['DS41F_CANDIDATE_GATE'] = '1'
+    completed = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True, env=env)
     if not result_path.exists():
         raise ValueError(f'gate result is missing after the registered command: {result_file}')
     try:

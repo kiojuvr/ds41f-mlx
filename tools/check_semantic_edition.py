@@ -198,6 +198,7 @@ def expand_seams(edition: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 'gate_command': member.get('gate_command'),
                 'gate_result_schema': member.get('gate_result_schema'),
                 'execution_source': member.get('execution_source'),
+                'expected_testcases': member.get('expected_testcases'),
             }
     return seams
 
@@ -223,6 +224,13 @@ def _validate_seam(seam: dict[str, Any], problems: list[str]) -> None:
             problems.append(f'{sid}: a required seam needs a gate_command with {{result}}')
         if not str(seam.get('gate_result_schema', '')).strip():
             problems.append(f'{sid}: a required seam needs a gate_result_schema')
+        expected = seam.get('expected_testcases')
+        if seam.get('gate_node'):
+            if (not isinstance(expected, list) or not expected
+                    or not all(isinstance(name, str) and name.strip() for name in expected)):
+                problems.append(f'{sid}: a pytest seam needs expected_testcases')
+            elif len(set(expected)) != len(expected):
+                problems.append(f'{sid}: expected_testcases contains duplicates')
     oracle = seam.get('oracle') or {}
     provider = oracle.get('provider')
     allowed = COMPAT_PROVIDERS if kind == 'compatibility' else PROVIDERS
