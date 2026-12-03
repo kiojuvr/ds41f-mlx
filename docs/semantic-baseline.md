@@ -196,17 +196,23 @@ code agrees, and writes the envelope bound to the admission record. It also take
 the candidate install interpreter and that environment's admission inspect, and
 requires the inspect identity to equal the admission record. The runner probes the
 candidate interpreter with `tools/probe_candidate_env.py` under `-I`: the probe
-must import `ds41f_mlx` from its own site-packages, pass installed admission, and
-report the origin. A worktree venv without the installed package is refused. Every
-required seam must register a `gate_command`; the edition checker enforces it.
+must import `ds41f_mlx` from its own site-packages, run the installed admission
+(`mtp_identity.inspect`), and report the computed identity, origin and source
+commit. The runner requires that identity to equal the admission record and the
+source commit to equal the deployment-state installation record. A worktree venv
+without the installed package is refused. Every required seam must register a
+`gate_command`; the edition checker enforces it.
 
 Fixture and test seams use `run_common_gate.py`, which runs the registered
 consumer or pytest node and writes a `ds41f.common-gate.v1` result. The conformance
 tool re-checks the raw result's seam, kind, registered consumer or node, and the
 consumer result hash and verdict, so one common-gate PASS cannot be reused for
-another seam. pytest gates use JUnit XML; a skipped or unexecuted required case is
-`not_run` (incomplete), not pass. The Exp(1) gate executes its statistical check in
-the candidate runtime and writes a fresh result.
+another seam. pytest gates retain the JUnit XML with its SHA-256 in the result; the
+conformance tool re-derives the verdict, failures and errors outrank skips, and a
+skipped or unexecuted required case is `not_run` (incomplete), not pass. The Exp(1)
+gate executes the MLX Exp(1) primitive check in the candidate runtime and writes a
+fresh result; the candidate sampler integration is a separate
+`test_generation_sampler_authority.py` evidence, not this primitive gate.
 
 ```sh
 python tools/run_semantic_gate.py --seam indexer-index-k-publication \

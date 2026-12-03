@@ -41,6 +41,7 @@ def run(
     admission_record: str | Path | None = None,
     candidate_python: str | Path | None = None,
     candidate_inspect: str | Path | None = None,
+    deployment_state: str | Path | None = None,
 ) -> dict[str, Any]:
     edition = edition_checker.load(edition_file)
     problems = edition_checker.validate_edition(edition)
@@ -55,6 +56,7 @@ def run(
     template = seams[seam].get('gate_command')
     if not template:
         raise ValueError(f'gate command is not registered for seam: {seam}')
+    record = None
     if admission_record:
         record = json.loads(Path(admission_record).read_text())
         if record.get('schema') != edition_checker.ADMISSION_SCHEMA or record.get('status') != 'PASS':
@@ -89,6 +91,20 @@ def run(
     site = probe_document.get('site')
     if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
         raise ValueError('candidate probe origin is not under its site-packages')
+    if probe_document.get('identity_sha256') != identity_sha256:
+        raise ValueError('candidate probe identity differs from the admission record')
+    probe_commit = probe_document.get('source_commit')
+    state_path = deployment_state or (record.get('source') if isinstance(record, dict) else None)
+    if state_path:
+        state = Path(state_path)
+        if not state.is_absolute():
+            state = ROOT / state
+        if not state.exists():
+            raise ValueError(f'installation record is missing: {state_path}')
+        state_document = json.loads(state.read_text())
+        expected_commit = (state_document.get('installed') or {}).get('source_commit')
+        if expected_commit and probe_commit != expected_commit:
+            raise ValueError('candidate probe source commit differs from the installation record')
     result_path = Path(result_file)
     if result_path.exists():
         raise ValueError(f'gate result path must be fresh; it already exists: {result_file}')
@@ -129,7 +145,8 @@ def run(
             'candidate_python': str(python),
             'candidate_origin': origin,
             'candidate_site': site,
-            'candidate_source_commit': probe_document.get('source_commit'),
+            'candidate_source_commit': probe_commit,
+            'candidate_identity_sha256': probe_document.get('identity_sha256'),
             'candidate_inspect': str(inspect_path),
             'candidate_inspect_sha256': _sha(inspect_path),
         },
@@ -155,13 +172,15 @@ def main() -> int:
     parser.add_argument('--admission-record')
     parser.add_argument('--candidate-python')
     parser.add_argument('--candidate-inspect', required=True)
+    parser.add_argument('--deployment-state')
     args = parser.parse_args()
     try:
         envelope = run(args.edition, args.seam, args.result, args.out,
                        identity_sha256=args.identity, wheel_sha256=args.wheel,
                        admission_record=args.admission_record,
                        candidate_python=args.candidate_python,
-                       candidate_inspect=args.candidate_inspect)
+                       candidate_inspect=args.candidate_inspect,
+                       deployment_state=args.deployment_state)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f'FAIL run semantic gate: {exc}')
         return 1

@@ -17,19 +17,20 @@ from pathlib import Path
 def main() -> int:
     try:
         import ds41f_mlx
-        from ds41f_mlx.execution_identity import inspect_payload
+        from ds41f_mlx.mtp_identity import config, inspect
 
         origin = Path(ds41f_mlx.__file__).resolve()
         site = Path(sysconfig.get_paths()['purelib']).resolve()
         if not origin.is_relative_to(site):
             raise ValueError('ds41f_mlx is not loaded from the candidate site-packages')
-        inspect_payload()
+        report = inspect(config(profile='mtp-serving-v1'))
         manifest = json.loads((site / 'ds41f_mlx' / 'execution_manifest.json').read_text())
         provenance = manifest.get('provenance') or {}
         record = {
             'ok': True,
             'origin': str(origin),
             'site': str(site),
+            'identity_sha256': report.get('identity_sha256'),
             'source_commit': provenance.get('source_commit'),
         }
         print(json.dumps(record, sort_keys=True))

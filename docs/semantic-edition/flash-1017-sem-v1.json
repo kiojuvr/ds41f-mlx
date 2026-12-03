@@ -964,7 +964,8 @@
       "comparison": "statistical",
       "evidence": [
         "docs/archive/validation/mlx-exp1-rng-contract.md",
-        "docs/archive/validation/connected-mlx-stochastic-sampling-contract.md"
+        "docs/archive/validation/connected-mlx-stochastic-sampling-contract.md",
+        "tests/test_generation_sampler_authority.py"
       ],
       "gate": "exp1-sampling",
       "gate_command": "{python} tools/check_exp1_rng_gate.py --out {result}",
@@ -972,14 +973,16 @@
       "id": "exp1-sampling",
       "kind": "distributional",
       "non_claims": [
-        "does not promise seeded identity across backends, builds or scheduling"
+        "bounded distributional check of the MLX Exp(1) primitive",
+        "does not execute the candidate sampler path",
+        "not bit-stream parity with PyTorch exponential_(1)"
       ],
       "oracle": {
         "provider": "official-reference",
         "reference": "official source expression torch.empty_like(probs).exponential_(1); distribution, not bit stream"
       },
       "required_for_conformance": true,
-      "requirement": "Sampling noise is positive independent Exp(rate=1) suitable for the official sampling arithmetic.",
+      "requirement": "The MLX Exp(1) primitive used by the official sampling arithmetic produces positive independent samples with the required moments. The candidate sampler integration is covered by tests/test_generation_sampler_authority.py, not this primitive gate.",
       "test": "distributional and stream-independence checks in docs/archive/validation/mlx-exp1-rng-contract.md; PyTorch bit parity is explicitly not a requirement"
     },
     {

@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools import check_semantic_edition as edition_checker  # noqa: E402
+from tools import run_common_gate as common_gate  # noqa: E402
 
 DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 INPUT_SCHEMA = 'ds41f.semantic-conformance-input.v1'
@@ -236,6 +237,25 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
         expected_node = seam.get('gate_node')
         if detail.get('node') != expected_node:
             problems.append(f'common gate node {detail.get("node")!r} is not {expected_node!r}')
+        junit = detail.get('junit')
+        junit_sha256 = detail.get('junit_sha256')
+        if not isinstance(junit, str) or not isinstance(junit_sha256, str):
+            problems.append('common gate JUnit provenance is missing')
+            return problems
+        junit_path = Path(junit)
+        if not junit_path.exists():
+            problems.append(f'common gate JUnit is missing: {junit}')
+        elif edition_checker.sha256_file(junit_path) != junit_sha256:
+            problems.append(f'common gate JUnit hash differs: {junit}')
+        else:
+            try:
+                junit_status = common_gate._pytest_status(junit_path)
+            except Exception:
+                problems.append(f'common gate JUnit cannot be re-read: {junit}')
+            else:
+                if junit_status != document.get('status'):
+                    problems.append(
+                        f'common gate JUnit status {junit_status!r} is not {document.get("status")!r}')
     return problems
 
 
@@ -368,6 +388,11 @@ def _load_seam_receipts(
                         site = detail.get('candidate_site') if isinstance(detail, dict) else None
                         if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
                             problems.append(f'{label}: candidate environment origin is missing')
+                        probe_identity = detail.get('candidate_identity_sha256') if isinstance(detail, dict) else None
+                        if probe_identity != evidence_document.get('execution_identity_sha256'):
+                            problems.append(f'{label}: candidate probe identity differs from the envelope')
+                        if not isinstance(detail.get('candidate_source_commit') if isinstance(detail, dict) else None, str):
+                            problems.append(f'{label}: candidate source commit is missing')
                         inspect = detail.get('candidate_inspect') if isinstance(detail, dict) else None
                         inspect_sha256 = detail.get('candidate_inspect_sha256') if isinstance(detail, dict) else None
                         if not isinstance(inspect, str) or not isinstance(inspect_sha256, str):

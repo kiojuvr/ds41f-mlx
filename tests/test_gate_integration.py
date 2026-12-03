@@ -34,6 +34,7 @@ def _fake_candidate_python(tmp_path: Path) -> Path:
         'origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
         'site': '/tmp/fake/site-packages',
         'source_commit': 'a' * 40,
+        'identity_sha256': IDENTITY,
     })
     path.write_text("#!/bin/sh\nif [ \"$1\" = \"-I\" ]; then\n  echo '" + probe
                     + "'\n  exit 0\nfi\nexec " + real + " \"$@\"\n")
@@ -165,6 +166,8 @@ def test_pytest_skipped_required_case_is_not_run(tmp_path):
     xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0"/></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'pass'
     xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="1" errors="0"/></testsuites>')
+    assert run_common_gate._pytest_status(xml) == 'fail'
+    xml.write_text('<testsuites><testsuite tests="2" skipped="1" failures="1" errors="0"/></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'fail'
     xml.write_text('<testsuites><testsuite tests="0" skipped="0" failures="0" errors="0"/></testsuites>')
     assert run_common_gate._pytest_status(xml) == 'not_run'

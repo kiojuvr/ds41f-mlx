@@ -37,12 +37,14 @@ def run(out: str | Path) -> dict[str, Any]:
     tolerance = 5.0 / math.sqrt(SAMPLES)
     variance_tolerance = 5.0 * math.sqrt(2.0 / SAMPLES)
     second_uniform = np.asarray(mx.random.uniform(low=2.0 ** -24, high=1.0, shape=(SAMPLES,), key=next_key))
+    correlation = float(np.corrcoef(uniform, second_uniform)[0, 1])
+    correlation_tolerance = 5.0 / math.sqrt(SAMPLES)
     checks = {
         'samples_finite': bool(np.isfinite(noise).all()),
         'samples_positive': bool((noise > 0).all()),
         'mean_is_one': abs(mean - 1.0) <= tolerance,
         'variance_is_one': abs(variance - 1.0) <= variance_tolerance,
-        'keys_are_independent': not np.array_equal(uniform, second_uniform),
+        'independent_streams_uncorrelated': abs(correlation) <= correlation_tolerance,
         'uniform_in_half_open_interval': bool((uniform >= 2.0 ** -24).all() and (uniform < 1.0).all()),
     }
     record = {
@@ -56,10 +58,15 @@ def run(out: str | Path) -> dict[str, Any]:
             'variance': variance,
             'mean_tolerance': tolerance,
             'variance_tolerance': variance_tolerance,
+            'stream_correlation': correlation,
+            'stream_correlation_tolerance': correlation_tolerance,
         },
         'mlx_version': getattr(mx, '__version__', None),
+        'gate_scope': 'mlx_exp1_primitive',
         'non_claims': [
-            'distributional check, not bit-stream parity with PyTorch exponential_(1)',
+            'distributional check of the MLX Exp(1) primitive, not the sampler integration',
+            'the candidate sampler path is covered by tests/test_generation_sampler_authority.py',
+            'not bit-stream parity with PyTorch exponential_(1)',
             'bounded sample count; not a universal RNG qualification',
         ],
     }

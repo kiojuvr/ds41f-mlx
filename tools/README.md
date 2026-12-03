@@ -33,8 +33,8 @@ mutation/admission probes against a live or already qualified environment.
   write a `ds41f.common-gate.v1` result for the runner.
 - `probe_candidate_env.py`: run under `<candidate-python> -I` to verify the installed
   Runtime origin and admission before a gate is accepted.
-- `check_exp1_rng_gate.py`: execute the candidate runtime Exp(1) distribution check
-  and write a `ds41f.exp1-rng-gate.v1` result.
+- `check_exp1_rng_gate.py`: execute the MLX Exp(1) primitive distribution check
+  and write a `ds41f.exp1-rng-gate.v1` result; the sampler integration is separate.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,

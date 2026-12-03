@@ -34,22 +34,27 @@ def _derive(document: Any) -> bool | None:
     return edition_checker.derive_gate_verdict(document)
 
 
-def _pytest_status(xml_path: Path) -> str:
-    """Read the JUnit XML; skipped or unexecuted required cases are not_run."""
+def _pytest_counts(xml_path: Path) -> dict[str, int] | None:
     if not xml_path.exists():
-        return 'fail'
+        return None
     root = ET.parse(xml_path).getroot()
     suites = [root] if root.tag == 'testsuite' else root.findall('testsuite')
-    tests = skipped = failures = errors = 0
+    counts = {'tests': 0, 'skipped': 0, 'failures': 0, 'errors': 0}
     for suite in suites:
-        tests += int(suite.get('tests', 0))
-        skipped += int(suite.get('skipped', 0))
-        failures += int(suite.get('failures', 0))
-        errors += int(suite.get('errors', 0))
-    if tests == 0 or skipped > 0:
-        return 'not_run'
-    if failures or errors:
+        for key in counts:
+            counts[key] += int(suite.get(key, 0))
+    return counts
+
+
+def _pytest_status(xml_path: Path) -> str:
+    """Read the JUnit XML; failures/errors outrank skips, which are not_run."""
+    counts = _pytest_counts(xml_path)
+    if counts is None:
         return 'fail'
+    if counts['failures'] or counts['errors']:
+        return 'fail'
+    if counts['tests'] == 0 or counts['skipped'] > 0:
+        return 'not_run'
     return 'pass'
 
 
@@ -107,6 +112,9 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
             'detail': {
                 'node': node,
                 'exit_code': completed.returncode,
+                'junit': str(xml),
+                'junit_sha256': _sha(xml) if xml.exists() else None,
+                'counts': _pytest_counts(xml),
                 'stdout_tail': completed.stdout[-2000:],
                 'stderr_tail': completed.stderr[-2000:],
             },
