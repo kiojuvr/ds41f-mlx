@@ -15,6 +15,7 @@ import pytest
 
 from tools import check_semantic_conformance as conformance
 from tools import emit_seam_receipt
+from tools import record_admission_record
 from tools import check_semantic_edition as checker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +179,10 @@ class Workspace:
         self.identity = IDENTITY
         self.wheel = WHEEL
         self.edition_sha = checker.sha256_file(EDITION)
+        self.admission_source = self._file('admission-source.json', json.dumps({
+            'after': {'status': 'PASS', 'identity_sha256': self.identity,
+                      'ds41f_wheel_sha256': self.wheel},
+        }))
         self.admission = self._file('admission.json', json.dumps({
             'schema': 'ds41f.admission-record.v1',
             'status': 'PASS',
@@ -185,7 +190,8 @@ class Workspace:
             'wheel_sha256': self.wheel,
             'checkpoint_variant': 'flash-1017',
             'numerical_profile': 'flash-1017-pre-woa-fp8-v1',
-            'source': 'test',
+            'source': str(self.admission_source),
+            'source_sha256': _sha(self.admission_source),
             'tool': 'test',
         }))
         self.receipts: list[str] = []
@@ -524,7 +530,12 @@ def test_admission_evidence_hash_drift_is_rejected(tmp_path, edition):
     assert any('evidence hash differs' in problem for problem in problems)
 
 
-def _admission_record(**overrides):
+def _admission_record(tmp_path: Path, **overrides):
+    source = tmp_path / 'admission-source.json'
+    source.write_text(json.dumps({
+        'after': {'status': 'PASS', 'identity_sha256': IDENTITY,
+                  'ds41f_wheel_sha256': WHEEL},
+    }))
     record = {
         'schema': 'ds41f.admission-record.v1',
         'status': 'PASS',
@@ -532,7 +543,8 @@ def _admission_record(**overrides):
         'wheel_sha256': WHEEL,
         'checkpoint_variant': 'flash-1017',
         'numerical_profile': 'flash-1017-pre-woa-fp8-v1',
-        'source': 'test',
+        'source': str(source),
+        'source_sha256': _sha(source),
         'tool': 'test',
     }
     record.update(overrides)
@@ -543,7 +555,7 @@ def test_admission_with_another_identity_or_wheel_is_rejected(tmp_path, edition)
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     other = tmp_path / 'other-admission.json'
-    other.write_text(json.dumps(_admission_record(identity_sha256='e' * 64, wheel_sha256='f' * 64)))
+    other.write_text(json.dumps(_admission_record(tmp_path, identity_sha256='e' * 64, wheel_sha256='f' * 64)))
     payload['execution']['admission_evidence'] = [{'path': str(other), 'sha256': _sha(other)}]
     receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
@@ -554,7 +566,7 @@ def test_admission_fail_status_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     failed = tmp_path / 'failed-admission.json'
-    failed.write_text(json.dumps(_admission_record(status='FAIL')))
+    failed.write_text(json.dumps(_admission_record(tmp_path, status='FAIL')))
     payload['execution']['admission_evidence'] = [{'path': str(failed), 'sha256': _sha(failed)}]
     receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
@@ -565,13 +577,50 @@ def test_admission_without_wheel_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     partial = tmp_path / 'partial-admission.json'
-    record = _admission_record()
+    record = _admission_record(tmp_path)
     del record['wheel_sha256']
     partial.write_text(json.dumps(record))
     payload['execution']['admission_evidence'] = [{'path': str(partial), 'sha256': _sha(partial)}]
     receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
     assert any('admission record wheel differs' in problem for problem in problems)
+
+
+def test_admission_source_hash_drift_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.admission_source.write_text('{"after": {"status": "PASS"}}')
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('admission source hash differs' in problem for problem in problems)
+
+
+def test_admission_source_missing_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    workspace.admission_source.unlink()
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('admission source is missing' in problem for problem in problems)
+
+
+def test_admission_recorder_uses_the_install_record(tmp_path, edition):
+    state = tmp_path / 'deployment-state.json'
+    state.write_text(json.dumps({
+        'after': {'status': 'PASS', 'identity_sha256': IDENTITY},
+        'ds41f_wheel_sha256': WHEEL,
+    }))
+    record = record_admission_record.build(EDITION, deployment_state=state)
+    assert record['schema'] == 'ds41f.admission-record.v1'
+    assert record['identity_sha256'] == IDENTITY
+    assert record['wheel_sha256'] == WHEEL
+    assert record['source_sha256'] == _sha(state)
+    inspect = tmp_path / 'inspect.json'
+    inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': 'e' * 64}))
+    with pytest.raises(ValueError, match='inspect identity differs'):
+        record_admission_record.build(EDITION, deployment_state=state, inspect=inspect)
 
 
 def test_admission_mixed_records_are_rejected(tmp_path, edition):

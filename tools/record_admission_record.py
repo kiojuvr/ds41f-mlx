@@ -32,35 +32,27 @@ def _require_sha(value: Any, label: str) -> str:
     return value
 
 
-def build(edition_file: str | Path, *, deployment_state: str | Path | None = None,
-          inspect: str | Path | None = None, wheel: str | None = None,
-          tool: str | None = None) -> dict[str, Any]:
+def build(edition_file: str | Path, *, deployment_state: str | Path,
+          inspect: str | Path | None = None, tool: str | None = None) -> dict[str, Any]:
+    """Build the record from a verified installation record.
+
+    The wheel and identity come from the deployment-state's after record; an inspect
+    artifact is only accepted as a cross-check whose identity equals that record.
+    """
     edition = edition_checker.load(edition_file)
     problems = edition_checker.validate_edition(edition)
     if problems:
         raise ValueError(f'invalid semantic edition: {problems}')
     variant = edition['authorities']['model_data'].get('checkpoint_variant')
     profile = edition['numerical_contract'].get('profile')
-    if deployment_state:
-        path = Path(deployment_state)
-        document = json.loads(path.read_text())
-        after = document.get('after') or {}
-        if after.get('status') != 'PASS':
-            raise ValueError('deployment-state after.status is not PASS')
-        identity = _require_sha(after.get('identity_sha256'), 'after.identity_sha256')
-        wheel = _require_sha(document.get('ds41f_wheel_sha256') or after.get('wheel_sha256'),
-                             'ds41f_wheel_sha256')
-        source = path
-    elif inspect:
-        path = Path(inspect)
-        document = json.loads(path.read_text())
-        if document.get('status') != 'PASS':
-            raise ValueError('inspect status is not PASS')
-        identity = _require_sha(document.get('identity_sha256'), 'identity_sha256')
-        wheel = _require_sha(wheel, 'wheel')
-        source = path
-    else:
-        raise ValueError('one of deployment_state or inspect is required')
+    state_path = Path(deployment_state)
+    state = json.loads(state_path.read_text())
+    after = state.get('after') or {}
+    if after.get('status') != 'PASS':
+        raise ValueError('deployment-state after.status is not PASS')
+    identity = _require_sha(after.get('identity_sha256'), 'after.identity_sha256')
+    wheel = _require_sha(state.get('ds41f_wheel_sha256') or after.get('wheel_sha256'),
+                         'ds41f_wheel_sha256')
     record = {
         'schema': edition_checker.ADMISSION_SCHEMA,
         'status': 'PASS',
@@ -68,25 +60,33 @@ def build(edition_file: str | Path, *, deployment_state: str | Path | None = Non
         'wheel_sha256': wheel,
         'checkpoint_variant': variant,
         'numerical_profile': profile,
-        'source': str(source),
-        'source_sha256': _sha(source),
-        'tool': tool or str(source),
+        'source': str(state_path),
+        'source_sha256': _sha(state_path),
+        'tool': tool or str(state_path),
     }
+    if inspect:
+        inspect_path = Path(inspect)
+        inspect_document = json.loads(inspect_path.read_text())
+        if inspect_document.get('status') != 'PASS':
+            raise ValueError('inspect status is not PASS')
+        if inspect_document.get('identity_sha256') != identity:
+            raise ValueError('inspect identity differs from the installation record')
+        record['inspect'] = str(inspect_path)
+        record['inspect_sha256'] = _sha(inspect_path)
     return record
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--edition', default=str(ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'))
-    parser.add_argument('--deployment-state')
+    parser.add_argument('--deployment-state', required=True)
     parser.add_argument('--inspect')
-    parser.add_argument('--wheel')
     parser.add_argument('--tool')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
     try:
         record = build(args.edition, deployment_state=args.deployment_state,
-                       inspect=args.inspect, wheel=args.wheel, tool=args.tool)
+                       inspect=args.inspect, tool=args.tool)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f'FAIL record admission: {exc}')
         return 1

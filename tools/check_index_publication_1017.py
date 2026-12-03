@@ -90,28 +90,77 @@ def _first_shared_read(function: ast.AST, shared_name: str, kind: str) -> int | 
     return min(lines) if lines else None
 
 
+def _conjuncts(test: ast.AST) -> list[ast.AST]:
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return list(test.values)
+    return [test]
+
+
+def _owner_term(node: ast.AST, layer_token: str) -> bool:
+    if layer_token == 'owns_k':
+        return isinstance(node, ast.Attribute) and node.attr == 'owns_k'
+    return (isinstance(node, ast.Compare) and len(node.ops) == 1
+            and isinstance(node.ops[0], ast.In) and isinstance(node.left, ast.Name)
+            and isinstance(node.comparators[0], ast.Attribute)
+            and node.comparators[0].attr == 'kv_source_layers')
+
+
+def _owner_guard(test: ast.AST, layer_token: str) -> bool:
+    conjuncts = _conjuncts(test)
+    owners = [node for node in conjuncts if _owner_term(node, layer_token)]
+    if len(owners) != 1:
+        return False
+    return all('latent' in _unparse(node) for node in conjuncts if node is not owners[0])
+
+
+def _latent_states(test: ast.AST, branch: str) -> set[str] | None:
+    states: set[str] = set()
+    for node in _conjuncts(test):
+        text = _unparse(node)
+        if 'latent' not in text:
+            continue
+        if 'is not None' in text:
+            states.add('complete' if branch == 'body' else 'incomplete')
+        elif 'is None' in text:
+            states.add('incomplete' if branch == 'body' else 'complete')
+        else:
+            return None
+    return states
+
+
 def _classify(guards: list[tuple[ast.AST, str]], layer_token: str) -> set[str] | None:
-    """Return the latent states reached by this path, or None if it cannot publish."""
+    """Return the latent states reached by this path, or None if it cannot publish.
+
+    Every enclosing guard must be a proven owner condition, a latent condition or a
+    constant true.  Any added condition (``not in``, ``and False``, arbitrary code)
+    is refused rather than treated as an owner branch.
+    """
     states: set[str] = set()
     owner = False
     for test, branch in guards:
         constant = _constant_bool(test)
-        if constant is False and branch == 'body':
+        if constant is False:
             return None
-        if constant is True and branch == 'else':
-            return None
-        text = _unparse(test)
-        if layer_token in text:
+        if constant is True:
+            if branch == 'else':
+                return None
+            continue
+        if _owner_guard(test, layer_token):
             if branch != 'body':
                 return None
             owner = True
-        if 'latent' in text:
-            if 'is not None' in text:
-                states.add('complete' if branch == 'body' else 'incomplete')
-            elif 'is None' in text:
-                states.add('incomplete' if branch == 'body' else 'complete')
-            else:
+            latent = _latent_states(test, branch)
+            if latent is None:
                 return None
+            states |= latent
+            continue
+        if 'latent' in _unparse(test):
+            latent = _latent_states(test, branch)
+            if latent is None:
+                return None
+            states |= latent
+            continue
+        return None
     if not owner:
         return None
     if 'complete' in states and 'incomplete' in states:

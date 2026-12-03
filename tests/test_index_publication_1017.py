@@ -168,6 +168,25 @@ class Indexer:
 '''
 
 
+SUBSCRIPT_NOT_IN = '''
+class Indexer:
+    def __call__(self, latent):
+        if layer not in c.kv_source_layers:
+            shared["index_k"] = cache[3] = previous
+        key = shared["index_k"]
+        return key
+'''
+
+SUBSCRIPT_AND_FALSE = '''
+class Indexer:
+    def __call__(self, latent):
+        if layer in c.kv_source_layers and False:
+            shared["index_k"] = cache[3] = previous
+        key = shared["index_k"]
+        return key
+'''
+
+
 def test_subscript_key_must_be_the_shared_key():
     bad = gate.check_function(SUBSCRIPT_UNRELATED, 'Indexer', '__call__',
                               'kv_source_layers', 'shared', 'subscript')
@@ -175,3 +194,10 @@ def test_subscript_key_must_be_the_shared_key():
     good = gate.check_function(SUBSCRIPT_UNCONDITIONAL, 'Indexer', '__call__',
                                'kv_source_layers', 'shared', 'subscript')
     assert good['ok'] is True, good
+
+
+@pytest.mark.parametrize('source', [SUBSCRIPT_NOT_IN, SUBSCRIPT_AND_FALSE])
+def test_owner_condition_must_be_a_proven_positive_guard(source):
+    result = gate.check_function(source, 'Indexer', '__call__',
+                                 'kv_source_layers', 'shared', 'subscript')
+    assert result['ok'] is False, result

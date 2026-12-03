@@ -22,8 +22,11 @@ mutation/admission probes against a live or already qualified environment.
 - `emit_seam_receipt.py`: derive a `ds41f.seam-receipt.v2` from normalized
   `ds41f.gate-result.v1` envelopes, pinning the seam, gate, edition hash and
   candidate wheel; no gate execution.
-- `record_admission_record.py`: normalize a deployment-state or inspect artifact
-  into the `ds41f.admission-record.v1` the conformance gate accepts.
+- `record_admission_record.py`: normalize a deployment-state installation record
+  (optional inspect cross-check) into the `ds41f.admission-record.v1` the
+  conformance gate accepts.
+- `run_semantic_gate.py`: execute a gate command, check its exit code against the
+  result verdict, and write the candidate-bound `ds41f.gate-result.v1` envelope.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,

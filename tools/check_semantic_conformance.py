@@ -109,6 +109,31 @@ def _admission_errors(entries: Any, root: Path, execution: dict[str, Any],
         if document.get('numerical_profile') != profile:
             problems.append(f'admission record numerical profile differs: {entry["path"]}')
             continue
+        source = document.get('source')
+        source_sha256 = document.get('source_sha256')
+        if not isinstance(source, str) or not isinstance(source_sha256, str):
+            problems.append(f'admission record source provenance is missing: {entry["path"]}')
+            continue
+        source_path = _resolve(source, ROOT)
+        if not source_path.exists():
+            problems.append(f'admission source is missing: {source}')
+            continue
+        if edition_checker.sha256_file(source_path) != source_sha256:
+            problems.append(f'admission source hash differs: {source}')
+            continue
+        inspect = document.get('inspect')
+        if inspect is not None:
+            inspect_sha256 = document.get('inspect_sha256')
+            if not isinstance(inspect, str) or not isinstance(inspect_sha256, str):
+                problems.append(f'admission inspect provenance is missing: {entry["path"]}')
+                continue
+            inspect_path = _resolve(inspect, ROOT)
+            if not inspect_path.exists():
+                problems.append(f'admission inspect is missing: {inspect}')
+                continue
+            if edition_checker.sha256_file(inspect_path) != inspect_sha256:
+                problems.append(f'admission inspect hash differs: {inspect}')
+                continue
         qualified = True
     if not qualified:
         problems.append('no admission record binds PASS to the candidate identity and wheel')

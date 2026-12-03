@@ -177,11 +177,25 @@ seam or a tolerance on an exact seam invalidates the input; no receipt is issued
 The admission evidence must be a single normalized `ds41f.admission-record.v1`
 record with `status: PASS` and the exact identity, wheel, checkpoint variant and
 numerical profile. A mixed file, another candidate's PASS, a `FAIL` status or a
-missing field is refused. The record is derived from an actual admission artifact:
+missing field is refused. The wheel and identity come from the deployment-state's
+after record; an inspect artifact is only a cross-check, and the record's source
+path and SHA-256 are re-verified by the conformance tool. Source paths resolve from
+the repository root; an artifact outside the repository is recorded with an
+absolute path.
 
 ```sh
 python tools/record_admission_record.py --deployment-state deployment-state.json \
   --out admission-record.json
+```
+
+The common runner executes a gate command, requires its JSON result to expose a
+verdict, checks the exit code agrees, and writes the envelope bound to the
+admission record:
+
+```sh
+python tools/run_semantic_gate.py --seam indexer-index-k-publication \
+  --admission-record admission-record.json \
+  --command "<gate command>" --result gate-raw.json --out gate-result.json
 ```
 
 The emitter builds the seam receipt from the gate-result envelopes:
