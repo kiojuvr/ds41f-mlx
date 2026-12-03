@@ -8,6 +8,7 @@ stage is bit-exact; the projection stages keep the original predeclared toleranc
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys

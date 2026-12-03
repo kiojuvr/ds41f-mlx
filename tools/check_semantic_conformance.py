@@ -284,13 +284,21 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
                 problems.append('common gate fixture hash differs from the edition')
             if not expected_fixture.exists() or edition_checker.sha256_file(expected_fixture) != fixture_sha256:
                 problems.append('registered fixture bytes differ from the edition hash')
+            consumer = (ROOT / consumer).resolve()
+            if not consumer.exists() or edition_checker.sha256_file(consumer) != seam.get('consumer_sha256'):
+                problems.append('common gate consumer bytes differ from the edition')
+            if detail.get('consumer_sha256') != seam.get('consumer_sha256'):
+                problems.append('common gate consumer hash differs from the edition')
             exit_code = detail.get('consumer_exit_code')
+            consumer_ok = detail.get('consumer_ok')
             if not isinstance(exit_code, int):
                 problems.append('common gate consumer exit code is missing')
-            elif document.get('status') == 'pass' and exit_code != 0:
-                problems.append('common gate consumer exit code disagrees with PASS')
-            if detail.get('consumer_ok') is not document.get('ok'):
-                problems.append('common gate consumer verdict disagrees with the gate status')
+            if not isinstance(consumer_ok, bool):
+                problems.append('common gate consumer verdict is missing')
+            if isinstance(exit_code, int) and isinstance(consumer_ok, bool):
+                expected_status = 'pass' if (consumer_ok and exit_code == 0) else 'fail'
+                if document.get('status') != expected_status:
+                    problems.append('common gate status disagrees with the consumer verdict/exit')
         consumer_result = detail.get('consumer_result')
         consumer_sha256 = detail.get('consumer_result_sha256')
         if not isinstance(consumer_result, str) or not isinstance(consumer_sha256, str):
@@ -310,8 +318,8 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
                 derived = edition_checker.derive_gate_verdict(consumer_document)
                 if derived is None:
                     problems.append('common gate consumer result has no derivable verdict')
-                elif derived != document.get('ok'):
-                    problems.append('common gate consumer result verdict disagrees')
+                elif detail.get('consumer_ok') is not derived:
+                    problems.append('common gate consumer verdict differs from the consumer result')
     elif kind == 'pytest':
         expected_node = seam.get('gate_node')
         if detail.get('node') != expected_node:
@@ -502,6 +510,16 @@ def _load_seam_receipts(
                                         site = raw_document.get('import_site')
                                         if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
                                             problems.append(f'{label}: projection gate import origin is not the installed wheel')
+                                        fixture = seams[sid].get('fixture')
+                                        fixture_sha256 = seams[sid].get('fixture_sha256')
+                                        if fixture:
+                                            expected_fixture = (ROOT / fixture).resolve()
+                                            if Path(str(raw_document.get('fixture'))).resolve() != expected_fixture:
+                                                problems.append(f'{label}: projection fixture differs from the edition')
+                                            if raw_document.get('fixture_sha256') != fixture_sha256:
+                                                problems.append(f'{label}: projection fixture hash differs from the edition')
+                                            if not expected_fixture.exists() or edition_checker.sha256_file(expected_fixture) != fixture_sha256:
+                                                problems.append(f'{label}: registered projection fixture bytes differ from the edition')
                                     derived = edition_checker.derive_gate_verdict(raw_document)
                                     if derived is None:
                                         problems.append(f'{label}: raw gate result has no derivable verdict: {raw}')

@@ -125,6 +125,7 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
             'kind': 'fixture',
             'detail': {
                 'consumer': str(consumer),
+                'consumer_sha256': _sha(consumer),
                 'fixture': str(fixture_path.resolve()),
                 'fixture_sha256': _sha(fixture_path),
                 'consumer_exit_code': consumer_exit,
