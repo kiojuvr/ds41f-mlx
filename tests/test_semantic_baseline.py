@@ -74,6 +74,20 @@ def test_checkpoint_reference_hashes_when_the_snapshot_is_present(edition):
     assert checker.checkpoint_checks(edition, checkpoint) == []
 
 
+def test_projection_1017_fixture_is_required(edition):
+    member = next(m for m in edition['fixture_family']['members']
+                  if m['id'] == 'fixture:attention-output-projection-1017')
+    assert member['required_for_conformance'] is True
+    assert member['reference_revision'] == 'flash-1017-e5decd76'
+    assert member['delta_impact'] == 'none'
+
+
+def test_coverage_gaps_are_closed(edition):
+    assert edition['coverage_gaps']
+    assert all(gap['status'] == 'closed' for gap in edition['coverage_gaps'])
+    assert all(gap.get('closed_by') for gap in edition['coverage_gaps'])
+
+
 def test_semantic_edition_has_no_mutable_execution_fields(edition):
     assert 'execution_edition' not in edition
     assert 'performance_reference' not in edition
@@ -234,14 +248,8 @@ def _all_pass(edition, workspace):
     return workspace.input(edition)
 
 
-def _waived(edition):
-    copy_edition = copy.deepcopy(edition)
-    for gap in copy_edition['coverage_gaps']:
-        gap['status'] = 'waived'
-    return copy_edition
 
-
-def test_all_pass_receipt_conforms_but_open_gaps_block_adoption(tmp_path, edition):
+def test_all_pass_receipt_is_adoption_eligible(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     receipt, problems = conformance.evaluate(
@@ -249,22 +257,24 @@ def test_all_pass_receipt_conforms_but_open_gaps_block_adoption(tmp_path, editio
     assert problems == []
     assert receipt['verdict'] == 'conforms'
     assert receipt['evidence_verified'] is True
-    assert receipt['coverage_complete'] is False
-    assert receipt['adoption_eligible'] is False
+    assert receipt['coverage_complete'] is True
+    assert receipt['adoption_eligible'] is True
     assert receipt['semantic_edition_sha256'] == 'c' * 64
-    assert receipt['coverage_gaps_open']
+    assert receipt['coverage_gaps_open'] == []
 
 
-def test_waived_gaps_make_conforming_candidate_adoption_eligible(tmp_path, edition):
+def test_open_gap_blocks_adoption_even_when_conforming(tmp_path, edition):
+    edition_copy = copy.deepcopy(edition)
+    edition_copy['coverage_gaps'][0]['status'] = 'open'
     workspace = Workspace(tmp_path)
-    edition_copy = _waived(edition)
     payload = _all_pass(edition_copy, workspace)
     receipt, problems = conformance.evaluate(
         edition_copy, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'conforms'
-    assert receipt['coverage_complete'] is True
-    assert receipt['adoption_eligible'] is True
+    assert receipt['coverage_complete'] is False
+    assert receipt['adoption_eligible'] is False
+    assert receipt['coverage_gaps_open']
 
 
 def test_exact_failure_is_a_semantic_violation(tmp_path, edition):
@@ -375,11 +385,10 @@ def test_tolerance_on_exact_receipt_is_rejected(tmp_path, edition):
 
 def test_compatibility_failure_does_not_change_the_verdict(tmp_path, edition):
     workspace = Workspace(tmp_path)
-    edition_copy = _waived(edition)
-    payload = _all_pass(edition_copy, workspace)
-    workspace.receipt('fp8-reserved-code-mapping', edition_copy, status='fail')
+    payload = _all_pass(edition, workspace)
+    workspace.receipt('fp8-reserved-code-mapping', edition, status='fail')
     receipt, problems = conformance.evaluate(
-        edition_copy, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
+        edition, 'c' * 64, payload, receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'conforms'
     assert receipt['adoption_eligible'] is True
@@ -431,10 +440,9 @@ def test_template_lists_every_required_seam(edition):
 
 def test_receipt_records_the_reference_arm(tmp_path, edition, ledger):
     workspace = Workspace(tmp_path)
-    edition_copy = _waived(edition)
-    payload = _all_pass(edition_copy, workspace)
+    payload = _all_pass(edition, workspace)
     receipt, problems = conformance.evaluate(
-        edition_copy, 'c' * 64, payload, ledger=ledger, ledger_sha256='d' * 64,
+        edition, 'c' * 64, payload, ledger=ledger, ledger_sha256='d' * 64,
         receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['reference_arm']['id'] == ledger['current_arm']

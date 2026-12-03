@@ -73,13 +73,24 @@ three reviewed hunks:
    before the grouped `wo_a` einsum (the pre_woa boundary).
 3. `DSparkAttention.forward` inserts the same boundary in the DSpark verify path.
 
-The original-Flash reference remains the oracle revision of the retained
-official-reference fixture family. The delta impact of each fixture is recorded in
-the edition: `none`, `source-span-only` (the operation does not include the changed
-lines, but the pinned source hash is stale) or `operation-affected` (the fixture
-operation includes a delta region and is therefore not a 1017 gate until re-derived
-or replaced by an explicit 1017-specific gate). The two open coverage gaps are
-listed in `coverage_gaps` and reported with every conformance receipt.
+Most legacy fixtures remain pinned to the original-Flash reference. The delta
+impact of each fixture is recorded in the edition: `none`, `source-span-only` (the
+operation does not include the changed lines, but the pinned source hash is stale)
+or `operation-affected` (the fixture operation includes a delta region and is not a
+1017 gate until re-derived or replaced). Both coverage gaps were closed on
+2026-12-03:
+
+- the 1017 projection fixture (`fixture:attention-output-projection-1017`)
+  composes the unchanged inverse-RoPE/wo_a/wo_b stages with the pre_woa
+  `act_quant`; the native gate observes the pre_woa stage bit-exact and every
+  projection stage within tolerance;
+- the installed-indexer source gate (`tests/test_index_publication_1017.py`)
+  requires the index-key publication outside every `latent` guard and before the
+  shared read in both the official 1017 `Indexer.forward` and the installed oMLX
+  overlay.
+
+The `coverage_gaps` records carry `status: closed`, the closing seam and the
+evidence. A receipt still reports them, and any future `open` gap blocks adoption.
 
 ## Seam classes and bit-exactness
 
@@ -168,8 +179,9 @@ A `compatibility` result is reported but never changes the verdict. The receipt
 also carries `evidence_verified`, `coverage_complete` and `adoption_eligible`.
 `adoption_eligible` is true only when the verdict is `conforms`, every named
 artifact was hash-verified, and no coverage gap is `open`. **This is the only field
-an adoption decision may use.** A `waived` gap is an explicit edition review; an
-`open` gap blocks adoption even when every declared seam passes.
+an adoption decision may use.** All declared gaps are currently `closed`; a
+`waived` gap is an explicit edition review, and an `open` gap blocks adoption even
+when every declared seam passes.
 
 The receipt binds the semantic-edition SHA-256 (the immutable file) to the
 execution `identity_sha256` and wheel. Editing or appending a ledger arm therefore

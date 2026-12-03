@@ -306,6 +306,11 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
             for sid in gap.get('seams', []):
                 if sid not in seen:
                     problems.append(f"coverage_gaps.{gap.get('id')}: unknown seam {sid}")
+            for sid in gap.get('closed_by', []):
+                if sid not in seen:
+                    problems.append(f"coverage_gaps.{gap.get('id')}: unknown closed_by seam {sid}")
+            if gap.get('status') == 'closed' and not gap.get('closed_by'):
+                problems.append(f"coverage_gaps.{gap.get('id')}: a closed gap needs closed_by")
 
     expanded = expand_seams(edition)
     for spec in contract.get('specified_arithmetic', []):

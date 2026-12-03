@@ -46,6 +46,12 @@ inherit their historical results as current qualification.
 
 ## Numerical and retained reproduction tools
 
+`run_official_attention_output_projection_1017_fixture.py` regenerates the 1017
+projection fixture (unchanged projection stages composed with the pre_woa
+`act_quant`); `run_native_attention_output_projection_1017_against_official_reference.py`
+validates the production pre_woa primitive plus the native projection path. Both
+are bounded artifacts, not serving entry points.
+
 `run_official_*_fixture.py`, `run_native_*`, `check_boundary*`, and the M4 same-input
 and source-derived validation tools retain independent numerical/reference value.
 Older prefill/P5/P6/P8 tools and R1/context-copy verification remain bounded

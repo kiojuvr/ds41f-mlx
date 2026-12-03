@@ -124,23 +124,41 @@
   ],
   "coverage_gaps": [
     {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "fixture:attention-output-projection-1017"
+      ],
+      "closure": "The 1017 projection fixture composes the unchanged inverse-RoPE/wo_a/wo_b stages with the pre_woa act_quant; the native gate observes pre_woa bit-exact and all projection stages within tolerance.",
       "description": "The retained projection/subblock fixtures were derived from the original-Flash reference and omit the 1017 pre_woa act_quant. The added arithmetic is covered by pre-woa-act-quant, but no full official-reference projection fixture exists at e5decd76.",
+      "evidence": [
+        "tools/run_official_attention_output_projection_1017_fixture.py",
+        "tools/run_native_attention_output_projection_1017_against_official_reference.py",
+        "artifacts/native-attention-output-projection-1017-official-reference-validation.json"
+      ],
       "id": "gap-attention-output-projection-1017",
       "resolution": "Re-derive the projection fixture against the 1017 reference, or add a bounded 1017-specific projection gate, before treating the full projection path as fixture-conformant.",
       "seams": [
         "fixture:attention-output-projection",
         "fixture:hc-attention-subblock"
       ],
-      "status": "open"
+      "status": "closed"
     },
     {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "indexer-index-k-publication"
+      ],
+      "closure": "The isolated source gate requires the publication outside every latent guard and before the shared index read in both the official 1017 Indexer.forward and the installed oMLX overlay; both arms pass.",
       "description": "The retained indexer fixture pins the original-Flash Indexer source and does not isolate the 1017 index_k publication move. Source-span-only fixtures (candidate-block, candidate-consumer, compressed-sparse-attn) also carry stale source spans.",
+      "evidence": [
+        "tests/test_index_publication_1017.py"
+      ],
       "id": "gap-indexer-publication",
       "resolution": "Add an isolated 1017 index-publication gate (complete and incomplete compression group) and reconcile the source spans.",
       "seams": [
         "fixture:indexer-topk"
       ],
-      "status": "open"
+      "status": "closed"
     }
   ],
   "edition": "flash-1017-sem-v1",
@@ -153,7 +171,8 @@
         "consumer": "tools/run_native_attention_output_projection_against_official_reference.py",
         "consumer_sha256": "0f79a55d6a1d8bdedd0cf1a3fa64c7d84b517f3c4cea69107fea60134715ef97",
         "covered_by": [
-          "pre-woa-act-quant"
+          "pre-woa-act-quant",
+          "fixture:attention-output-projection-1017"
         ],
         "delta_impact": "operation-affected",
         "fixture": "artifacts/attention-output-projection-official-reference-fixture.json",
@@ -301,7 +320,8 @@
         "consumer": "tools/run_native_hc_attention_subblock_validation.py",
         "consumer_sha256": "8ae81601041ad976a31cffc450f426b510c7e787a30634a1523ecbc75d2c7e55",
         "covered_by": [
-          "pre-woa-act-quant"
+          "pre-woa-act-quant",
+          "fixture:attention-output-projection-1017"
         ],
         "delta_impact": "operation-affected",
         "fixture": "artifacts/hc-attention-subblock-official-reference-fixture.json",
@@ -524,13 +544,31 @@
         "recorder_sha256": "2b8b0b78517a430f3a08610179c065e86245ce816ef11e373905995206f8a98d",
         "reference_revision": "original-flash-4e9ae236",
         "required_for_conformance": true
+      },
+      {
+        "consumer": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
+        "consumer_sha256": "4a798c71be3ca5eb8ba9b5b1b7fd24abb2abdef08baacd9c07b95bdb4896360d",
+        "delta_impact": "none",
+        "fixture": "artifacts/attention-output-projection-1017-official-reference-fixture.json",
+        "fixture_sha256": "fb8781f4f13e064beb182dadd84b806cb4f8b7a491389109e884ba1d90f205b0",
+        "id": "fixture:attention-output-projection-1017",
+        "note": "Re-derived at the 1017 reference; composes the unchanged inverse-RoPE/wo_a/wo_b stages with the pre_woa act_quant and validates the production pre_woa primitive plus the native projection path.",
+        "predeclared_tolerance": {
+          "final_max_bf16_ulp_lte": 1,
+          "intermediate_max_bf16_ulp_lte": 1,
+          "pre_woa_max_bf16_ulp_lte": 0
+        },
+        "recorder": "tools/run_official_attention_output_projection_1017_fixture.py",
+        "recorder_sha256": "184ef933c409b1e3e4dd06207d2de92d2d3ef07079a9a7da2f64c60191f628ce",
+        "reference_revision": "flash-1017-e5decd76",
+        "required_for_conformance": true
       }
     ],
     "non_claims": [
       "bounded stage fixtures; not full-model semantics",
       "they do not by themselves establish categorical or trajectory equality"
     ],
-    "reference_revision": "original-flash-4e9ae236",
+    "reference_revision": "per-member (original-flash-4e9ae236 for legacy members; flash-1017-e5decd76 for the 1017 projection)",
     "required_for_conformance": true,
     "tolerance_policy": "Each fixture is the oracle; its consumer tool declares the bounded comparison (BF16 ULP / F32 absolute / discrete equality). Both the fixture and the consumer tool are hash-pinned: a change to either is an oracle change and requires an edition review, never a tolerance widening."
   },
@@ -708,7 +746,8 @@
       "comparison": "source-conformance",
       "evidence": [
         "docs/deepinfer-development.md",
-        "tests/test_bit_exact_kernels.py"
+        "tests/test_bit_exact_kernels.py",
+        "tests/test_index_publication_1017.py"
       ],
       "id": "indexer-index-k-publication",
       "kind": "specified",
@@ -720,7 +759,8 @@
         "reference": "Flash-1017 inference/model.py Indexer.forward (original-Flash delta)"
       },
       "required_for_conformance": true,
-      "requirement": "Every owns_k layer publishes its index-key cache to shared attention, including when the current compression group has no completed latent."
+      "requirement": "Every owns_k layer publishes its index-key cache to shared attention, including when the current compression group has no completed latent.",
+      "source_span_reconciliation": "The retained original-Flash indexer fixture span is stale for 1017; tests/test_index_publication_1017.py parses the 1017 Indexer.forward and the installed oMLX Indexer directly."
     },
     {
       "comparison": "bit-exact",
