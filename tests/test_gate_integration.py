@@ -256,3 +256,38 @@ def test_real_projection_gate_flows_to_conformance(tmp_path):
         receipt_root=tmp_path, evidence_root=tmp_path)
     assert problems == []
     assert receipt['verdict'] == 'conforms'
+
+
+RUNTIME_HC_POST_TOOL = ROOT / 'tools/check_runtime_hc_post_against_fixture.py'
+REVISED_HC_FFN_FIXTURE = ROOT / 'artifacts/hc-ffn-moe-subblock-official-reference-fixture.json'
+ARCHIVED_HC_FFN_FIXTURE = ROOT / 'docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json'
+CANDIDATE_PYTHON = Path('/Volumes/SDXC-512/ds41f-candidate-a9bc961/bin/python')
+
+
+def test_candidate_runtime_hc_post_matches_the_revised_fixture(tmp_path):
+    if not (CANDIDATE_PYTHON.exists() and REVISED_HC_FFN_FIXTURE.exists()):
+        pytest.skip('candidate runtime or revised hc-ffn fixture is not mounted')
+    out = tmp_path / 'runtime-hc-post.json'
+    completed = subprocess.run(
+        [str(CANDIDATE_PYTHON), str(RUNTIME_HC_POST_TOOL),
+         '--fixture', str(REVISED_HC_FFN_FIXTURE), '--out', str(out)],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert completed.returncode == 0, (completed.stdout, completed.stderr[-2000:])
+    record = json.loads(out.read_text())
+    assert record['bit_exact'] is True
+    assert record['max_bf16_ulp'] == 0
+    assert record['runtime_module'].startswith('/Volumes/SDXC-512/ds41f-candidate-a9bc961/')
+
+
+def test_candidate_runtime_hc_post_rejects_the_archived_fixture(tmp_path):
+    if not (CANDIDATE_PYTHON.exists() and ARCHIVED_HC_FFN_FIXTURE.exists()):
+        pytest.skip('candidate runtime or archived hc-ffn fixture is not mounted')
+    out = tmp_path / 'runtime-hc-post-old.json'
+    completed = subprocess.run(
+        [str(CANDIDATE_PYTHON), str(RUNTIME_HC_POST_TOOL),
+         '--fixture', str(ARCHIVED_HC_FFN_FIXTURE), '--out', str(out)],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert completed.returncode == 1
+    record = json.loads(out.read_text())
+    assert record['ok'] is False
+    assert record['max_bf16_ulp'] > 1
