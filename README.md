@@ -421,14 +421,15 @@ the Runtime's per-request cycles and acceptance are in the report. These are
 single observations, not an SLA or a latency guarantee at the context ceiling.
 
 This installation includes the decode changes deployed after the
-[2026-11-01 campaign](artifacts/omlx-external-benchmark/report.md): generation is
-**5.2–36.7 % higher (median +19.0 %)**, while cold TTFT is −1.0 to +8.7 % and
-end-to-end is −7.7 to +3.2 % under the same single-cold-request workload. Prefill
-dominates long-context TTFT, so a decode gain moves that end-to-end wait only
-where generation is a material share; it compounds on warm pairs, continuations
-and long generations, which this campaign does not measure. The TTFT comparison
-also spans a freshly restarted Runtime process and is not a controlled prefill
-A/B; see the report for the process state and paired evidence.
+[2026-11-01 campaign](artifacts/omlx-external-benchmark/report.md); under the
+same client and settings, generation is **5.2–36.7 % higher (median +19.0 %)**,
+while cold TTFT is −1.0 to +8.7 % and end-to-end is −7.7 to +3.2 % under the same
+single-cold-request workload. This is a single-observation comparison, not a
+paired A/B; the acceptance range and the freshly restarted Runtime process are
+part of the difference. Prefill dominates long-context TTFT, so a decode gain
+moves that end-to-end wait only where generation is a material share; it
+compounds on warm pairs, continuations and long generations, which this campaign
+does not measure. See the report for the process state and paired evidence.
 
 ## Current limitations
 
