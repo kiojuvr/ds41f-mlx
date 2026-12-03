@@ -118,7 +118,8 @@ def test_second_install_is_refused_and_uninstall_is_idempotent(language):
     replacement.uninstall()
 
 
-def test_backend_installs_at_load_and_removes_at_close(monkeypatch, language):
+def test_backend_installs_at_load_and_removes_at_close(monkeypatch, language, tmp_path):
+    import json
     from ds41f_mlx.serving.internal_mtp import InternalMTPQualificationBackend
     from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
 
@@ -127,8 +128,10 @@ def test_backend_installs_at_load_and_removes_at_close(monkeypatch, language):
                         lambda self: loaded.append(self))
     monkeypatch.setattr(InternalMTPQualificationBackend, 'close',
                         lambda self: loaded.append('close'))
+    (tmp_path / 'config.json').write_text(json.dumps({'max_position_embeddings': 1048576}))
     pipeline = DecodePipeline(interval=8)
     backend = object.__new__(ProductionMTPBackend)
+    backend.checkpoint = tmp_path
     backend.decode_pipeline = pipeline
     ProductionMTPBackend.load(backend)
     assert pipeline.installed and loaded == [backend]

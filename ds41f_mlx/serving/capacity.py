@@ -5,10 +5,85 @@ These are admission/termination ceilings, not physical-memory reservations.
 Singleton qualification and standard-off output policy remain separate.
 """
 import json
+import threading
 from pathlib import Path
 
 TEXT_QUALIFIED_ENVELOPE = 1_048_576
 ORDINARY_OUTPUT_CEILING = 393_216
+
+_CONFIG_LOCK = threading.RLock()
+# Runtime admission verifies this document and requires checkpoint assets to stay
+# static while serving. Keep the parsed document per checkpoint path so a loaded
+# Runtime does not reopen it on every health/request call.
+_CHECKPOINT_CONFIGS: dict[Path, tuple[tuple[int, ...], dict]] = {}
+# A loaded Production backend freezes its admitted document: after that point a
+# capacity decision never touches the checkpoint filesystem again.
+_FROZEN_CONFIGS: set[Path] = set()
+
+
+def _config_identity(path: Path) -> tuple[int, ...]:
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size,
+            stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def checkpoint_config(checkpoint: Path) -> dict:
+    """Parsed ``config.json`` with a last-known-good process cache.
+
+    A changed file is re-read by identity (device/inode/size/mtime/ctime), so a
+    replaced checkpoint document is still visible. If a file that was read once
+    becomes unreadable or unstattable, the last successfully parsed document is
+    used: macOS TCC can revoke a loaded Runtime's access to the external
+    checkpoint after the launching app restarts, and a process-lifetime capability
+    must not turn every health check and request into a 500. A process that has
+    never read the document still fails closed.
+    """
+    key = Path(checkpoint)
+    path = key / 'config.json'
+    with _CONFIG_LOCK:
+        cached = _CHECKPOINT_CONFIGS.get(key)
+        if key in _FROZEN_CONFIGS and cached is not None:
+            return cached[1]
+    try:
+        identity = _config_identity(path)
+    except OSError:
+        if cached is not None:
+            return cached[1]
+        raise
+    if cached is not None and cached[0] == identity:
+        return cached[1]
+    try:
+        document = json.loads(path.read_text())
+    except OSError:
+        if cached is not None:
+            return cached[1]
+        raise
+    with _CONFIG_LOCK:
+        _CHECKPOINT_CONFIGS[key] = (identity, document)
+    return document
+
+
+def freeze_checkpoint_config(checkpoint: Path) -> dict:
+    """Admit the capacity document for the rest of the loaded process.
+
+    Called before the model load. The admitted checkpoint and installed payload
+    must stay static while serving, so no later health check or request needs to
+    stat or reopen ``config.json``; a TCC/removable-volume revocation therefore
+    cannot turn a loaded Runtime into a 500. A process that cannot read the
+    document here still fails closed.
+    """
+    key = Path(checkpoint)
+    document = checkpoint_config(key)
+    with _CONFIG_LOCK:
+        _FROZEN_CONFIGS.add(key)
+    return document
+
+
+def clear_checkpoint_config_cache() -> None:
+    """Test/tool hook; serving treats the admitted document as static."""
+    with _CONFIG_LOCK:
+        _CHECKPOINT_CONFIGS.clear()
+        _FROZEN_CONFIGS.clear()
 
 
 def validate_ordinary_output(maximum):
@@ -27,7 +102,7 @@ ORDINARY_BODY_BYTES = 16 * TEXT_QUALIFIED_ENVELOPE
 
 def context_envelope(checkpoint: Path, *, multimodal: bool = False, ordinary: bool = False):
     from ds41f_mlx.runtime.multimodal import MAX_MULTIMODAL_CONTEXT
-    config = json.loads((checkpoint / 'config.json').read_text())
+    config = checkpoint_config(checkpoint)
     model_context = int(config.get('text_config', config)['max_position_embeddings'])
     if multimodal and ordinary:
         return model_context
@@ -42,7 +117,7 @@ def vision_capacity(checkpoint: Path):
         MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_PIXELS, MAX_REQUEST_PATCHES,
     )
     from ds41f_mlx.model_execution.config import ModelConfig
-    model_config = ModelConfig.from_dict(json.loads((checkpoint / 'config.json').read_text()))
+    model_config = ModelConfig.from_dict(checkpoint_config(checkpoint))
     from ds41f_mlx.mtp_identity import historical_patch_discount_profile, image_capability
     capability = image_capability()
     sequential_pixels = capability.sequential_pixels

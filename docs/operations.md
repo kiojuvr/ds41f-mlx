@@ -504,6 +504,16 @@ an unrelated development checkout:
 "$DS41F_ENV/bin/python" -I -m ds41f_mlx.ops start --profile mtp-serving-v1
 ```
 
+Start the long-lived process from a shell or application that can read the
+external checkpoint. macOS attributes the Runtime's file access to the launching
+app, so restarting that app can revoke removable-volume access while the loaded
+model keeps running. The current ordinary Runtime reads and freezes the admitted
+checkpoint capacity metadata before model load, so a later revocation does not
+turn `/health` or requests into 500s; startup admission still needs live access
+and fails closed without it. If a newly started process reports a checkpoint
+`PermissionError`, grant the launching application Full Disk Access or launch it
+from Terminal.app.
+
 `inspect` reports separate execution digest, host compatibility, provenance,
 checkpoint byte verification and actual import origins. It fails closed on
 payload, semantic asset, capability or ABI failure. No `WARNING` admits ordinary

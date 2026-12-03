@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from ds41f_mlx.config import load_runtime_config
-from .capacity import vision_capacity
+from .capacity import checkpoint_config, vision_capacity
 from ds41f_mlx.serving.deepseek_recipe_backend import DeepSeekRecipeRuntimeBackend, RecipePreparedRequest, DEFAULT_RECIPE, DEFAULT_MODEL_ID, MODEL_ALIASES
 from ds41f_mlx.serving.request_policy import validate_stateful_chat_request_policy
 
@@ -151,7 +151,7 @@ def prepare_request(protocol: str, body: bytes, *, tokenizer: Any, recipe_path: 
             raise RequestError('multimodal support is qualified for Chat Completions only', 400)
         from ds41f_mlx.model_execution.config import ModelConfig
         from ds41f_mlx.runtime.multimodal import prepare_multimodal
-        config = ModelConfig.from_dict(json.loads(((checkpoint or load_runtime_config().checkpoint_path) / 'config.json').read_text()))
+        config = ModelConfig.from_dict(checkpoint_config(checkpoint or load_runtime_config().checkpoint_path))
         try:
             multimodal = prepare_multimodal(token_ids, list(rendered.image_sources), config,
                                             ordinary=ordinary, historical=historical)

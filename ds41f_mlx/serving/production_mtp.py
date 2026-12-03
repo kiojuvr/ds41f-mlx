@@ -469,6 +469,10 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         self.sessions = self.production_sessions.records
 
     def load(self):
+        # Freeze the admitted capacity document before the long model load; a
+        # later loss of checkpoint file access must not break a loaded Runtime.
+        from .capacity import freeze_checkpoint_config
+        freeze_checkpoint_config(self.checkpoint)
         super().load()
         if self.decode_pipeline is not None and not self.decode_pipeline.installed:
             self.decode_pipeline.install()
