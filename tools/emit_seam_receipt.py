@@ -41,6 +41,9 @@ def emit(
     seams = edition_checker.expand_seams(edition)
     if seam not in seams:
         raise ValueError(f'unknown seam: {seam}')
+    gate = seams[seam].get('gate')
+    if not gate:
+        raise ValueError(f'seam has no gate id: {seam}')
     for label, value in (('identity_sha256', identity_sha256), ('wheel_sha256', wheel_sha256)):
         if not isinstance(value, str) or not edition_checker.SHA.fullmatch(value):
             raise ValueError(f'{label} must be 64-hex')
@@ -49,6 +52,7 @@ def emit(
     if not result_files:
         raise ValueError('at least one gate result is required')
 
+    edition_sha256 = edition_checker.sha256_file(Path(edition_file))
     evidence = []
     verdicts = []
     for name in result_files:
@@ -59,10 +63,18 @@ def emit(
             document = json.loads(path.read_text())
         except json.JSONDecodeError as exc:
             raise ValueError(f'gate result is not JSON: {name} ({exc})') from exc
-        verdict = edition_checker.derive_result_ok(document)
-        if verdict is None:
-            raise ValueError(f'gate result has no derivable ok/status/gates: {name}')
-        verdicts.append(verdict)
+        problems = edition_checker.gate_result_errors(
+            document,
+            seam=seam,
+            gate=gate,
+            semantic_edition=edition['edition'],
+            edition_sha256=edition_sha256,
+            identity_sha256=identity_sha256,
+            wheel_sha256=wheel_sha256,
+        )
+        if problems:
+            raise ValueError(f'gate result rejected: {name}: {problems}')
+        verdicts.append(document['ok'])
         evidence.append({'path': str(path), 'sha256': edition_checker.sha256_file(path)})
     if len(set(verdicts)) != 1:
         raise ValueError('gate result files disagree on the verdict')
@@ -71,7 +83,7 @@ def emit(
         'schema': SCHEMA,
         'seam': seam,
         'semantic_edition': edition['edition'],
-        'semantic_edition_sha256': edition_checker.sha256_file(Path(edition_file)),
+        'semantic_edition_sha256': edition_sha256,
         'execution_identity_sha256': identity_sha256,
         'execution_wheel_sha256': wheel_sha256,
         'status': status,
@@ -79,7 +91,7 @@ def emit(
         'tool': tool,
         'recorded_utc': recorded_utc,
         'evidence': evidence,
-        'non_claims': ['derived from gate result documents; the emitter does not execute the gate'],
+        'non_claims': ['derived from normalized gate-result envelopes; the emitter does not execute the gate'],
     }
     Path(out).write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
     return receipt

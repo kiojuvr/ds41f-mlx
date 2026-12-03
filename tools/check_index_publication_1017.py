@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Verify the Flash-1017 index-key publication on both latent branches.
 
-The 1017 reference publishes `shared_attn.index_k` for every owns_k layer, even
-when the compression group has no completed latent.  A candidate may implement
-that as one unconditional publication, or as one publication in each latent
-branch.  This gate requires one of those shapes and requires the publication to
-precede the first shared-key read; it rejects publications that only run in the
-complete or only in the incomplete branch.
+The check accepts one unconditional publication within the layer branch, or one
+publication in each latent branch, and requires it before the first shared-key
+read.  It matches the exact shared key (not any `index_k` substring), distinguishes
+`if` bodies from `else`, rejects unreachable `if False` publications and rejects
+publications in the `else` of the owner condition.
 """
 from __future__ import annotations
 
@@ -40,15 +39,34 @@ def _class_method(tree: ast.AST, class_name: str, method_name: str) -> ast.Funct
     raise AssertionError(f'{class_name}.{method_name} is missing')
 
 
-def _assignments(function: ast.AST) -> list[tuple[ast.Assign, list[ast.If]]]:
-    found: list[tuple[ast.Assign, list[ast.If]]] = []
+def _constant_bool(node: ast.AST) -> bool | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
+    return None
 
-    def walk(node: ast.AST, guards: list[ast.If]) -> None:
+
+def _target_matches(target: ast.AST, shared_name: str, kind: str) -> bool:
+    if kind == 'attribute':
+        return (isinstance(target, ast.Attribute) and target.attr == 'index_k'
+                and _unparse(target.value) == shared_name)
+    if kind == 'subscript':
+        return (isinstance(target, ast.Subscript) and _unparse(target.value) == shared_name
+                and _unparse(target.slice) in {"'index_k'", '"index_k"'})
+    return False
+
+
+def _assignments(function: ast.AST, shared_name: str, kind: str) -> list[tuple[ast.Assign, list[tuple[ast.AST, str]]]]:
+    found: list[tuple[ast.Assign, list[tuple[ast.AST, str]]]] = []
+
+    def walk(node: ast.AST, guards: list[tuple[ast.AST, str]]) -> None:
         if isinstance(node, ast.If):
-            guards = guards + [node]
+            for child in node.body:
+                walk(child, guards + [(node.test, 'body')])
+            for child in node.orelse:
+                walk(child, guards + [(node.test, 'else')])
+            return
         if isinstance(node, ast.Assign):
-            if any(isinstance(target, (ast.Attribute, ast.Subscript)) and 'index_k' in _unparse(target)
-                   for target in node.targets):
+            if any(_target_matches(target, shared_name, kind) for target in node.targets):
                 found.append((node, list(guards)))
         for child in ast.iter_child_nodes(node):
             walk(child, guards)
@@ -57,54 +75,88 @@ def _assignments(function: ast.AST) -> list[tuple[ast.Assign, list[ast.If]]]:
     return found
 
 
-def _first_shared_read(function: ast.AST) -> int | None:
+def _first_shared_read(function: ast.AST, shared_name: str, kind: str) -> int | None:
     lines: list[int] = []
     for node in ast.walk(function):
-        if isinstance(node, ast.Attribute) and node.attr == 'index_k' and isinstance(node.ctx, ast.Load):
-            if 'shared' in _unparse(node.value):
+        if kind == 'attribute':
+            if (isinstance(node, ast.Attribute) and node.attr == 'index_k'
+                    and isinstance(node.ctx, ast.Load) and _unparse(node.value) == shared_name):
                 lines.append(node.lineno)
-        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
-            if 'index_k' in _unparse(node) and 'shared' in _unparse(node.value):
+        else:
+            if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
+                    and _unparse(node.value) == shared_name
+                    and _unparse(node.slice) in {"'index_k'", '"index_k"'}):
                 lines.append(node.lineno)
     return min(lines) if lines else None
 
 
-def check_function(source: str, class_name: str, method_name: str, layer_token: str) -> dict[str, Any]:
+def _classify(guards: list[tuple[ast.AST, str]], layer_token: str) -> set[str] | None:
+    """Return the latent states reached by this path, or None if it cannot publish."""
+    states: set[str] = set()
+    owner = False
+    for test, branch in guards:
+        constant = _constant_bool(test)
+        if constant is False and branch == 'body':
+            return None
+        if constant is True and branch == 'else':
+            return None
+        text = _unparse(test)
+        if layer_token in text:
+            if branch != 'body':
+                return None
+            owner = True
+        if 'latent' in text:
+            if 'is not None' in text:
+                states.add('complete' if branch == 'body' else 'incomplete')
+            elif 'is None' in text:
+                states.add('incomplete' if branch == 'body' else 'complete')
+            else:
+                return None
+    if not owner:
+        return None
+    if 'complete' in states and 'incomplete' in states:
+        return None
+    return states
+
+
+def check_function(source: str, class_name: str, method_name: str, layer_token: str,
+                   shared_name: str, kind: str) -> dict[str, Any]:
     tree = ast.parse(source)
     function = _class_method(tree, class_name, method_name)
-    publications = _assignments(function)
-    read_line = _first_shared_read(function)
+    publications = _assignments(function, shared_name, kind)
+    read_line = _first_shared_read(function, shared_name, kind)
     if read_line is None:
-        return {
-            'ok': False,
-            'reason': 'no shared index-key read found',
-            'publication_lines': [node.lineno for node, _guards in publications],
-            'first_read_line': None,
-        }
+        return {'ok': False, 'reason': 'no shared index-key read found',
+                'publication_lines': [node.lineno for node, _g in publications],
+                'first_read_line': None}
     complete = incomplete = unconditional = False
     lines: list[int] = []
     details: list[dict[str, Any]] = []
     for node, guards in publications:
-        tests = [_unparse(guard.test) for guard in guards]
-        latent = [test for test in tests if 'latent' in test]
-        layer = [test for test in tests if layer_token in test]
-        if not layer:
-            continue
+        states = _classify(guards, layer_token)
         before_read = node.lineno < read_line
-        if not latent:
+        detail = {
+            'line': node.lineno,
+            'guards': [{'test': _unparse(test), 'branch': branch} for test, branch in guards],
+            'latent_states': sorted(states) if states is not None else None,
+            'before_read': before_read,
+        }
+        details.append(detail)
+        if states is None:
+            continue
+        if not states:
             unconditional = True
-        elif all('is not None' in test for test in latent):
+        elif states == {'complete'}:
             complete = True
-        elif all('is None' in test for test in latent):
+        elif states == {'incomplete'}:
             incomplete = True
         lines.append(node.lineno)
-        details.append({'line': node.lineno, 'guards': tests, 'before_read': before_read})
     published = unconditional or (complete and incomplete)
-    before = bool(lines) and all(item['before_read'] for item in details)
+    before = bool(lines) and all(detail['before_read'] for detail in details if detail['line'] in lines)
     ok = bool(published and before)
     reason = 'ok'
     if not publications:
-        reason = 'no index-key publication found'
+        reason = 'no exact shared index-key publication found'
     elif not published:
         reason = 'publication does not cover both latent branches'
     elif not before:
@@ -122,22 +174,17 @@ def check_function(source: str, class_name: str, method_name: str, layer_token: 
 
 
 def check_official(path: Path) -> dict[str, Any]:
-    result = {
-        'path': str(path),
-        'sha256': sha256_file(path) if path.exists() else None,
-        'expected_sha256': OFFICIAL_MODEL_SHA,
-        'exists': path.exists(),
-    }
+    result = {'path': str(path), 'sha256': sha256_file(path) if path.exists() else None,
+              'expected_sha256': OFFICIAL_MODEL_SHA, 'exists': path.exists()}
     if not path.exists():
         result.update({'ok': False, 'reason': 'official 1017 model.py is missing'})
         return result
     if result['sha256'] != OFFICIAL_MODEL_SHA:
         result.update({'ok': False, 'reason': 'official 1017 model.py sha256 differs'})
         return result
-    checked = check_function(path.read_text(), 'Indexer', 'forward', 'owns_k')
-    result.update(checked)
-    result['class'] = 'Indexer'
-    result['function'] = 'forward'
+    result.update(check_function(path.read_text(), 'Indexer', 'forward', 'owns_k',
+                                'shared_attn', 'attribute'))
+    result.update({'class': 'Indexer', 'function': 'forward'})
     return result
 
 
@@ -149,15 +196,15 @@ def installed_language() -> Path | None:
 
 
 def check_production(path: Path | None) -> dict[str, Any]:
-    result = {'path': str(path) if path else None, 'sha256': sha256_file(path) if path and path.exists() else None,
+    result = {'path': str(path) if path else None,
+              'sha256': sha256_file(path) if path and path.exists() else None,
               'exists': bool(path and path.exists())}
     if path is None or not path.exists():
         result.update({'ok': False, 'reason': 'installed oMLX language overlay is missing'})
         return result
-    checked = check_function(path.read_text(), 'Indexer', '__call__', 'kv_source_layers')
-    result.update(checked)
-    result['class'] = 'Indexer'
-    result['function'] = '__call__'
+    result.update(check_function(path.read_text(), 'Indexer', '__call__', 'kv_source_layers',
+                                'shared', 'subscript'))
+    result.update({'class': 'Indexer', 'function': '__call__'})
     return result
 
 
@@ -167,7 +214,6 @@ def main() -> int:
     parser.add_argument('--production', help='installed oMLX language.py (default: resolve via importlib)')
     parser.add_argument('--out', default='artifacts/index-publication-1017-validation.json')
     args = parser.parse_args()
-
     official = check_official(Path(args.checkpoint) / 'inference' / 'model.py')
     production = check_production(Path(args.production) if args.production else installed_language())
     record = {

@@ -74,10 +74,14 @@ def _verify_evidence(entries: Any, root: Path, label: str, problems: list[str]) 
     return checked
 
 
-def _admission_errors(entries: Any, root: Path, identity: str | None, wheel: str | None,
+def _admission_errors(entries: Any, root: Path, execution: dict[str, Any],
                      problems: list[str]) -> None:
-    """Require structured admission evidence with a PASS status and exact identity/wheel."""
+    """Require one normalized admission record with PASS and the exact candidate fields."""
     qualified = False
+    identity = execution.get('identity_sha256')
+    wheel = execution.get('wheel_sha256')
+    variant = execution.get('checkpoint_variant')
+    profile = execution.get('numerical_profile')
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
             continue
@@ -87,33 +91,27 @@ def _admission_errors(entries: Any, root: Path, identity: str | None, wheel: str
         except (json.JSONDecodeError, OSError):
             problems.append(f'admission evidence must be JSON: {entry["path"]}')
             continue
-        statuses: list[str] = []
-        found_identity = False
-        found_wheel = False
-
-        def walk(node: Any) -> None:
-            nonlocal found_identity, found_wheel
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if key == 'status' and isinstance(value, str):
-                        statuses.append(value.strip().upper())
-                    if key == 'identity_sha256' and value == identity:
-                        found_identity = True
-                    if key in {'wheel_sha256', 'ds41f_wheel_sha256'} and value == wheel:
-                        found_wheel = True
-                    walk(value)
-            elif isinstance(node, list):
-                for value in node:
-                    walk(value)
-
-        walk(document)
-        if found_identity and found_wheel:
-            if 'FAIL' in statuses:
-                problems.append(f'admission evidence reports FAIL: {entry["path"]}')
-            elif any(status in {'PASS', 'OK'} for status in statuses):
-                qualified = True
+        if not isinstance(document, dict) or document.get('schema') != edition_checker.ADMISSION_SCHEMA:
+            problems.append(f'admission evidence is not ds41f.admission-record.v1: {entry["path"]}')
+            continue
+        if document.get('status') != 'PASS':
+            problems.append(f'admission record is not PASS: {entry["path"]}')
+            continue
+        if document.get('identity_sha256') != identity:
+            problems.append(f'admission record identity differs: {entry["path"]}')
+            continue
+        if document.get('wheel_sha256') != wheel:
+            problems.append(f'admission record wheel differs: {entry["path"]}')
+            continue
+        if document.get('checkpoint_variant') != variant:
+            problems.append(f'admission record checkpoint variant differs: {entry["path"]}')
+            continue
+        if document.get('numerical_profile') != profile:
+            problems.append(f'admission record numerical profile differs: {entry["path"]}')
+            continue
+        qualified = True
     if not qualified:
-        problems.append('no admission evidence binds a PASS status to the candidate identity and wheel')
+        problems.append('no admission record binds PASS to the candidate identity and wheel')
 
 
 def _load_seam_receipts(
@@ -194,10 +192,22 @@ def _load_seam_receipts(
                     except json.JSONDecodeError:
                         problems.append(f'{label}: evidence is not JSON: {item["path"]}')
                         continue
-                    derived = edition_checker.derive_result_ok(evidence_document)
-                    if derived is None:
-                        problems.append(f'{label}: evidence has no derivable ok/status/gates: {item["path"]}')
-                    elif result is not None and derived != result['ok']:
+                    gate_id = seams[sid].get('gate')
+                    if not gate_id:
+                        problems.append(f'{label}: seam has no gate id')
+                        continue
+                    envelope_problems = edition_checker.gate_result_errors(
+                        evidence_document,
+                        seam=sid,
+                        gate=gate_id,
+                        semantic_edition=edition.get('edition'),
+                        edition_sha256=edition_sha256,
+                        identity_sha256=execution.get('identity_sha256'),
+                        wheel_sha256=execution.get('wheel_sha256'),
+                    )
+                    if envelope_problems:
+                        problems.extend(f'{label}: {problem}' for problem in envelope_problems)
+                    elif result is not None and evidence_document.get('ok') != result['ok']:
                         problems.append(f'{label}: evidence verdict disagrees with the seam receipt: {item["path"]}')
         elif evidence:
             _verify_evidence(evidence, evidence_root, label, problems)
@@ -275,8 +285,7 @@ def evaluate(
     if _verify_evidence(admission, evidence_root, 'execution.admission_evidence', problems) == 0:
         problems.append('execution.admission_evidence has no verified file')
     else:
-        _admission_errors(admission, evidence_root, execution.get('identity_sha256'),
-                          execution.get('wheel_sha256'), problems)
+        _admission_errors(admission, evidence_root, execution, problems)
 
     loaded, receipt_problems = _load_seam_receipts(
         payload, seams, execution, edition, edition_sha256, receipt_root, evidence_root)

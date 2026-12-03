@@ -19,8 +19,11 @@ mutation/admission probes against a live or already qualified environment.
 - `check_semantic_conformance.py`: verify gate-produced seam receipts and their
   hashed evidence, then issue the conformance receipt with `adoption_eligible`;
   it does not run gates or accept declared statuses.
-- `emit_seam_receipt.py`: derive a `ds41f.seam-receipt.v2` from gate result JSON
-  documents, pinning the semantic-edition hash and candidate wheel; no gate execution.
+- `emit_seam_receipt.py`: derive a `ds41f.seam-receipt.v2` from normalized
+  `ds41f.gate-result.v1` envelopes, pinning the seam, gate, edition hash and
+  candidate wheel; no gate execution.
+- `record_admission_record.py`: normalize a deployment-state or inspect artifact
+  into the `ds41f.admission-record.v1` the conformance gate accepts.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,

@@ -98,15 +98,80 @@ class Indexer:
         return shared_attn.index_k
 '''
 
+UNRELATED = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            if latent is not None:
+                previous = latent
+            unrelated["index_k"] = previous
+            value = shared_attn.index_k
+        return value
+'''
 
-@pytest.mark.parametrize('source', [INCOMPLETE_ONLY, COMPLETE_ONLY, LATE, MISSING])
+OWNER_ELSE = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            value = 0
+        else:
+            shared_attn.index_k = self.k_cache
+        value = shared_attn.index_k
+        return value
+'''
+
+UNREACHABLE = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            if False:
+                shared_attn.index_k = self.k_cache
+            value = shared_attn.index_k
+        return value
+'''
+
+
+@pytest.mark.parametrize('source', [INCOMPLETE_ONLY, COMPLETE_ONLY, LATE, MISSING,
+                                    UNRELATED, OWNER_ELSE, UNREACHABLE])
 def test_single_branch_or_missing_publication_fails(source):
-    result = gate.check_function(source, 'Indexer', 'forward', 'owns_k')
+    result = gate.check_function(source, 'Indexer', 'forward', 'owns_k', 'shared_attn', 'attribute')
     assert result['ok'] is False, result
 
 
 @pytest.mark.parametrize('source', [BOTH_BRANCHES, UNCONDITIONAL])
 def test_conditional_or_unconditional_complete_coverage_passes(source):
-    result = gate.check_function(source, 'Indexer', 'forward', 'owns_k')
+    result = gate.check_function(source, 'Indexer', 'forward', 'owns_k', 'shared_attn', 'attribute')
     assert result['ok'] is True, result
     assert result['first_read_line'] is not None
+
+
+SUBSCRIPT_UNRELATED = '''
+class Indexer:
+    def __call__(self, latent):
+        if layer in c.kv_source_layers:
+            if latent is not None:
+                previous = latent
+            unrelated["index_k"] = previous
+            key = shared["index_k"]
+        return key
+'''
+
+SUBSCRIPT_UNCONDITIONAL = '''
+class Indexer:
+    def __call__(self, latent):
+        if layer in c.kv_source_layers:
+            if latent is not None:
+                previous = latent
+            shared["index_k"] = cache[3] = previous
+            key = shared["index_k"]
+        return key
+'''
+
+
+def test_subscript_key_must_be_the_shared_key():
+    bad = gate.check_function(SUBSCRIPT_UNRELATED, 'Indexer', '__call__',
+                              'kv_source_layers', 'shared', 'subscript')
+    assert bad['ok'] is False, bad
+    good = gate.check_function(SUBSCRIPT_UNCONDITIONAL, 'Indexer', '__call__',
+                               'kv_source_layers', 'shared', 'subscript')
+    assert good['ok'] is True, good

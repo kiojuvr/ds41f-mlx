@@ -73,29 +73,43 @@ def load(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text())
 
 
-def derive_result_ok(document: Any) -> bool | None:
-    """Derive a gate verdict from a structured result document.
+GATE_RESULT_SCHEMA = 'ds41f.gate-result.v1'
+ADMISSION_SCHEMA = 'ds41f.admission-record.v1'
 
-    The accepted shapes are a boolean top-level ``ok``, a ``status`` of PASS/FAIL
-    (or OK), or a ``gates`` mapping of booleans.  A document that exposes none of
-    them is not a gate result and is refused by the conformance gate.
-    """
+
+def gate_result_errors(
+    document: Any,
+    *,
+    seam: str,
+    gate: str,
+    semantic_edition: str,
+    edition_sha256: str,
+    identity_sha256: str,
+    wheel_sha256: str,
+) -> list[str]:
+    """Validate the normalized gate-result envelope written at gate run time."""
     if not isinstance(document, dict):
-        return None
-    ok = document.get('ok')
-    if isinstance(ok, bool):
-        return ok
-    status = document.get('status')
-    if isinstance(status, str):
-        normalized = status.strip().upper()
-        if normalized in {'PASS', 'OK'}:
-            return True
-        if normalized == 'FAIL':
-            return False
-    gates = document.get('gates')
-    if isinstance(gates, dict) and gates and all(isinstance(value, bool) for value in gates.values()):
-        return all(gates.values())
-    return None
+        return ['gate result is not an object']
+    problems: list[str] = []
+    if document.get('schema') != GATE_RESULT_SCHEMA:
+        problems.append('gate result schema is not ds41f.gate-result.v1')
+    if document.get('seam') != seam:
+        problems.append(f'gate result is for seam {document.get("seam")!r}, not {seam!r}')
+    if document.get('gate') != gate:
+        problems.append(f'gate result is for gate {document.get("gate")!r}, not {gate!r}')
+    if document.get('semantic_edition') != semantic_edition:
+        problems.append('gate result semantic_edition differs')
+    if document.get('semantic_edition_sha256') != edition_sha256:
+        problems.append('gate result semantic_edition_sha256 differs')
+    if document.get('execution_identity_sha256') != identity_sha256:
+        problems.append('gate result execution identity differs')
+    if document.get('execution_wheel_sha256') != wheel_sha256:
+        problems.append('gate result execution wheel differs')
+    if not isinstance(document.get('ok'), bool):
+        problems.append('gate result ok must be boolean')
+    if not str(document.get('tool', '')).strip():
+        problems.append('gate result tool is missing')
+    return problems
 
 
 def ledger_path(edition: dict[str, Any], edition_file: str | Path) -> Path:
@@ -130,6 +144,7 @@ def expand_seams(edition: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 'kind': family.get('kind', 'bounded'),
                 'required_for_conformance': bool(member.get('required_for_conformance')),
                 'fixture': member.get('fixture'),
+                'gate': member.get('gate') or member.get('consumer') or member['id'],
             }
     return seams
 
@@ -145,6 +160,8 @@ def _validate_seam(seam: dict[str, Any], problems: list[str]) -> None:
         return
     if not isinstance(seam.get('required_for_conformance'), bool):
         problems.append(f'{sid}: required_for_conformance must be boolean')
+    if not str(seam.get('gate', '')).strip():
+        problems.append(f'{sid}: gate id is missing')
     oracle = seam.get('oracle') or {}
     provider = oracle.get('provider')
     allowed = COMPAT_PROVIDERS if kind == 'compatibility' else PROVIDERS
@@ -305,6 +322,8 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
             problems.append(f'{mid}: unknown delta_impact')
         if not isinstance(member.get('required_for_conformance'), bool):
             problems.append(f'{mid}: required_for_conformance must be boolean')
+        if not str(member.get('gate', '')).strip():
+            problems.append(f'{mid}: gate id is missing')
         if member.get('delta_impact') == 'operation-affected':
             if member.get('required_for_conformance'):
                 problems.append(f'{mid}: an operation-affected fixture cannot be required as-is')
