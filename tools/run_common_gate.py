@@ -13,6 +13,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,25 @@ def _sha(path: Path) -> str:
 
 def _derive(document: Any) -> bool | None:
     return edition_checker.derive_gate_verdict(document)
+
+
+def _pytest_status(xml_path: Path) -> str:
+    """Read the JUnit XML; skipped or unexecuted required cases are not_run."""
+    if not xml_path.exists():
+        return 'fail'
+    root = ET.parse(xml_path).getroot()
+    suites = [root] if root.tag == 'testsuite' else root.findall('testsuite')
+    tests = skipped = failures = errors = 0
+    for suite in suites:
+        tests += int(suite.get('tests', 0))
+        skipped += int(suite.get('skipped', 0))
+        failures += int(suite.get('failures', 0))
+        errors += int(suite.get('errors', 0))
+    if tests == 0 or skipped > 0:
+        return 'not_run'
+    if failures or errors:
+        return 'fail'
+    return 'pass'
 
 
 def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
@@ -63,6 +83,7 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
             raise ValueError(f'consumer result has no verdict: {consumer}')
         document.update({
             'ok': ok,
+            'status': 'pass' if ok else 'fail',
             'kind': 'fixture',
             'detail': {
                 'consumer': str(consumer),
@@ -73,41 +94,21 @@ def run(edition_file: str | Path, seam: str, out: str | Path) -> dict[str, Any]:
         })
     elif info.get('gate_node'):
         node = info['gate_node']
-        completed = subprocess.run([sys.executable, '-m', 'pytest', node, '-q'],
-                                   cwd=ROOT, capture_output=True, text=True)
+        xml = result_path.with_suffix('.junit.xml')
+        if xml.exists():
+            xml.unlink()
+        completed = subprocess.run([sys.executable, '-m', 'pytest', node, '-q',
+                                    f'--junitxml={xml}'], cwd=ROOT, capture_output=True, text=True)
+        status = _pytest_status(xml)
         document.update({
-            'ok': completed.returncode == 0,
+            'ok': status == 'pass',
+            'status': status,
             'kind': 'pytest',
             'detail': {
                 'node': node,
                 'exit_code': completed.returncode,
                 'stdout_tail': completed.stdout[-2000:],
                 'stderr_tail': completed.stderr[-2000:],
-            },
-        })
-    elif info.get('gate_tool'):
-        tool = ROOT / info['gate_tool']
-        output = ROOT / info.get('gate_tool_output', '')
-        if not info.get('gate_tool_output'):
-            raise ValueError(f'tool seam has no gate_tool_output: {seam}')
-        if output.exists():
-            output.unlink()
-        completed = subprocess.run([sys.executable, str(tool)], cwd=ROOT,
-                                   capture_output=True, text=True)
-        if not output.exists():
-            raise ValueError(f'gate tool did not write its output: {output}')
-        tool_document = json.loads(output.read_text())
-        ok = _derive(tool_document)
-        if ok is None:
-            raise ValueError(f'gate tool result has no verdict: {tool}')
-        document.update({
-            'ok': ok,
-            'kind': 'tool',
-            'detail': {
-                'tool': str(tool),
-                'tool_result': str(output),
-                'tool_result_sha256': _sha(output),
-                'tool_schema': tool_document.get('schema'),
             },
         })
     else:
@@ -128,8 +129,8 @@ def main() -> int:
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f'FAIL common gate: {exc}')
         return 1
-    print(f"PASS common gate: seam={document['seam']} kind={document['kind']} ok={document['ok']}")
-    return 0 if document['ok'] else 1
+    print(f"COMMON GATE: seam={document['seam']} kind={document['kind']} status={document['status']}")
+    return 0 if document['status'] == 'pass' else (2 if document['status'] == 'not_run' else 1)
 
 
 if __name__ == '__main__':

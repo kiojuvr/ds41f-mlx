@@ -223,8 +223,23 @@ class Workspace:
                     gate: str | None = None, identity: str | None = None,
                     wheel: str | None = None, edition_sha: str | None = None) -> dict:
         seam_info = checker.expand_seams(edition)[seam]
-        raw = self._file(f'raw-{seam.replace(":", "_")}.json',
-                         json.dumps({'schema': seam_info.get('gate_result_schema'), 'ok': ok}))
+        schema = seam_info.get('gate_result_schema')
+        raw_document = {'schema': schema, 'ok': ok}
+        if schema == 'ds41f.common-gate.v1':
+            raw_document['seam'] = seam
+            if seam_info.get('fixture'):
+                consumer_result = self._file(f'consumer-{seam.replace(":", "_")}.json',
+                                             json.dumps({'ok': ok}))
+                raw_document['kind'] = 'fixture'
+                raw_document['detail'] = {
+                    'consumer': str((ROOT / seam_info['consumer']).resolve()) if seam_info.get('consumer') else '',
+                    'consumer_result': str(consumer_result),
+                    'consumer_result_sha256': _sha(consumer_result),
+                }
+            else:
+                raw_document['kind'] = 'pytest'
+                raw_document['detail'] = {'node': seam_info.get('gate_node')}
+        raw = self._file(f'raw-{seam.replace(":", "_")}.json', json.dumps(raw_document))
         return {
             'schema': 'ds41f.gate-result.v1',
             'seam': seam,
@@ -241,6 +256,9 @@ class Workspace:
                 'exit_code': 0 if ok else 1,
                 'candidate_inspect': str(self.candidate_inspect),
                 'candidate_inspect_sha256': _sha(self.candidate_inspect),
+                'candidate_origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
+                'candidate_site': '/tmp/fake/site-packages',
+                'candidate_source_commit': 'a' * 40,
             },
         }
 
@@ -482,6 +500,21 @@ def test_gate_result_for_another_candidate_is_rejected(tmp_path, edition):
     assert any('gate result execution identity differs' in problem for problem in problems)
 
 
+def test_common_gate_result_for_another_seam_is_rejected(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    source = workspace.gate_result('fixture:rmsnorm', edition)
+    target = workspace.gate_result('fixture:moe-gate-expert', edition)
+    target['detail']['result'] = source['detail']['result']
+    target['detail']['result_sha256'] = source['detail']['result_sha256']
+    entry = _file_evidence(tmp_path, target, 'cross-seam-envelope.json')
+    workspace.receipt('fixture:moe-gate-expert', edition, evidence=[entry])
+    receipt, problems = conformance.evaluate(edition, checker.sha256_file(EDITION), payload,
+                                             receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('common gate result is for seam' in problem for problem in problems)
+
+
 def test_raw_gate_result_schema_mismatch_is_rejected(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
@@ -535,7 +568,14 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
     seam = 'pre-woa-act-quant'
     gate = checker.expand_seams(edition)[seam]['gate']
     raw = tmp_path / 'gate-raw.json'
-    raw.write_text(json.dumps({'schema': checker.expand_seams(edition)[seam]['gate_result_schema'], 'ok': True}))
+    seam_info = checker.expand_seams(edition)[seam]
+    raw.write_text(json.dumps({
+        'schema': seam_info['gate_result_schema'],
+        'seam': seam,
+        'kind': 'pytest',
+        'detail': {'node': seam_info.get('gate_node')},
+        'ok': True,
+    }))
     inspect = tmp_path / 'candidate-inspect.json'
     inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
     result = tmp_path / 'gate-result.json'
@@ -551,14 +591,17 @@ def test_emitter_derives_the_verdict_and_binds_edition_and_wheel(tmp_path, editi
         'ok': True,
         'detail': {'result': str(raw), 'result_sha256': _sha(raw), 'exit_code': 0,
                    'candidate_inspect': str(tmp_path / 'candidate-inspect.json'),
-                   'candidate_inspect_sha256': _sha(tmp_path / 'candidate-inspect.json')},
+                   'candidate_inspect_sha256': _sha(tmp_path / 'candidate-inspect.json'),
+                   'candidate_origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
+                   'candidate_site': '/tmp/fake/site-packages',
+                   'candidate_source_commit': 'a' * 40},
     }))
     out = tmp_path / 'seam-receipt.json'
     document = emit_seam_receipt.emit(
         EDITION, seam, IDENTITY, WHEEL, [str(result)], out, 'test gate')
     assert document['schema'] == 'ds41f.seam-receipt.v2'
     assert document['status'] == 'pass'
-    assert document['result'] == {'ok': True}
+    assert document['result'] == {'ok': True, 'status': 'pass'}
     assert document['semantic_edition_sha256'] == checker.sha256_file(EDITION)
     assert document['execution_wheel_sha256'] == WHEEL
     assert document['evidence'][0]['sha256'] == _sha(result)

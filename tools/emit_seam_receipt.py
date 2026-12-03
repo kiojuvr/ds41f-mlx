@@ -74,11 +74,11 @@ def emit(
         )
         if problems:
             raise ValueError(f'gate result rejected: {name}: {problems}')
-        verdicts.append(document['ok'])
+        verdicts.append(document.get('status') or ('pass' if document['ok'] else 'fail'))
         evidence.append({'path': str(path), 'sha256': edition_checker.sha256_file(path)})
     if len(set(verdicts)) != 1:
         raise ValueError('gate result files disagree on the verdict')
-    status = 'pass' if verdicts[0] else 'fail'
+    status = verdicts[0]
     receipt = {
         'schema': SCHEMA,
         'seam': seam,
@@ -87,7 +87,7 @@ def emit(
         'execution_identity_sha256': identity_sha256,
         'execution_wheel_sha256': wheel_sha256,
         'status': status,
-        'result': {'ok': verdicts[0]},
+        'result': {'ok': status == 'pass', 'status': status},
         'tool': tool,
         'recorded_utc': recorded_utc,
         'evidence': evidence,

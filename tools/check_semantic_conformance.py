@@ -26,6 +26,7 @@ DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 INPUT_SCHEMA = 'ds41f.semantic-conformance-input.v1'
 SEAM_RECEIPT_SCHEMA = 'ds41f.seam-receipt.v2'
 RECEIPT_SCHEMA = 'ds41f.semantic-conformance.v1'
+COMMON_GATE_SCHEMA = 'ds41f.common-gate.v1'
 STATUSES = {'pass', 'fail', 'not_run'}
 REQUIRED_EXECUTION = (
     'name',
@@ -185,6 +186,59 @@ def _admission_inspect_errors(document: Any, identity: str | None) -> list[str]:
     return []
 
 
+def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]) -> list[str]:
+    """Validate a common-gate result against its seam, kind and registered consumer."""
+    problems: list[str] = []
+    if document.get('seam') != sid:
+        problems.append(f'common gate result is for seam {document.get("seam")!r}, not {sid!r}')
+    if seam.get('fixture'):
+        expected_kind = 'fixture'
+    elif seam.get('gate_node'):
+        expected_kind = 'pytest'
+    else:
+        expected_kind = 'tool'
+    kind = document.get('kind')
+    if kind != expected_kind:
+        problems.append(f'common gate result kind {kind!r} is not {expected_kind!r}')
+        return problems
+    detail = document.get('detail') if isinstance(document.get('detail'), dict) else {}
+    if kind == 'fixture':
+        consumer = seam.get('consumer')
+        if not consumer:
+            problems.append('fixture seam has no registered consumer')
+            return problems
+        expected_consumer = (ROOT / consumer).resolve()
+        stored = detail.get('consumer')
+        if not isinstance(stored, str) or Path(stored).resolve() != expected_consumer:
+            problems.append(f'common gate consumer {stored!r} is not {str(expected_consumer)!r}')
+        consumer_result = detail.get('consumer_result')
+        consumer_sha256 = detail.get('consumer_result_sha256')
+        if not isinstance(consumer_result, str) or not isinstance(consumer_sha256, str):
+            problems.append('common gate consumer result provenance is missing')
+            return problems
+        consumer_path = Path(consumer_result)
+        if not consumer_path.exists():
+            problems.append(f'common gate consumer result is missing: {consumer_result}')
+        elif edition_checker.sha256_file(consumer_path) != consumer_sha256:
+            problems.append(f'common gate consumer result hash differs: {consumer_result}')
+        else:
+            try:
+                consumer_document = json.loads(consumer_path.read_text())
+            except json.JSONDecodeError:
+                problems.append(f'common gate consumer result is not JSON: {consumer_result}')
+            else:
+                derived = edition_checker.derive_gate_verdict(consumer_document)
+                if derived is None:
+                    problems.append('common gate consumer result has no derivable verdict')
+                elif derived != document.get('ok'):
+                    problems.append('common gate consumer result verdict disagrees')
+    elif kind == 'pytest':
+        expected_node = seam.get('gate_node')
+        if detail.get('node') != expected_node:
+            problems.append(f'common gate node {detail.get("node")!r} is not {expected_node!r}')
+    return problems
+
+
 def _load_seam_receipts(
     payload: dict[str, Any],
     seams: dict[str, dict[str, Any]],
@@ -301,11 +355,19 @@ def _load_seam_receipts(
                                         problems.append(
                                             f'{label}: raw gate result schema {raw_document.get("schema")!r} '
                                             f'is not {expected_schema!r}')
+                                    elif expected_schema == COMMON_GATE_SCHEMA:
+                                        problems.extend(
+                                            f'{label}: {problem}'
+                                            for problem in _common_gate_errors(raw_document, sid, seams[sid]))
                                     derived = edition_checker.derive_gate_verdict(raw_document)
                                     if derived is None:
                                         problems.append(f'{label}: raw gate result has no derivable verdict: {raw}')
                                     elif derived != evidence_document.get('ok'):
                                         problems.append(f'{label}: raw gate result verdict disagrees with the envelope: {raw}')
+                        origin = detail.get('candidate_origin') if isinstance(detail, dict) else None
+                        site = detail.get('candidate_site') if isinstance(detail, dict) else None
+                        if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
+                            problems.append(f'{label}: candidate environment origin is missing')
                         inspect = detail.get('candidate_inspect') if isinstance(detail, dict) else None
                         inspect_sha256 = detail.get('candidate_inspect_sha256') if isinstance(detail, dict) else None
                         if not isinstance(inspect, str) or not isinstance(inspect_sha256, str):

@@ -194,10 +194,19 @@ The common runner executes the gate command registered in the edition, requires
 a fresh result path, requires the JSON result to expose a verdict, checks the exit
 code agrees, and writes the envelope bound to the admission record. It also takes
 the candidate install interpreter and that environment's admission inspect, and
-requires the inspect identity to equal the admission record. Every required seam
-must register a `gate_command`; the edition checker enforces it. Fixture and test
-seams use `run_common_gate.py`, which runs the registered consumer, pytest node or
-tool and writes a `ds41f.common-gate.v1` result.
+requires the inspect identity to equal the admission record. The runner probes the
+candidate interpreter with `tools/probe_candidate_env.py` under `-I`: the probe
+must import `ds41f_mlx` from its own site-packages, pass installed admission, and
+report the origin. A worktree venv without the installed package is refused. Every
+required seam must register a `gate_command`; the edition checker enforces it.
+
+Fixture and test seams use `run_common_gate.py`, which runs the registered
+consumer or pytest node and writes a `ds41f.common-gate.v1` result. The conformance
+tool re-checks the raw result's seam, kind, registered consumer or node, and the
+consumer result hash and verdict, so one common-gate PASS cannot be reused for
+another seam. pytest gates use JUnit XML; a skipped or unexecuted required case is
+`not_run` (incomplete), not pass. The Exp(1) gate executes its statistical check in
+the candidate runtime and writes a fresh result.
 
 ```sh
 python tools/run_semantic_gate.py --seam indexer-index-k-publication \

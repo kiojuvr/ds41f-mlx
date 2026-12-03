@@ -77,6 +77,18 @@ def run(
     python = Path(candidate_python) if candidate_python else Path(sys.executable)
     if not python.exists():
         raise ValueError(f'candidate python is missing: {python}')
+    probe = subprocess.run([str(python), '-I', str(ROOT / 'tools/probe_candidate_env.py')],
+                           cwd=ROOT, capture_output=True, text=True)
+    try:
+        probe_document = json.loads(probe.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f'candidate probe did not return JSON: {probe.stdout[-300:]}') from exc
+    if not probe_document.get('ok'):
+        raise ValueError(f"candidate probe failed: {probe_document.get('error')}")
+    origin = probe_document.get('origin')
+    site = probe_document.get('site')
+    if not isinstance(origin, str) or not isinstance(site, str) or not origin.startswith(site):
+        raise ValueError('candidate probe origin is not under its site-packages')
     result_path = Path(result_file)
     if result_path.exists():
         raise ValueError(f'gate result path must be fresh; it already exists: {result_file}')
@@ -90,12 +102,13 @@ def run(
         document = json.loads(result_path.read_text())
     except json.JSONDecodeError as exc:
         raise ValueError(f'gate result is not JSON: {result_file} ({exc})') from exc
-    ok = edition_checker.derive_gate_verdict(document)
-    if ok is None:
+    status = edition_checker.derive_gate_status(document)
+    if status is None:
         raise ValueError(f'gate result has no derivable verdict: {result_file}')
-    if (completed.returncode == 0) != ok:
+    ok = status == 'pass'
+    if status != 'not_run' and (completed.returncode == 0) != ok:
         raise ValueError(
-            f'gate exit code {completed.returncode} disagrees with the result verdict {ok}')
+            f'gate exit code {completed.returncode} disagrees with the result verdict {status}')
     envelope = {
         'schema': GATE_RESULT_SCHEMA,
         'seam': seam,
@@ -106,6 +119,7 @@ def run(
         'execution_wheel_sha256': wheel_sha256,
         'tool': command,
         'ok': ok,
+        'status': status,
         'detail': {
             'result': str(result_path),
             'result_sha256': _sha(result_path),
@@ -113,6 +127,9 @@ def run(
             'stdout_tail': completed.stdout[-2000:],
             'stderr_tail': completed.stderr[-2000:],
             'candidate_python': str(python),
+            'candidate_origin': origin,
+            'candidate_site': site,
+            'candidate_source_commit': probe_document.get('source_commit'),
             'candidate_inspect': str(inspect_path),
             'candidate_inspect_sha256': _sha(inspect_path),
         },

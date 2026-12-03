@@ -101,6 +101,28 @@ def derive_gate_verdict(document: Any) -> bool | None:
 ADMISSION_SCHEMA = 'ds41f.admission-record.v1'
 
 
+def derive_gate_status(document: Any) -> str | None:
+    """Derive pass/fail/not_run from a gate result document."""
+    if not isinstance(document, dict):
+        return None
+    status = document.get('status')
+    if isinstance(status, str):
+        normalized = status.strip().upper()
+        if normalized in {'PASS', 'OK'}:
+            return 'pass'
+        if normalized == 'FAIL':
+            return 'fail'
+        if normalized in {'NOT_RUN', 'SKIP', 'SKIPPED'}:
+            return 'not_run'
+    ok = document.get('ok')
+    if isinstance(ok, bool):
+        return 'pass' if ok else 'fail'
+    gates = document.get('gates')
+    if isinstance(gates, dict) and gates and all(isinstance(value, bool) for value in gates.values()):
+        return 'pass' if all(gates.values()) else 'fail'
+    return None
+
+
 def gate_result_errors(
     document: Any,
     *,
@@ -131,6 +153,9 @@ def gate_result_errors(
         problems.append('gate result execution wheel differs')
     if not isinstance(document.get('ok'), bool):
         problems.append('gate result ok must be boolean')
+    status = document.get('status')
+    if status is not None and status not in {'pass', 'fail', 'not_run'}:
+        problems.append('gate result status must be pass, fail or not_run')
     if not str(document.get('tool', '')).strip():
         problems.append('gate result tool is missing')
     return problems

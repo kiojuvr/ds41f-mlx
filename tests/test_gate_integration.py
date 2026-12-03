@@ -18,11 +18,27 @@ import pytest
 from tools import check_semantic_conformance as conformance
 from tools import check_semantic_edition as checker
 from tools import emit_seam_receipt
+from tools import run_common_gate
 from tools import run_semantic_gate
 from tests.test_semantic_baseline import EDITION, IDENTITY, WHEEL, Workspace, _all_pass
 
 ROOT = Path(__file__).resolve().parents[1]
 SEAM = 'indexer-index-k-publication'
+
+
+def _fake_candidate_python(tmp_path: Path) -> Path:
+    path = tmp_path / 'fake-python'
+    real = shlex.quote(sys.executable)
+    probe = json.dumps({
+        'ok': True,
+        'origin': '/tmp/fake/site-packages/ds41f_mlx/__init__.py',
+        'site': '/tmp/fake/site-packages',
+        'source_commit': 'a' * 40,
+    })
+    path.write_text("#!/bin/sh\nif [ \"$1\" = \"-I\" ]; then\n  echo '" + probe
+                    + "'\n  exit 0\nfi\nexec " + real + " \"$@\"\n")
+    path.chmod(0o755)
+    return path
 
 
 def test_real_index_gate_flows_through_runner_emitter_and_conformance(tmp_path):
@@ -31,10 +47,11 @@ def test_real_index_gate_flows_through_runner_emitter_and_conformance(tmp_path):
     seam_receipt = tmp_path / 'index-seam-receipt.json'
     inspect = tmp_path / 'candidate-inspect.json'
     inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
+    candidate = _fake_candidate_python(tmp_path)
     completed = subprocess.run(
         [sys.executable, str(ROOT / 'tools/run_semantic_gate.py'),
          '--seam', SEAM, '--identity', IDENTITY, '--wheel', WHEEL,
-         '--candidate-python', sys.executable, '--candidate-inspect', str(inspect),
+         '--candidate-python', str(candidate), '--candidate-inspect', str(inspect),
          '--result', str(raw), '--out', str(envelope)],
         cwd=ROOT, capture_output=True, text=True)
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
@@ -48,7 +65,7 @@ def test_real_index_gate_flows_through_runner_emitter_and_conformance(tmp_path):
     emitted = emit_seam_receipt.emit(EDITION, SEAM, IDENTITY, WHEEL,
                                      [str(envelope)], seam_receipt, 'real index gate')
     assert emitted['status'] == 'pass'
-    assert emitted['result'] == {'ok': True}
+    assert emitted['result'] == {'ok': True, 'status': 'pass'}
 
     edition = checker.load(EDITION)
     workspace = Workspace(tmp_path / 'workspace')
@@ -77,10 +94,11 @@ def test_common_adapter_fixture_gate_flows_to_conformance(tmp_path):
     seam_receipt = tmp_path / 'rmsnorm-receipt.json'
     inspect = tmp_path / 'candidate-inspect.json'
     inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
+    candidate = _fake_candidate_python(tmp_path)
     completed = subprocess.run(
         [sys.executable, str(ROOT / 'tools/run_semantic_gate.py'),
          '--seam', COMMON_SEAM, '--identity', IDENTITY, '--wheel', WHEEL,
-         '--candidate-python', sys.executable, '--candidate-inspect', str(inspect),
+         '--candidate-python', str(candidate), '--candidate-inspect', str(inspect),
          '--result', str(raw), '--out', str(envelope)],
         cwd=ROOT, capture_output=True, text=True)
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
@@ -115,9 +133,20 @@ def test_runner_refuses_a_preexisting_result_path(tmp_path):
     raw.write_text(json.dumps({'ok': True}))
     inspect = tmp_path / 'inspect.json'
     inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
+    candidate = _fake_candidate_python(tmp_path)
     with pytest.raises(ValueError, match='path must be fresh'):
         run_semantic_gate.run(
             EDITION, SEAM, raw, tmp_path / 'out.json',
+            identity_sha256=IDENTITY, wheel_sha256=WHEEL,
+            candidate_python=candidate, candidate_inspect=inspect)
+
+
+def test_runner_refuses_a_worktree_python_without_the_installed_package(tmp_path):
+    inspect = tmp_path / 'inspect.json'
+    inspect.write_text(json.dumps({'status': 'PASS', 'identity_sha256': IDENTITY}))
+    with pytest.raises(ValueError, match='candidate probe failed'):
+        run_semantic_gate.run(
+            EDITION, SEAM, tmp_path / 'raw.json', tmp_path / 'out.json',
             identity_sha256=IDENTITY, wheel_sha256=WHEEL,
             candidate_python=sys.executable, candidate_inspect=inspect)
 
@@ -127,3 +156,15 @@ def test_runner_refuses_a_seam_without_a_registered_command(tmp_path):
         run_semantic_gate.run(
             EDITION, 'fixture:attention-output-projection', tmp_path / 'raw.json', tmp_path / 'out.json',
             identity_sha256=IDENTITY, wheel_sha256=WHEEL)
+
+
+def test_pytest_skipped_required_case_is_not_run(tmp_path):
+    xml = tmp_path / 'junit.xml'
+    xml.write_text('<testsuites><testsuite tests="1" skipped="1" failures="0" errors="0"/></testsuites>')
+    assert run_common_gate._pytest_status(xml) == 'not_run'
+    xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="0" errors="0"/></testsuites>')
+    assert run_common_gate._pytest_status(xml) == 'pass'
+    xml.write_text('<testsuites><testsuite tests="1" skipped="0" failures="1" errors="0"/></testsuites>')
+    assert run_common_gate._pytest_status(xml) == 'fail'
+    xml.write_text('<testsuites><testsuite tests="0" skipped="0" failures="0" errors="0"/></testsuites>')
+    assert run_common_gate._pytest_status(xml) == 'not_run'

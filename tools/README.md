@@ -29,8 +29,12 @@ mutation/admission probes against a live or already qualified environment.
   candidate interpreter with a fresh result path, check the candidate inspect and
   the exit-code/verdict agreement, and write the candidate-bound
   `ds41f.gate-result.v1` envelope.
-- `run_common_gate.py`: execute a registered fixture consumer, pytest node or tool
-  and write a `ds41f.common-gate.v1` result for the runner.
+- `run_common_gate.py`: execute a registered fixture consumer or pytest node and
+  write a `ds41f.common-gate.v1` result for the runner.
+- `probe_candidate_env.py`: run under `<candidate-python> -I` to verify the installed
+  Runtime origin and admission before a gate is accepted.
+- `check_exp1_rng_gate.py`: execute the candidate runtime Exp(1) distribution check
+  and write a `ds41f.exp1-rng-gate.v1` result.
 - `check_repository_self_containment.py`: current documentation owners, live links
   and retained provenance destinations; no model execution.
 - `check_legacy_import_integrity.py`, `check_native_import_dependencies.py`,

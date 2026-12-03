@@ -967,10 +967,8 @@
         "docs/archive/validation/connected-mlx-stochastic-sampling-contract.md"
       ],
       "gate": "exp1-sampling",
-      "gate_command": "{python} tools/run_common_gate.py --seam exp1-sampling --out {result}",
-      "gate_result_schema": "ds41f.common-gate.v1",
-      "gate_tool": "tools/check_boundary11a_rng.py",
-      "gate_tool_output": "artifacts/mlx-exp1-rng-validation.json",
+      "gate_command": "{python} tools/check_exp1_rng_gate.py --out {result}",
+      "gate_result_schema": "ds41f.exp1-rng-gate.v1",
       "id": "exp1-sampling",
       "kind": "distributional",
       "non_claims": [
