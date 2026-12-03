@@ -75,6 +75,10 @@ def _mutate_affected_required(bad):
     member['required_for_conformance'] = True
 
 
+def _mutate_benchmarked_identity(bad):
+    bad['execution_edition']['reference']['benchmarked_arm']['identity_sha256'] = 'f' * 64
+
+
 def _mutate_reference_reuse(bad):
     lineage = bad['authorities']['model_semantics']['lineage']['original_flash']
     bad['authorities']['model_semantics']['files']['inference/model.py'] = lineage['inference/model.py']
@@ -87,6 +91,7 @@ def _mutate_reference_reuse(bad):
     (_mutate_non_triggers, 'non_triggers is missing'),
     (_mutate_affected_required, 'operation-affected'),
     (_mutate_reference_reuse, 'must not reuse'),
+    (_mutate_benchmarked_identity, 'benchmarked_arm identity'),
 ])
 def test_edition_fails_closed(edition, mutate, match):
     problems = checker.validate_edition(_mutated(edition, mutate))

@@ -127,16 +127,26 @@
       "rule": "A new execution edition is named only when it is adopted. The identity_sha256 from mtp_identity.inspect is the authoritative key; the display name is convenience."
     },
     "reference": {
+      "benchmarked_arm": {
+        "evidence": "artifacts/omlx-external-benchmark-20261203/report.md",
+        "execution_manifest_sha256": "25a9dab6995e80d8965a283d4f0781a68372c3461abf930be5e944e72c02fcc0",
+        "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+        "name": "prod-2026-12-03-e11-wpv1",
+        "note": "The published 2026-12-03 performance series belongs to this arm. The delta to the reference arm is three transport/admission commits (bodyless session DELETE, per-variant Vision policy registration, capacity-metadata freeze); model math, oMLX, checkpoint, numerics and dependencies are unchanged and the identity is identical.",
+        "source_commit": "c035f5534bc2b11dadbdf3129bb0872615353962",
+        "wheel_sha256": "bfe2769e5c30d93e4b7a09177d7c8fb211ec103aab3a20ff6120a660ad838c99"
+      },
       "checkpoint_variant": "flash-1017",
-      "evidence": "artifacts/omlx-external-benchmark-20261203/report.md",
-      "execution_manifest_sha256": "25a9dab6995e80d8965a283d4f0781a68372c3461abf930be5e944e72c02fcc0",
+      "evidence": "artifacts/production-capacity-freeze-20261203T003817Z/report.md",
+      "execution_manifest_sha256": "ccb395d096ae044dd2adf25696a99d5dad34a7cd0c2ba4b18672e0c09d822f00",
       "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
       "mlx": "0.32.2",
       "mlx_lm": "0.31.4.dev132+g94cdcae13",
       "mlx_metal": "0.32.2",
-      "name": "prod-2026-12-03-e11-wpv1",
+      "name": "prod-2026-12-03-capacity-freeze",
       "numerical_profile": "flash-1017-pre-woa-fp8-v1",
       "omlx": "0.7.0",
+      "omlx_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
       "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
       "omlx_wheel_sha256": "935d8cecb1a5bf68b9262aedc74e4e0d79b4150a1f1c6481a246e782c3d8ff12",
       "overlays": [
@@ -147,8 +157,8 @@
         "head-weight-once"
       ],
       "recorded": "2026-12-03",
-      "source_commit": "c035f5534bc2b11dadbdf3129bb0872615353962",
-      "wheel_sha256": "bfe2769e5c30d93e4b7a09177d7c8fb211ec103aab3a20ff6120a660ad838c99"
+      "source_commit": "fa0eee44a4c4e946f38ccef854d230fdd677ba37",
+      "wheel_sha256": "2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6"
     }
   },
   "fixture_family": {

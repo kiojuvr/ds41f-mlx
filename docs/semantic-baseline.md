@@ -49,6 +49,14 @@ It does not make MLX, oMLX, the overlay order, native kernels, the compiler or a
 performance value part of the semantic requirement. The recorded reference
 execution is the comparison point for the next update, not an authority.
 
+The reference execution is the currently deployed arm
+(`prod-2026-12-03-capacity-freeze`, wheel `2f31bcd9...`, identity `1c2c5c38...`).
+The published 2026-12-03 performance series belongs to its benchmarked
+predecessor arm (`bfe2769e...`). Those two arms differ only by three
+identity-preserving transport/admission commits; the edition records the split
+rather than averaging it away. An identity-preserving wheel rebuild is therefore
+still the same execution edition, but its provenance fields must be updated.
+
 ### Why the original-Flash pin is superseded
 
 The retained `official-semantics-authority` artifact pinned the **original Flash**

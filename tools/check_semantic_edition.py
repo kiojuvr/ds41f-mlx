@@ -285,6 +285,14 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
         problems.append('execution_edition.reference.numerical_profile must match numerical_contract')
     if reference.get('checkpoint_variant') != model_data.get('checkpoint_variant'):
         problems.append('execution_edition.reference.checkpoint_variant must match model_data')
+    for key in ('wheel_sha256', 'execution_manifest_sha256', 'omlx_head_sha256'):
+        if reference.get(key) is not None:
+            _require_sha(problems, reference.get(key), f'execution_edition.reference.{key}')
+    benchmarked = reference.get('benchmarked_arm') or {}
+    if benchmarked:
+        if benchmarked.get('identity_sha256') != reference.get('identity_sha256'):
+            problems.append('benchmarked_arm identity differs from the reference execution identity')
+        _require_sha(problems, benchmarked.get('wheel_sha256'), 'execution_edition.reference.benchmarked_arm.wheel_sha256')
     performance = edition.get('performance_reference') or {}
     if not isinstance(performance, dict):
         problems.append('performance_reference must be an object')
