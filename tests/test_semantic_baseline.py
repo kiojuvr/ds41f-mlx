@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,6 +92,61 @@ def test_fixture_gate_command_is_retained(edition):
     assert 'run_native_attention_output_projection_1017_against_official_reference.py' in seam['gate_command']
 
 
+def test_archived_edition_rechecks_at_its_revision(tmp_path):
+    checkpoint = Path('/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017')
+    if not checkpoint.exists() or not (ROOT / '.git').exists():
+        pytest.skip('checkpoint or git repository is not mounted')
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/recheck_archived_edition.py'),
+         '--checkpoint', str(checkpoint)],
+        cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert completed.returncode == 0, (completed.stdout, completed.stderr[-2000:])
+    record = json.loads(completed.stdout)
+    assert record['ok'] is True
+    assert record['revision'] == '36419f0db1e3bab86c8a04e49079ccf6ea0ed29a'
+    assert record['edition_matches_worktree'] is True
+    assert record['receipt_matches_archived'] is True
+    assert record['checker_returncode'] == 0
+
+
+def test_gate_tool_missing_lists_the_runtime_expert_path(edition):
+    missing = checker.gate_tool_missing(edition)
+    assert any(row['seam'] == 'hc-ffn-moe-subblock-runtime'
+               and row['tool'] == 'tools/check_runtime_hc_ffn_expert_path.py'
+               for row in missing)
+
+
+def test_checker_separates_structure_from_adoption_readiness():
+    base = subprocess.run([sys.executable, str(ROOT / 'tools/check_semantic_edition.py')],
+                          cwd=ROOT, capture_output=True, text=True)
+    assert base.returncode == 0, base.stdout + base.stderr
+    assert 'PASS semantic edition' in base.stdout
+    assert 'ADOPTION GATE NOT READY' in base.stdout
+    strict = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'), '--require-gate-tools'],
+        cwd=ROOT, capture_output=True, text=True)
+    assert strict.returncode == 1
+    assert 'gate_tools' in strict.stdout
+
+
+def test_reference_pass_without_runtime_receipt_is_incomplete(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    payload['seam_receipts'] = [
+        path for path in payload['seam_receipts']
+        if json.loads(Path(path).read_text())['seam'] != 'hc-ffn-moe-subblock-runtime'
+    ]
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt is not None
+    assert receipt['verdict'] == 'incomplete'
+    assert receipt['adoption_eligible'] is False
+    # The reference-only fixture is optional; only the runtime seam is required.
+    assert 'fixture:hc-ffn-moe-subblock' not in conformance.template(edition)['required_seams']
+
+
 def test_reference_hc_ffn_check_is_not_a_required_runtime_gate(edition):
     seams = checker.expand_seams(edition)
     reference = next(m for m in edition['fixture_family']['members']
@@ -116,6 +173,8 @@ def test_oracle_revision_preserves_the_prior_edition(edition):
     old = ROOT / 'docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json'
     assert old.exists()
     assert _sha(old) == revision['old_fixture_sha256']
+    assert revision['prior_edition']['revision'] == '36419f0db1e3bab86c8a04e49079ccf6ea0ed29a'
+    assert revision['prior_edition']['recheck'] == 'python tools/recheck_archived_edition.py'
 
 
 def test_projection_1017_fixture_is_required(edition):

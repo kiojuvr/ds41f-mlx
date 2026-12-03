@@ -748,10 +748,13 @@
     "old_fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
     "prior_edition": {
       "edition": "flash-1017-sem-v1",
+      "fixture_archive": "docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json",
       "path": "docs/semantic-edition/editions/flash-1017-sem-v1-662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd.json",
       "receipts": [
         "docs/semantic-edition/receipts/candidate-a9bc961-does-not-conform.json"
       ],
+      "recheck": "python tools/recheck_archived_edition.py",
+      "revision": "36419f0db1e3bab86c8a04e49079ccf6ea0ed29a",
       "sha256": "662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd"
     },
     "reason": "saved fixture predates the routed-Expert FP8 activation and HC post residual-axis reference fixes; tolerances unchanged",

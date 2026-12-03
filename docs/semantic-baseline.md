@@ -307,8 +307,10 @@ recorded `tool` string and receipt file hashes make the run auditable.
 An oracle revision is the controlled exception: it preserves the prior edition
 file and hash under `docs/semantic-edition/editions/`, keeps the old fixture and
 its receipts, records the old/new fixture hashes and reference fixes in
-`oracle_revision`, and new receipts pin the revised edition. The old receipt
-therefore remains reproducible against the preserved edition file.
+`oracle_revision`, and new receipts pin the revised edition. The old receipt's
+edition hash matches the preserved file; full re-verification uses the recorded Git
+revision and `recheck_archived_edition.py`, which restores the old ledger and
+fixtures in a detached worktree and re-runs that tree's checker.
 
 ## Updating the execution baseline
 

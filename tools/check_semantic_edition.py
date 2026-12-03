@@ -302,6 +302,9 @@ def _oracle_revision_problems(edition: dict[str, Any], root: Path) -> list[str]:
             problems.append(f'oracle revision prior edition is missing: {path}')
         elif sha256_file(prior_path) != prior.get('sha256'):
             problems.append('oracle revision prior edition hash differs')
+    git_revision = prior.get('revision')
+    if not isinstance(git_revision, str) or not re.fullmatch(r'[0-9a-f]{40}', git_revision):
+        problems.append('oracle revision prior edition Git revision must be 40-hex')
     for key in ('old_fixture_sha256', 'new_fixture_sha256'):
         if not isinstance(revision.get(key), str) or not SHA.fullmatch(revision[key]):
             problems.append(f'oracle revision {key} must be 64-hex')
@@ -682,12 +685,27 @@ def checkpoint_checks(edition: dict[str, Any], checkpoint: Path) -> list[str]:
     return problems
 
 
+def gate_tool_missing(edition: dict[str, Any], root: Path = ROOT) -> list[dict[str, str]]:
+    """Required seams whose registered gate tool is not implemented/present."""
+    missing: list[dict[str, str]] = []
+    for sid, seam in expand_seams(edition).items():
+        if not seam.get('required_for_conformance'):
+            continue
+        command = seam.get('gate_command') or ''
+        match = re.match(r'\{python\}\s+(\S+)', command)
+        if match and not (root / match.group(1)).exists():
+            missing.append({'seam': sid, 'tool': match.group(1)})
+    return missing
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--edition', default=str(DEFAULT_EDITION))
     parser.add_argument('--checkpoint', default=os.environ.get('DS41F_CHECKPOINT'))
     parser.add_argument('--out', help='write a JSON check receipt')
     parser.add_argument('--require-evidence', action='store_true', help='missing fixture files are errors')
+    parser.add_argument('--require-gate-tools', action='store_true',
+                        help='missing required gate tools are errors')
     parser.add_argument('--no-runtime', action='store_true', help='skip the runtime registration cross-check')
     args = parser.parse_args()
 
@@ -712,6 +730,8 @@ def main() -> int:
     evidence, evidence_summary = evidence_checks(edition, require=args.require_evidence)
     checks['evidence'] = evidence
     checks['evidence_files'] = evidence_summary
+    gate_missing = gate_tool_missing(edition)
+    checks['gate_tools'] = [f"{row['seam']} -> {row['tool']}" for row in gate_missing] if args.require_gate_tools else []
     if args.checkpoint:
         checks['checkpoint'] = checkpoint_checks(edition, Path(args.checkpoint))
     else:
@@ -726,12 +746,16 @@ def main() -> int:
         'edition_sha256': sha256_file(Path(args.edition)),
         'ledger_sha256': sha256_file(ledger_file) if ledger is not None else None,
         'checks': checks,
+        'gate_tools_missing': gate_missing,
+        'adoption_ready': not gate_missing,
         'ok': ok,
     }
     if args.out:
         Path(args.out).write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
     if ok:
         print(f"PASS semantic edition {edition.get('edition')}: contract, ledger, seams and pinned evidence verified")
+        for row in gate_missing:
+            print(f"ADOPTION GATE NOT READY: {row['seam']} -> {row['tool']}")
         return 0
     print(f"FAIL semantic edition {edition.get('edition')}")
     for name, values in checks.items():
