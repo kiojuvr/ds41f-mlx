@@ -196,6 +196,18 @@ same-code A/A re-baseline with the warm-up measures the new control spread; the
 next bridge's minimum effect is recomputed from its own A arm. The 14.94 % below
 is the **pre-warm-up** 2026-12-04 value.
 
+**2026-12-05 warm-up A/A result (same production wheel, six runs, AB/BA/AB
+positions):** A = 25.795 / 25.676 / 27.836 tok/s (median 25.795, spread 8.375 %,
+minimum effect 16.750 %); C = 26.439 / 24.601 / 26.476 tor/s (median 26.439,
+spread 7.094 %); paired median **−4.189 %** on byte-identical code. The warm-up
+absorbs first-call setup but does **not** reduce the 8K run-to-run spread; the
+2026-12-04 7.47 % control spread and the 2026-12-05 8.38 % A spread are the same
+noise regime. With three pairs the 8K primary resolves only effects above
+roughly 17 %. The 2026-12-04 32K case's minimum effect was 2.24 %, so the 32K
+case is the materially lower-noise performance signal; selecting a different
+primary metric or a paired-median interval is a **policy change** (the adoption
+policy lives in the edition), not a measurement detail.
+
 1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K
    cannot be adopted on the 8K primary metric alone with three pairs.** The next
    bridge recomputes the minimum effect from its own A arm's control spread.

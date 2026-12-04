@@ -73,10 +73,13 @@ are therefore not in the base.
 
 ## 4. Execution order
 
-**Dependency: the warm-up A/A noise re-baseline must finish first.** The
-measurement host must run one model instance only, and the new post-warm-up
-control spread becomes the per-bridge minimum-effect basis. No clone/build during
-the A/A.
+**Dependency: the warm-up A/A noise re-baseline is complete (2026-12-05).** The
+measured 8K A spread was 8.375 % (minimum effect 16.750 %) with a same-code
+paired median of −4.189 %; the warm-up did not lower the 8K run-to-run noise.
+The 32K case's 2.24 % minimum effect is the lower-noise signal. Before the
+performance PR bridges, decide whether the 8K 3-pair primary is acceptable
+(resolves only ~17 %+ effects) or whether the primary/statistic changes; that is
+a policy/edition decision. The base build/gates can proceed either way.
 
 1. Clone `ml-explore/mlx` at `f581aec…`; verify the commit; record the source
    export and the PR head SHAs. Check the `bit-exact-kernels` overlay against the

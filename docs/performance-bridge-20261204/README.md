@@ -52,6 +52,13 @@ and is required for new-installation runs. A same-code A/A re-baseline measures
 the post-warm-up run-to-run spread; the next bridge's minimum effect is
 recomputed from its own control arm, so no edition change is implied.
 
+The 2026-12-05 same-code warm-up A/A measured an 8K A spread of 8.375 %
+(minimum effect 16.750 %), a C spread of 7.094 %, and a paired median of
+−4.189 % on byte-identical code. The warm-up removes first-call setup but not the
+8K run-to-run noise; the 32K case (2.24 % minimum effect in this bridge) is the
+lower-noise performance signal. The performance decision metric is a policy
+question, not a harness default.
+
 ## 2. Identities
 
 | Item | Arm A (current) | Arm C (candidate) |
