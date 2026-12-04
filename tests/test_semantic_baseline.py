@@ -365,15 +365,38 @@ def test_bundler_refuses_an_existing_bundle(tmp_path):
 
 
 def test_bundler_builds_in_a_temporary_directory(tmp_path):
+    tracked = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
     source = _tracked_deploy_source(tmp_path)
     target = tmp_path / 'new-bundle'
-    completed = _run_bundler(source, target)
+    completed = _run_bundler(source, target, '--capture-manifest', str(tracked / 'manifest.json'))
     assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
     manifest = json.loads((target / 'manifest.json').read_text())
     assert manifest['path_map']['rule']
     assert manifest['captured_deploy_dir'] == str(source.resolve())
+    captured = {entry['bundle']: entry['source'] for entry in manifest['files']}
+    assert captured['admission.json'] == str(ROOT / '.deploy/candidate-7a0ecbc/admission.json')
+    assert captured['seams/receipt-fixture_rmsnorm.json'] == str(
+        ROOT / '.deploy/candidate-7a0ecbc/seams/receipt-fixture_rmsnorm.json')
     for entry in manifest['files']:
         assert _sha(target / entry['bundle']) == entry['sha256'], entry['bundle']
+    original = ROOT / '.deploy/candidate-7a0ecbc'
+    hidden = original.with_name('candidate-7a0ecbc.bundle-build-test-hidden')
+    if original.exists():
+        original.rename(hidden)
+    try:
+        out = tmp_path / 'built-conformance.json'
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / 'tools/check_semantic_conformance.py'),
+             '--edition', str(EDITION), '--input', str(target / 'input.json'),
+             '--path-map', str(target / 'manifest.json'),
+             '--receipt-root', str(ROOT), '--evidence-root', str(ROOT), '--out', str(out)],
+            cwd=ROOT, capture_output=True, text=True, timeout=600)
+        assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
+        document = json.loads(out.read_text())
+        assert document['verdict'] == 'conforms'
+    finally:
+        if hidden.exists():
+            hidden.rename(original)
 
 
 def test_bundler_force_only_replaces_a_verified_bundle(tmp_path):
@@ -398,6 +421,15 @@ def test_bundler_force_only_replaces_a_verified_bundle(tmp_path):
         'schema': 'ds41f.candidate-evidence-bundle.v1',
         'files': [{'bundle': 'keep.txt', 'sha256': '0' * 64}]}))
     assert _run_bundler(source, tampered, '--force').returncode != 0
+    nested = tmp_path / 'nested'
+    assert _run_bundler(source, nested).returncode == 0
+    (nested / 'sub').mkdir()
+    (nested / 'sub' / 'manifest.json').write_text('{}')
+    assert _run_bundler(source, nested, '--force').returncode != 0
+    broken = tmp_path / 'broken'
+    assert _run_bundler(source, broken).returncode == 0
+    (broken / 'dangling').symlink_to(broken / 'missing')
+    assert _run_bundler(source, broken, '--force').returncode != 0
     valid = tmp_path / 'valid'
     assert _run_bundler(source, valid).returncode == 0
     assert _run_bundler(source, valid, '--force').returncode == 0

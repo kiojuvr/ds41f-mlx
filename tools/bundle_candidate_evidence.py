@@ -25,13 +25,21 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path) -> dict:
+def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path,
+          capture_manifest: Path | None = None) -> dict:
     deploy_dir = deploy_dir.resolve()
     bundle_dir = bundle_dir.resolve()
     final_dir = final_dir.resolve()
     receipt = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc-conforms.json'
     input_path = deploy_dir / 'input.json'
     payload = json.loads(input_path.read_text())
+    capture_sources: dict[str, str] = {}
+    if capture_manifest is not None:
+        captured = json.loads(Path(capture_manifest).read_text())
+        for entry in captured.get('files') or []:
+            if (isinstance(entry, dict) and isinstance(entry.get('bundle'), str)
+                    and isinstance(entry.get('source'), str)):
+                capture_sources[entry['bundle']] = entry['source']
     try:
         bundle_rel = final_dir.relative_to(ROOT).as_posix()
     except ValueError:
@@ -41,8 +49,10 @@ def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path) ->
     def copy(source: Path, target: Path, role: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-        files.append({'role': role, 'bundle': target.relative_to(bundle_dir).as_posix(),
-                      'source': str(source), 'sha256': sha256_file(target)})
+        relative = target.relative_to(bundle_dir).as_posix()
+        files.append({'role': role, 'bundle': relative,
+                      'source': capture_sources.get(relative, str(source)),
+                      'sha256': sha256_file(target)})
 
     copy(input_path, bundle_dir / 'input.captured.json', 'conformance-input-captured')
     copy(deploy_dir / 'admission.json', bundle_dir / 'admission.json', 'admission')
@@ -60,7 +70,8 @@ def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path) ->
     rebased_path = bundle_dir / 'input.json'
     rebased_path.write_text(json.dumps(rebased, indent=2, sort_keys=False) + '\n')
     files.append({'role': 'conformance-input-rebased', 'bundle': 'input.json',
-                  'source': str(input_path), 'sha256': sha256_file(rebased_path)})
+                  'source': capture_sources.get('input.json', str(input_path)),
+                  'sha256': sha256_file(rebased_path)})
 
     admission = json.loads((deploy_dir / 'admission.json').read_text())
     manifest = {
@@ -135,8 +146,13 @@ def verify_existing_bundle(target: Path) -> None:
             raise ValueError(f'existing bundle file does not match its hash: {bundle}')
         listed.add(path)
     for path in target.rglob('*'):
-        if path.is_file() and path.name != 'manifest.json' and path.resolve() not in listed:
-            raise ValueError(f'existing bundle contains an unlisted file: {path.relative_to(target)}')
+        relative = path.relative_to(target)
+        if relative == Path('manifest.json'):
+            continue
+        if path.is_symlink():
+            raise ValueError(f'existing bundle contains a symlink: {relative}')
+        if path.is_file() and path.resolve() not in listed:
+            raise ValueError(f'existing bundle contains an unlisted file: {relative}')
 
 
 def main() -> int:
@@ -146,6 +162,8 @@ def main() -> int:
     parser.add_argument('--edition', default=str(ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'))
     parser.add_argument('--force', action='store_true',
                         help='replace an existing bundle directory; refused by default')
+    parser.add_argument('--capture-manifest',
+                        help='original bundle manifest whose files[].source are the captured evidence paths')
     args = parser.parse_args()
     deploy_dir = Path(args.deploy_dir)
     target = Path(args.bundle_dir).resolve()
@@ -160,7 +178,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix='candidate-evidence-', dir=target.parent) as tmp:
         staging = Path(tmp) / 'bundle'
         staging.mkdir()
-        manifest = build(deploy_dir, staging, target, Path(args.edition))
+        manifest = build(deploy_dir, staging, target, Path(args.edition),
+                         Path(args.capture_manifest) if args.capture_manifest else None)
         verify(staging, manifest)
         if target.exists():
             shutil.rmtree(target)
