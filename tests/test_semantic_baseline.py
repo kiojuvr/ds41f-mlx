@@ -335,15 +335,37 @@ def test_candidate_evidence_bundle_is_verifiable_without_original_deploy(tmp_pat
             hidden.rename(original)
 
 
-def _tracked_deploy_source(tmp_path: Path) -> Path:
-    bundle = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
-    source = tmp_path / 'deploy-source'
-    source.mkdir()
+def _deploy_source_from_bundle(bundle: Path, target: Path) -> Path:
+    target.mkdir(parents=True, exist_ok=True)
     for name in ('admission.json', 'deployment-state.json', 'candidate-inspect.json'):
-        shutil.copy2(bundle / name, source / name)
-    shutil.copytree(bundle / 'seams', source / 'seams')
-    shutil.copy2(bundle / 'input.captured.json', source / 'input.json')
-    return source
+        shutil.copy2(bundle / name, target / name)
+    shutil.copytree(bundle / 'seams', target / 'seams')
+    shutil.copy2(bundle / 'input.captured.json', target / 'input.json')
+    return target
+
+
+def _tracked_deploy_source(tmp_path: Path) -> Path:
+    return _deploy_source_from_bundle(
+        ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc', tmp_path / 'deploy-source')
+
+
+def _relocated_checkout(tmp_path: Path) -> Path:
+    edition_document = json.loads(EDITION.read_text())
+    relocated = tmp_path / 'relocated'
+    ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
+    for name in ('tools', 'ds41f_mlx', 'docs', 'release'):
+        shutil.copytree(ROOT / name, relocated / name, ignore=ignore)
+    (relocated / 'third_party/mtp').mkdir(parents=True, exist_ok=True)
+    for name in ('normal-local.json', 'requirements-normal-local.lock'):
+        source = ROOT / 'third_party/mtp' / name
+        if source.exists():
+            shutil.copy2(source, relocated / 'third_party/mtp' / name)
+    for member in edition_document['fixture_family']['members']:
+        source = ROOT / member['fixture']
+        target = relocated / member['fixture']
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    return relocated
 
 
 def _run_bundler(source: Path, target: Path, *extra: str) -> subprocess.CompletedProcess:
@@ -436,21 +458,7 @@ def test_bundler_force_only_replaces_a_verified_bundle(tmp_path):
 
 
 def test_candidate_evidence_bundle_verifies_from_a_relocated_checkout(tmp_path):
-    edition_document = json.loads(EDITION.read_text())
-    relocated = tmp_path / 'relocated'
-    ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
-    for name in ('tools', 'ds41f_mlx', 'docs', 'release'):
-        shutil.copytree(ROOT / name, relocated / name, ignore=ignore)
-    (relocated / 'third_party/mtp').mkdir(parents=True, exist_ok=True)
-    for name in ('normal-local.json', 'requirements-normal-local.lock'):
-        source = ROOT / 'third_party/mtp' / name
-        if source.exists():
-            shutil.copy2(source, relocated / 'third_party/mtp' / name)
-    for member in edition_document['fixture_family']['members']:
-        source = ROOT / member['fixture']
-        target = relocated / member['fixture']
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+    relocated = _relocated_checkout(tmp_path)
     bundle = relocated / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
     out = tmp_path / 'relocated-conformance.json'
     completed = subprocess.run(
@@ -464,6 +472,46 @@ def test_candidate_evidence_bundle_verifies_from_a_relocated_checkout(tmp_path):
     document = json.loads(out.read_text())
     assert document['verdict'] == 'conforms'
     assert document['adoption_eligible'] is True
+
+
+def test_bundler_rebuilds_a_bundle_in_a_relocated_checkout(tmp_path):
+    relocated = _relocated_checkout(tmp_path)
+    tracked = relocated / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
+    source = _deploy_source_from_bundle(tracked, tmp_path / 'relocated-deploy-source')
+    rebuilt = tmp_path / 'rebuilt-bundle'
+    completed = subprocess.run(
+        [sys.executable, str(relocated / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(source), '--bundle-dir', str(rebuilt),
+         '--capture-manifest', str(tracked / 'manifest.json')],
+        cwd=relocated, capture_output=True, text=True, timeout=600)
+    assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
+    manifest = json.loads((rebuilt / 'manifest.json').read_text())
+    assert manifest['captured_repo_root'] == str(ROOT)
+    assert manifest['files'][0]['source'].startswith(str(ROOT / '.deploy'))
+    out = tmp_path / 'rebuilt-conformance.json'
+    completed = subprocess.run(
+        [sys.executable, str(relocated / 'tools/check_semantic_conformance.py'),
+         '--edition', str(relocated / 'docs/semantic-edition/flash-1017-sem-v1.json'),
+         '--input', str(rebuilt / 'input.json'),
+         '--path-map', str(rebuilt / 'manifest.json'),
+         '--receipt-root', str(relocated), '--evidence-root', str(relocated), '--out', str(out)],
+        cwd=relocated, capture_output=True, text=True, timeout=600)
+    assert completed.returncode == 0, (completed.stdout[-4000:], completed.stderr[-4000:])
+    document = json.loads(out.read_text())
+    assert document['verdict'] == 'conforms'
+    assert document['adoption_eligible'] is True
+
+
+def test_bundler_force_rejects_a_symlinked_manifest(tmp_path):
+    source = _tracked_deploy_source(tmp_path)
+    target = tmp_path / 'bundle'
+    assert _run_bundler(source, target).returncode == 0
+    external = tmp_path / 'external-manifest.json'
+    shutil.copy2(target / 'manifest.json', external)
+    (target / 'manifest.json').unlink()
+    (target / 'manifest.json').symlink_to(external)
+    assert _run_bundler(source, target, '--force').returncode != 0
+    assert (target / 'manifest.json').is_symlink()
 
 
 def test_runtime_seam_references_the_1017_fixture(edition):

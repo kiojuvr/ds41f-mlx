@@ -34,8 +34,10 @@ def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path,
     input_path = deploy_dir / 'input.json'
     payload = json.loads(input_path.read_text())
     capture_sources: dict[str, str] = {}
+    capture_repo_root = str(ROOT)
     if capture_manifest is not None:
         captured = json.loads(Path(capture_manifest).read_text())
+        capture_repo_root = captured.get('captured_repo_root') or capture_repo_root
         for entry in captured.get('files') or []:
             if (isinstance(entry, dict) and isinstance(entry.get('bundle'), str)
                     and isinstance(entry.get('source'), str)):
@@ -85,7 +87,7 @@ def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path,
             'sha256': sha256_file(receipt),
         },
         'captured_deploy_dir': str(deploy_dir),
-        'captured_repo_root': str(ROOT),
+        'captured_repo_root': capture_repo_root,
         'rebased_input': {
             'bundle': 'input.json',
             'captured': 'input.captured.json',
@@ -125,7 +127,10 @@ BUNDLE_SCHEMA = 'ds41f.candidate-evidence-bundle.v1'
 
 def verify_existing_bundle(target: Path) -> None:
     """Allow --force only over a complete, hash-verified candidate evidence bundle."""
-    document = json.loads((target / 'manifest.json').read_text())
+    manifest_path = target / 'manifest.json'
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError('existing bundle manifest must be a regular file, not a symlink')
+    document = json.loads(manifest_path.read_text())
     if document.get('schema') != BUNDLE_SCHEMA:
         raise ValueError('existing manifest is not a candidate evidence bundle')
     files = document.get('files')
