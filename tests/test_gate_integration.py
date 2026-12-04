@@ -259,7 +259,8 @@ def test_real_projection_gate_flows_to_conformance(tmp_path):
 
 
 RUNTIME_HC_POST_TOOL = ROOT / 'tools/check_runtime_hc_post_against_fixture.py'
-REVISED_HC_FFN_FIXTURE = ROOT / 'artifacts/hc-ffn-moe-subblock-official-reference-fixture.json'
+REVISED_HC_FFN_FIXTURE = ROOT / 'docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json'
+CHECKPOINT_1017 = Path('/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017')
 ARCHIVED_HC_FFN_FIXTURE = ROOT / 'docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json'
 CANDIDATE_PYTHON = Path('/Volumes/SDXC-512/ds41f-candidate-a9bc961/bin/python')
 
@@ -294,13 +295,12 @@ def test_candidate_runtime_hc_post_rejects_the_archived_fixture(tmp_path):
 
 
 EXPERT_PATH_TOOL = ROOT / 'tools/check_runtime_hc_ffn_expert_path.py'
-ORIGINAL_FLASH = Path('/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash')
 
 
 def test_runtime_expert_path_tool_runs_against_the_fixture(tmp_path):
-    if not (CANDIDATE_PYTHON.exists() and ORIGINAL_FLASH.exists()
+    if not (CANDIDATE_PYTHON.exists() and CHECKPOINT_1017.exists()
             and REVISED_HC_FFN_FIXTURE.exists()):
-        pytest.skip('candidate runtime, original-Flash checkpoint or fixture is not mounted')
+        pytest.skip('candidate runtime, 1017 checkpoint or fixture is not mounted')
     out = tmp_path / 'runtime-expert.json'
     completed = subprocess.run(
         [str(CANDIDATE_PYTHON), str(EXPERT_PATH_TOOL),
@@ -310,7 +310,7 @@ def test_runtime_expert_path_tool_runs_against_the_fixture(tmp_path):
     record = json.loads(out.read_text())
     assert record['schema'] == 'ds41f.runtime-hc-ffn-expert-path.v1'
     assert record['fixture_sha256'] == hashlib.sha256(REVISED_HC_FFN_FIXTURE.read_bytes()).hexdigest()
-    assert record['checkpoint'] == str(ORIGINAL_FLASH)
+    assert record['checkpoint'] == str(CHECKPOINT_1017)
     stages = {row['stage']: row for row in record['stages']}
     assert set(stages) >= {'routing', 'weighted_intermediate', 'w2_contribution',
                            'routed_sum', 'shared_expert', 'shared_merge', 'full_moe_output'}
@@ -342,9 +342,9 @@ MTP_EXPERT_TOOL = ROOT / 'tools/check_runtime_hc_ffn_expert_path_mtp.py'
 
 
 def test_runtime_mtp_expert_path_compares_the_actual_moe_output(tmp_path):
-    if not (CANDIDATE_PYTHON.exists() and ORIGINAL_FLASH.exists()
+    if not (CANDIDATE_PYTHON.exists() and CHECKPOINT_1017.exists()
             and REVISED_HC_FFN_FIXTURE.exists()):
-        pytest.skip('candidate runtime, original-Flash checkpoint or fixture is not mounted')
+        pytest.skip('candidate runtime, 1017 checkpoint or fixture is not mounted')
     out = tmp_path / 'runtime-mtp-expert.json'
     completed = subprocess.run(
         [str(CANDIDATE_PYTHON), str(MTP_EXPERT_TOOL),
@@ -355,7 +355,7 @@ def test_runtime_mtp_expert_path_compares_the_actual_moe_output(tmp_path):
     assert record['schema'] == 'ds41f.runtime-hc-ffn-expert-path-mtp.v1'
     assert record['loader'] == 'omlx.patches.deepseek_v41.loading.load(preserve_mtp=True)'
     assert record['actual_moe_output'] == 'loaded MTP MoE __call__(x, image_mask=None)'
-    assert record['checkpoint'] == str(ORIGINAL_FLASH)
+    assert record['checkpoint'] == str(CHECKPOINT_1017)
     stages = {row['stage']: row for row in record['stages']}
     assert set(stages) >= {'routing', 'weighted_intermediate', 'w2_contribution',
                            'routed_sum', 'shared_expert', 'shared_merge', 'full_moe_output'}

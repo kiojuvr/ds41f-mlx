@@ -137,7 +137,7 @@ def test_archived_edition_rechecks_at_its_revision(tmp_path):
     assert record['checker_returncode'] == 0
 
 
-def test_runtime_expert_gate_rejects_a_stage_failure(tmp_path, edition):
+def test_runtime_expert_gate_rejects_a_contradictory_stage(tmp_path, edition):
     workspace = Workspace(tmp_path)
     payload = _all_pass(edition, workspace)
     seam = 'hc-ffn-moe-subblock-runtime'
@@ -149,15 +149,90 @@ def test_runtime_expert_gate_rejects_a_stage_failure(tmp_path, edition):
             row['ok'] = False
     raw.write_text(json.dumps(raw_document))
     document['detail']['result_sha256'] = _sha(raw)
-    entry = _file_evidence(tmp_path, document, 'runtime-stage-fail.json')
+    entry = _file_evidence(tmp_path, document, 'runtime-stage-contradiction.json')
     workspace.receipt(seam, edition, evidence=[entry])
     payload = workspace.input(edition)
     receipt, problems = conformance.evaluate(
         edition, checker.sha256_file(EDITION), payload,
         receipt_root=tmp_path, evidence_root=tmp_path)
     assert receipt is None
-    assert any('runtime Expert stage(s) failed' in problem for problem in problems)
-    assert any('runtime Expert verdict disagrees with its stages' in problem for problem in problems)
+    assert any('recorded stage verdict contradicts the measurement' in problem for problem in problems)
+
+
+def test_runtime_expert_gate_rejects_a_tolerance_breach_with_ok_true(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    for row in raw_document['stages']:
+        if row['stage'] == 'weighted_intermediate':
+            row['max_bf16_ulp'] = 9999
+            row['ok'] = True
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-tolerance-breach.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('recorded stage verdict contradicts the measurement' in problem for problem in problems)
+
+
+def test_runtime_expert_gate_accepts_a_consistent_failure(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    document['ok'] = False
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document['ok'] = False
+    raw_document['first_difference'] = 'full_moe_output'
+    for row in raw_document['stages']:
+        if row['stage'] == 'full_moe_output':
+            row['max_bf16_ulp'] = 9999
+            row['ok'] = False
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-consistent-fail.json')
+    workspace.receipt(seam, edition, status='fail', evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt is not None
+    assert receipt['verdict'] == 'does_not_conform'
+    assert receipt['adoption_eligible'] is False
+
+
+def test_runtime_expert_gate_accepts_a_triage_only_failure(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document['first_difference'] = None
+    for row in raw_document['stages']:
+        if row['stage'] == 'weighted_intermediate':
+            row['max_bf16_ulp'] = 9999
+            row['ok'] = False
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-triage-only-fail.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt is not None
+    assert receipt['verdict'] == 'conforms'
 
 
 def test_runtime_expert_gate_rejects_missing_stage_evidence(tmp_path, edition):
@@ -443,13 +518,13 @@ class Workspace:
             invocations = len(fixture_document['expected']['per_expert_invocations'])
             raw_document['fixture_sha256'] = member['fixture_sha256']
             raw_document['stages'] = [
-                {'stage': 'routing', 'ok': ok, 'indices_exact': ok},
-                {'stage': 'weighted_intermediate', 'ok': ok, 'invocations': invocations},
-                {'stage': 'w2_contribution', 'ok': ok, 'invocations': invocations},
-                {'stage': 'routed_sum', 'ok': ok},
-                {'stage': 'shared_expert', 'ok': ok},
-                {'stage': 'shared_merge', 'ok': ok},
-                {'stage': 'full_moe_output', 'ok': ok},
+                {'stage': 'routing', 'ok': ok, 'indices_exact': ok, 'weights_max_abs_diff': 0.0},
+                {'stage': 'weighted_intermediate', 'ok': ok, 'invocations': invocations, 'max_bf16_ulp': 0},
+                {'stage': 'w2_contribution', 'ok': ok, 'invocations': invocations, 'max_bf16_ulp': 0},
+                {'stage': 'routed_sum', 'ok': ok, 'shape_matches': True, 'max_abs_diff': 0.0},
+                {'stage': 'shared_expert', 'ok': ok, 'shape_matches': True, 'max_bf16_ulp': 0},
+                {'stage': 'shared_merge', 'ok': ok, 'shape_matches': True, 'max_abs_diff': 0.0},
+                {'stage': 'full_moe_output', 'ok': ok, 'shape_matches': True, 'max_bf16_ulp': 0},
             ]
             raw_document['first_difference'] = None if ok else 'weighted_intermediate'
         if schema == 'ds41f.native-attention-output-projection-1017-official-reference-validation.v1':

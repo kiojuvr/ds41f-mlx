@@ -520,6 +520,7 @@ def _load_seam_receipts(
                                         member = next((row for row in edition['fixture_family']['members']
                                                        if row.get('id') == 'fixture:hc-ffn-moe-subblock'), None)
                                         invocations = None
+                                        tolerance = None
                                         if member is None:
                                             problems.append(f'{label}: runtime Expert oracle fixture member is missing')
                                         else:
@@ -532,6 +533,7 @@ def _load_seam_receipts(
                                             else:
                                                 fixture_document = json.loads(fixture_path.read_text())
                                                 invocations = len(fixture_document['expected']['per_expert_invocations'])
+                                                tolerance = fixture_document['operation_contract']['predeclared_tolerance']
                                         required_stages = ['routing', 'weighted_intermediate', 'w2_contribution',
                                                            'routed_sum', 'shared_expert', 'shared_merge',
                                                            'full_moe_output']
@@ -540,28 +542,55 @@ def _load_seam_receipts(
                                         if not isinstance(stages, list):
                                             problems.append(f'{label}: runtime Expert stages are missing')
                                         else:
+                                            names = [row.get('stage') for row in stages if isinstance(row, dict)]
+                                            if len(names) != len(set(names)):
+                                                problems.append(f'{label}: runtime Expert stages contain duplicates')
                                             rows = {str(row.get('stage')): row for row in stages if isinstance(row, dict)}
                                             missing = [name for name in required_stages if name not in rows]
                                             if missing:
                                                 problems.append(f'{label}: runtime Expert misses stages {missing}')
-                                            failed = [name for name in required_stages
-                                                      if name in rows and rows[name].get('ok') is not True]
-                                            if failed:
-                                                problems.append(f'{label}: runtime Expert stage(s) failed {failed}')
-                                            routing = rows.get('routing') or {}
-                                            if routing.get('indices_exact') is not True:
-                                                problems.append(f'{label}: runtime Expert routing indices are not exact')
                                             if invocations is not None:
                                                 for name in ('weighted_intermediate', 'w2_contribution'):
                                                     if (rows.get(name) or {}).get('invocations') != invocations:
                                                         problems.append(f'{label}: runtime Expert {name} invocation count differs')
-                                        first = raw_document.get('first_difference')
-                                        derived = (isinstance(stages, list)
-                                                   and not any(name not in rows for name in required_stages)
-                                                   and all(rows[name].get('ok') is True for name in required_stages)
-                                                   and first is None)
-                                        if raw_document.get('ok') != derived:
-                                            problems.append(f'{label}: runtime Expert verdict disagrees with its stages')
+                                            if tolerance is not None:
+                                                def measured(row: dict[str, Any]) -> bool:
+                                                    stage = row.get('stage')
+                                                    if stage == 'routing':
+                                                        wdiff = row.get('weights_max_abs_diff')
+                                                        return (row.get('indices_exact') is True
+                                                                and isinstance(wdiff, (int, float))
+                                                                and not isinstance(wdiff, bool)
+                                                                and wdiff <= tolerance['f32_max_abs_lte'])
+                                                    if stage in ('weighted_intermediate', 'w2_contribution',
+                                                                 'shared_expert', 'full_moe_output'):
+                                                        ulp = row.get('max_bf16_ulp')
+                                                        if not isinstance(ulp, int) or isinstance(ulp, bool):
+                                                            return False
+                                                        if stage in ('shared_expert', 'full_moe_output') and row.get('shape_matches') is not True:
+                                                            return False
+                                                        return ulp <= tolerance['bf16_max_ulp_lte']
+                                                    if stage in ('routed_sum', 'shared_merge'):
+                                                        diff = row.get('max_abs_diff')
+                                                        return (isinstance(diff, (int, float)) and not isinstance(diff, bool)
+                                                                and row.get('shape_matches') is True
+                                                                and diff <= tolerance['f32_max_abs_lte'])
+                                                    return False
+                                                recomputed = {name: measured(rows[name])
+                                                              for name in required_stages if name in rows}
+                                                contradict = [name for name in required_stages
+                                                              if name in rows and rows[name].get('ok') is not recomputed[name]]
+                                                if contradict:
+                                                    problems.append(f'{label}: runtime Expert recorded stage verdict contradicts the measurement {contradict}')
+                                                gating_stages = ['routing', 'full_moe_output']
+                                                first_fail = next((name for name in gating_stages
+                                                                   if not recomputed.get(name, False)), None)
+                                                first = raw_document.get('first_difference')
+                                                if first != first_fail:
+                                                    problems.append(f'{label}: runtime Expert first_difference {first!r} is not {first_fail!r}')
+                                                derived = first_fail is None
+                                                if raw_document.get('ok') is not derived:
+                                                    problems.append(f'{label}: runtime Expert verdict disagrees with its gating stages')
                                     elif sid == 'fixture:attention-output-projection-1017':
                                         origin = raw_document.get('import_origin')
                                         site = raw_document.get('import_site')

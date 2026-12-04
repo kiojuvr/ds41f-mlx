@@ -377,23 +377,22 @@
         "required_for_conformance": false
       },
       {
-        "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+        "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
         "consumer": "tools/run_native_hc_ffn_moe_subblock_validation.py",
         "consumer_sha256": "22a5a4fa739a54a295067812fb0b02f703b34472c3bfa661def5a2a52c83d272",
         "delta_impact": "none",
         "execution_source": "installed_wheel",
-        "fixture": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json",
-        "fixture_revision": "old fixture d058229d27e6ecac regenerated with the current reference helpers; incorporates 2e107d65 routed Expert FP8 activation boundary and 72736681 HC post residual axis; old fixture archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json",
-        "fixture_sha256": "f3ac2e8d6c3ddc9d544f17d13a73c84d13ac9ebe3ba90cf9a61c1ea9cbb58193",
+        "fixture": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json",
+        "fixture_revision": "admitted 1017 checkpoint oracle generated with the current reference helpers (2e107d65, 72736681); the corrected original-Flash fixture is archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-original-flash.json",
+        "fixture_sha256": "9ef33907883b10f85787652a1870f133d3b157631188be9008800a17e32ec343",
         "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
         "gate_command": "{python} tools/run_common_gate.py --seam fixture:hc-ffn-moe-subblock --out {result}",
         "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:hc-ffn-moe-subblock",
         "non_claims": [
           "bounded stage fixture; not full-model semantics",
-          "old fixtured expected values predate 2e107d65 and 72736681",
-          "does not by itself establish categorical or trajectory equality",
-          "reference-vs-fixture reproducibility only; not the candidate runtime Expert path"
+          "the runtime Expert gate uses the admitted 1017 checkpoint and this 1017 oracle",
+          "does not by itself establish categorical or trajectory equality"
         ],
         "predeclared_tolerance": {
           "bf16_max_ulp_lte": 1,
@@ -743,8 +742,8 @@
   },
   "oracle_revision": {
     "fixture": "fixture:hc-ffn-moe-subblock",
-    "id": "hc-ffn-2026-12-04",
-    "new_fixture_sha256": "f3ac2e8d6c3ddc9d544f17d13a73c84d13ac9ebe3ba90cf9a61c1ea9cbb58193",
+    "id": "hc-ffn-2026-12-04-flash-1017",
+    "new_fixture_sha256": "9ef33907883b10f85787652a1870f133d3b157631188be9008800a17e32ec343",
     "old_fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
     "prior_edition": {
       "edition": "flash-1017-sem-v1",
@@ -757,7 +756,7 @@
       "revision": "36419f0db1e3bab86c8a04e49079ccf6ea0ed29a",
       "sha256": "662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd"
     },
-    "reason": "saved fixture predates the routed-Expert FP8 activation and HC post residual-axis reference fixes; tolerances unchanged",
+    "reason": "saved original-Flash fixture predates the reference fixes; the required runtime gate now uses the admitted 1017 checkpoint oracle",
     "reference_fixes": [
       "2e107d65",
       "72736681"
@@ -1165,16 +1164,16 @@
       "requirement": "The Flash-1017 variant registers sequential per-image pixel validation and the historical patch discount; an unregistered profile fails closed."
     },
     {
-      "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+      "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "comparison": "within-predeclared-tolerance",
       "evidence": [
         "tools/check_runtime_hc_ffn_expert_path_mtp.py",
         "tools/check_runtime_hc_ffn_expert_path.py",
-        "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json"
+        "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json"
       ],
       "execution_source": "installed_wheel",
       "gate": "tools/check_runtime_hc_ffn_expert_path_mtp.py",
-      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path_mtp.py --fixture artifacts/hc-ffn-moe-subblock-official-reference-fixture.json --out {result}",
+      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path_mtp.py --fixture docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json --out {result}",
       "gate_result_schema": "ds41f.runtime-hc-ffn-expert-path-mtp.v1",
       "id": "hc-ffn-moe-subblock-runtime",
       "kind": "bounded",

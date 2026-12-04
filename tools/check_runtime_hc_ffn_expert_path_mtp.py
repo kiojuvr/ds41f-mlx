@@ -265,7 +265,16 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
     stages.append(_compare('full_moe_output', actual_np, np.asarray(
         expected['full_moe_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance))
 
-    first = next((stage['stage'] for stage in stages if not stage['ok']), None)
+    # The required verdict uses the routing and the actual production MoE output.
+    # The weighted-intermediate/w2/shared stages remain triage: the native grouped
+    # expert can donate the intermediate buffer, so its capture is not a gating
+    # authority.
+    gating_stages = ['routing', 'full_moe_output']
+    gating_failures = [stage['stage'] for stage in stages
+                       if stage['stage'] in gating_stages and not stage['ok']]
+    triage_failures = [stage['stage'] for stage in stages
+                       if stage['stage'] not in gating_stages and not stage['ok']]
+    first = gating_failures[0] if gating_failures else None
     return {
         'schema': SCHEMA,
         'fixture': str(fixture_path),
@@ -277,12 +286,15 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
         'model_load_seconds': load_seconds,
         'grouped_capture_records': len(records),
         'stages': stages,
+        'gating_stages': gating_stages,
         'first_difference': first,
+        'triage_failures': triage_failures,
         'ok': first is None,
         'non_claims': [
             'layer 24 MoE only, fixed ffn_norm input; not full-model or full-block semantics',
             'hc_post is verified by a separate stage check; this gate ends at the shared merge',
-            'routing is checked before the Expert stages; a routing difference is reported first',
+            'gating is the routing and the actual production MoE output; the intermediate/w2/shared stages are triage',
+            'the native grouped expert may donate the captured intermediate buffer',
         ],
     }
 
