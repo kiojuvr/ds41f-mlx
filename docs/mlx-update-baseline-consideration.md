@@ -189,6 +189,13 @@ replication, so it is a **noise calibration**, not evidence of a gain. At 8K:
 
 Two consequences for an MLX update:
 
+The benchmark now prepends a discarded warm-up (a different short prompt,
+8 tokens, same ordinary defaults) before the measured cases, absorbing lazy
+compilation and first-call setup while the measured 8K stays cache-cold. A
+same-code A/A re-baseline with the warm-up measures the new control spread; the
+next bridge's minimum effect is recomputed from its own A arm. The 14.94 % below
+is the **pre-warm-up** 2026-12-04 value.
+
 1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K
    cannot be adopted on the 8K primary metric alone with three pairs.** The next
    bridge recomputes the minimum effect from its own A arm's control spread.

@@ -1121,6 +1121,21 @@ def test_bridge_validator_requires_the_response_usage():
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
 
 
+def test_bridge_validator_requires_a_warmup_for_new_runs():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    entry = dict(record['arms']['a'], wheel_digest_source='install-record')
+    raw['installation'] = {'status': 'PASS', 'wheel_sha256': entry['wheel_sha256'],
+                           'direct_url_sha256': entry['direct_url_sha256'],
+                           'installed_record_sha256': entry['installed_record_sha256'],
+                           'wheel_digest_source': 'install-record',
+                           'wheel_record_matches': True}
+    with pytest.raises(ValueError, match='no successful warm-up'):
+        bridge_evidence.validate_run(raw, 'A', entry['venv'], entry)
+
+
 def test_bridge_validator_requires_both_offset_arrays():
     raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
                                       'arm-a-pair1b.json.gz').read_bytes()))
@@ -1165,6 +1180,7 @@ def test_bridge_validator_accepts_an_install_record_digest():
                            'installed_record_sha256': entry['installed_record_sha256'],
                            'wheel_digest_source': 'install-record',
                            'wheel_record_matches': True}
+    raw['warmup'] = {'status': 'PASS', 'prompt_tokens': 8, 'wall_s': 1.0}
     bridge_evidence.validate_run(raw, 'A', entry['venv'], entry)
 
 

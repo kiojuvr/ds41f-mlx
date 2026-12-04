@@ -43,6 +43,15 @@ run; each run generates 256 tokens for 8K/32K/128K/256K cold prompts and three
 ~256K retained-prefix continuations. `reasoning_effort` is `none`, sampling is
 the ordinary stochastic default.
 
+The 2026-12-04 receipt is the **pre-warm-up** protocol (harness `e12470d7…`).
+The benchmark now prepends a discarded warm-up: a different short prompt
+(8 tokens, the same ordinary defaults) is sent before the measured cases, so
+lazy compilation and first-call setup are absorbed while the measured 8K remains
+cache-cold. The warm-up is recorded in every new run receipt (`warmup.status`)
+and is required for new-installation runs. A same-code A/A re-baseline measures
+the post-warm-up run-to-run spread; the next bridge's minimum effect is
+recomputed from its own control arm, so no edition change is implied.
+
 ## 2. Identities
 
 | Item | Arm A (current) | Arm C (candidate) |

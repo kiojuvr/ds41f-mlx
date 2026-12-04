@@ -139,6 +139,9 @@ def validate_run(document: Any, arm: str, venv: str,
                 raise ValueError(f'run installation {key} differs from the installation record')
         if recorded.get('wheel_record_matches') is not True:
             raise ValueError('run wheel payload does not match the installed payload')
+        warmup = document.get('warmup')
+        if not isinstance(warmup, dict) or warmup.get('status') != 'PASS':
+            raise ValueError('run has no successful warm-up')
 
 
 def validate_order(end_utc_by_label: dict[str, str]) -> None:

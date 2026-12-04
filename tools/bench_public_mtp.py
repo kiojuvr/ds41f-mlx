@@ -223,6 +223,23 @@ def main():
                 assert not health['fatal_error'] and not health['active_requests'] and not health['queued_requests']
                 return result
 
+            # Discarded kernel warm-up: a different short prompt keeps the
+            # measured 8K cache-cold while absorbing lazy compilation and
+            # first-call setup.  The warm-up is not part of the measured cases.
+            warmup_start = time.perf_counter()
+            warmup = client.post('/v1/chat/completions', json=dict(
+                model='deepseek-v4.1-flash',
+                messages=[dict(role='user',
+                               content='Warm-up: reply with the single word ready.')],
+                max_tokens=8, reasoning_effort='none'))
+            warmup.raise_for_status()
+            receipt['warmup'] = dict(status='PASS',
+                prompt_tokens=warmup.json()['usage']['prompt_tokens'],
+                wall_s=time.perf_counter()-warmup_start)
+            save()
+            health = client.get('/health').json()
+            assert not health['fatal_error'] and not health['active_requests'] and not health['queued_requests']
+
             for size in (8192, 32768, 131072, 262144):
                 request = sized_request(size)
                 result = run(str(size)+'-cold', request)
