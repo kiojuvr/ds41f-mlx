@@ -1168,18 +1168,21 @@
       "checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
       "comparison": "within-predeclared-tolerance",
       "evidence": [
+        "tools/check_runtime_hc_ffn_expert_path_mtp.py",
         "tools/check_runtime_hc_ffn_expert_path.py",
         "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json"
       ],
       "execution_source": "installed_wheel",
-      "gate": "tools/check_runtime_hc_ffn_expert_path.py",
-      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path.py --fixture artifacts/hc-ffn-moe-subblock-official-reference-fixture.json --out {result}",
-      "gate_result_schema": "ds41f.runtime-hc-ffn-expert-path.v1",
+      "gate": "tools/check_runtime_hc_ffn_expert_path_mtp.py",
+      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path_mtp.py --fixture artifacts/hc-ffn-moe-subblock-official-reference-fixture.json --out {result}",
+      "gate_result_schema": "ds41f.runtime-hc-ffn-expert-path-mtp.v1",
       "id": "hc-ffn-moe-subblock-runtime",
       "kind": "bounded",
       "non_claims": [
         "runtime Expert path only; hc_post is a separate stage check",
-        "bounded fixed-input stage comparison; not full-model semantics"
+        "bounded fixed-input stage comparison; not full-model semantics",
+        "the required gate uses the production MTP/oMLX overlay loader and the actual MoE output",
+        "the Standard-OFF Expert-stage tool is a triage for stage attribution, not the required gate"
       ],
       "oracle": {
         "provider": "official-reference",

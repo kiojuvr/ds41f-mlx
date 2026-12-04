@@ -517,6 +517,51 @@ def _load_seam_receipts(
                                             problems.append(f'{label}: runtime Expert checkpoint differs from the edition')
                                         if expected_checkpoint and not Path(expected_checkpoint).exists():
                                             problems.append(f'{label}: runtime Expert checkpoint is missing')
+                                        member = next((row for row in edition['fixture_family']['members']
+                                                       if row.get('id') == 'fixture:hc-ffn-moe-subblock'), None)
+                                        invocations = None
+                                        if member is None:
+                                            problems.append(f'{label}: runtime Expert oracle fixture member is missing')
+                                        else:
+                                            expected_fixture_sha = member.get('fixture_sha256')
+                                            if raw_document.get('fixture_sha256') != expected_fixture_sha:
+                                                problems.append(f'{label}: runtime Expert fixture hash differs from the edition')
+                                            fixture_path = ROOT / str(member.get('fixture', ''))
+                                            if not fixture_path.exists() or edition_checker.sha256_file(fixture_path) != expected_fixture_sha:
+                                                problems.append(f'{label}: runtime Expert fixture bytes differ from the edition')
+                                            else:
+                                                fixture_document = json.loads(fixture_path.read_text())
+                                                invocations = len(fixture_document['expected']['per_expert_invocations'])
+                                        required_stages = ['routing', 'weighted_intermediate', 'w2_contribution',
+                                                           'routed_sum', 'shared_expert', 'shared_merge',
+                                                           'full_moe_output']
+                                        stages = raw_document.get('stages')
+                                        rows = {}
+                                        if not isinstance(stages, list):
+                                            problems.append(f'{label}: runtime Expert stages are missing')
+                                        else:
+                                            rows = {str(row.get('stage')): row for row in stages if isinstance(row, dict)}
+                                            missing = [name for name in required_stages if name not in rows]
+                                            if missing:
+                                                problems.append(f'{label}: runtime Expert misses stages {missing}')
+                                            failed = [name for name in required_stages
+                                                      if name in rows and rows[name].get('ok') is not True]
+                                            if failed:
+                                                problems.append(f'{label}: runtime Expert stage(s) failed {failed}')
+                                            routing = rows.get('routing') or {}
+                                            if routing.get('indices_exact') is not True:
+                                                problems.append(f'{label}: runtime Expert routing indices are not exact')
+                                            if invocations is not None:
+                                                for name in ('weighted_intermediate', 'w2_contribution'):
+                                                    if (rows.get(name) or {}).get('invocations') != invocations:
+                                                        problems.append(f'{label}: runtime Expert {name} invocation count differs')
+                                        first = raw_document.get('first_difference')
+                                        derived = (isinstance(stages, list)
+                                                   and not any(name not in rows for name in required_stages)
+                                                   and all(rows[name].get('ok') is True for name in required_stages)
+                                                   and first is None)
+                                        if raw_document.get('ok') != derived:
+                                            problems.append(f'{label}: runtime Expert verdict disagrees with its stages')
                                     elif sid == 'fixture:attention-output-projection-1017':
                                         origin = raw_document.get('import_origin')
                                         site = raw_document.get('import_site')

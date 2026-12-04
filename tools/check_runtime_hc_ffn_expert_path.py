@@ -53,8 +53,14 @@ def _f32_np(value):
 
 
 def _ordered(uint16_array):
+    """Monotonic total-order key for BF16 bit patterns.
+
+    Non-negative values map above 0x8000; negative values map below it, so the
+    key is strictly monotonic across the sign boundary. (A `0x8000 - magnitude`
+    map collides different signs, e.g. -1.0 and +4.0.)
+    """
     value = np.asarray(uint16_array, np.uint16).astype(np.int32)
-    return np.where(value & 0x8000, 0x8000 - (value & 0x7FFF), value)
+    return np.where(value < 0x8000, value + 0x8000, 0x10000 - value)
 
 
 def _bf16_ulp(got, want):

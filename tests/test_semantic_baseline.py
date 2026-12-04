@@ -137,6 +137,51 @@ def test_archived_edition_rechecks_at_its_revision(tmp_path):
     assert record['checker_returncode'] == 0
 
 
+def test_runtime_expert_gate_rejects_a_stage_failure(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    for row in raw_document['stages']:
+        if row['stage'] == 'weighted_intermediate':
+            row['ok'] = False
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-stage-fail.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('runtime Expert stage(s) failed' in problem for problem in problems)
+    assert any('runtime Expert verdict disagrees with its stages' in problem for problem in problems)
+
+
+def test_runtime_expert_gate_rejects_missing_stage_evidence(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document.pop('stages', None)
+    raw_document.pop('fixture_sha256', None)
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-missing-stages.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('runtime Expert stages are missing' in problem for problem in problems)
+    assert any('runtime Expert fixture hash differs from the edition' in problem for problem in problems)
+
+
 def test_gate_tool_missing_lists_a_broken_runtime_expert_path(edition):
     assert checker.gate_tool_missing(edition) == []
     broken = copy.deepcopy(edition)
@@ -182,8 +227,8 @@ def test_reference_hc_ffn_check_is_not_a_required_runtime_gate(edition):
     assert reference.get('reference_check_only') is True
     runtime = seams['hc-ffn-moe-subblock-runtime']
     assert runtime.get('required_for_conformance') is True
-    assert 'check_runtime_hc_ffn_expert_path.py' in runtime['gate_command']
-    assert runtime.get('gate_result_schema') == 'ds41f.runtime-hc-ffn-expert-path.v1'
+    assert 'check_runtime_hc_ffn_expert_path_mtp.py' in runtime['gate_command']
+    assert runtime.get('gate_result_schema') == 'ds41f.runtime-hc-ffn-expert-path-mtp.v1'
 
 
 def test_oracle_revision_preserves_the_prior_edition(edition):
@@ -391,6 +436,22 @@ class Workspace:
                 }
         if seam == 'hc-ffn-moe-subblock-runtime':
             raw_document['checkpoint'] = seam_info.get('checkpoint')
+            member = next(row for row in edition['fixture_family']['members']
+                          if row['id'] == 'fixture:hc-ffn-moe-subblock')
+            fixture_path = (ROOT / member['fixture']).resolve()
+            fixture_document = json.loads(fixture_path.read_text())
+            invocations = len(fixture_document['expected']['per_expert_invocations'])
+            raw_document['fixture_sha256'] = member['fixture_sha256']
+            raw_document['stages'] = [
+                {'stage': 'routing', 'ok': ok, 'indices_exact': ok},
+                {'stage': 'weighted_intermediate', 'ok': ok, 'invocations': invocations},
+                {'stage': 'w2_contribution', 'ok': ok, 'invocations': invocations},
+                {'stage': 'routed_sum', 'ok': ok},
+                {'stage': 'shared_expert', 'ok': ok},
+                {'stage': 'shared_merge', 'ok': ok},
+                {'stage': 'full_moe_output', 'ok': ok},
+            ]
+            raw_document['first_difference'] = None if ok else 'weighted_intermediate'
         if schema == 'ds41f.native-attention-output-projection-1017-official-reference-validation.v1':
             raw_document['import_origin'] = '/tmp/fake/site-packages/ds41f_mlx/__init__.py'
             raw_document['import_site'] = '/tmp/fake/site-packages'

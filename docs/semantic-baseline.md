@@ -229,6 +229,14 @@ an invalid input. Common results declare their `execution_source`: `installed_wh
 for the fixture and direct gates, `source_test` for the pytest nodes (the conftest
 requires the worktree).
 
+`hc-ffn-moe-subblock-runtime` loads the candidate through the production MTP/oMLX
+overlay loader (`preserve_mtp=True`), calls the actual layer-24 MoE, and compares
+the actual MoE output and the captured stages against the revised hc-ffn fixture
+with the predeclared tolerance. The Standard-OFF Expert-stage tool is a triage for
+stage attribution, not the required gate. The conformance requires the fixture
+hash, the required stages, the expert invocation count, and derives the verdict
+from the stage results.
+
 pytest gates retain the JUnit XML with its SHA-256. Counts are derived from the
 `<testcase>` children, not the suite summary: a suite whose aggregate contradicts
 its testcases is rejected, so a failures="0" summary cannot hide failed cases. The
