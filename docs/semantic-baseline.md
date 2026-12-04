@@ -350,6 +350,12 @@ exact versions, so a new stack normally requires a new package build.
    adoption reason is recorded with the measured cost. Otherwise keep the old arm
    current and retain the candidate as evidence.
 
+For the MLX-specific reading of this sequence — which baseline moves, why the
+platform-only arm is a rebuilt manifest rather than the old wheel, the seam risk
+surface (the `bit-exact-kernels` overlay is pinned to MLX 0.32.2) and the
+2026-12-04 noise calibration — see the [MLX update
+consideration](mlx-update-baseline-consideration.md).
+
 Decision rule, fixed before the measurement (see `adoption_policy` in the edition):
 
 | Semantic precondition | Performance policy | Final decision |
