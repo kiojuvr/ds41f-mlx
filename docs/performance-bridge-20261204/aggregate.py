@@ -22,19 +22,22 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import os
 import re
 import statistics
+import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools import bridge_evidence  # noqa: E402
+
 SHA = re.compile(r'[0-9a-f]{64}')
-SCHEMA = 'ds41f.public-mtp-benchmark.v1'
-CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
-               '262144-continuation-1', '262144-continuation-2', '262144-continuation-3']
 PRIMARY = '8192-cold'
 LONG_CONTEXT = ['32768-cold', '131072-cold']
-PAIR_ORDER = [('A', 1), ('C', 1), ('C', 2), ('A', 2), ('A', 3), ('C', 3)]
+CASE_LABELS = bridge_evidence.CASE_LABELS
+PAIR_ORDER = bridge_evidence.PAIR_ORDER
 
 
 def sha256(path: Path) -> str:
@@ -50,34 +53,12 @@ def require(condition: bool, message: str) -> None:
         raise SystemExit(message)
 
 
-def load(path: Path, arm: str, venv: str) -> dict:
+def load(path: Path, arm: str, venv: str, installation: dict) -> dict:
     document = json.loads(path.read_text())
-    require(document.get('schema') == SCHEMA, f'{path}: unexpected schema')
-    require(document.get('status') == 'PASS', f'{path}: status is not PASS')
-    module = str(document.get('installed_module', ''))
-    require(module.startswith(venv.rstrip('/') + '/'),
-            f'{path}: installed module {module!r} is not under {venv}')
-    cases = document.get('cases')
-    require(isinstance(cases, list), f'{path}: cases is not a list')
-    require([case.get('label') for case in cases] == CASE_LABELS,
-            f'{path}: unexpected case sequence')
-    for case in cases:
-        label = case['label']
-        derived, trace = case.get('derived') or {}, case.get('trace') or {}
-        require(derived.get('generated_tokens') == 256, f'{path}/{label}: not 256 generated tokens')
-        rate = derived.get('decode_tokens_per_s')
-        require(isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0,
-                f'{path}/{label}: bad generation rate')
-        ttft = trace.get('total_ttft_s')
-        require(isinstance(ttft, (int, float)) and math.isfinite(ttft) and ttft > 0,
-                f'{path}/{label}: bad TTFT')
-        peak = case.get('mlx_process_cumulative_peak_bytes')
-        require(isinstance(peak, int) and peak > 0, f'{path}/{label}: bad peak memory')
-        if case.get('state') == 'cold':
-            require(trace.get('cached_tokens') == 0, f'{path}/{label}: cold case had cached tokens')
-        else:
-            require(trace.get('cached_tokens', 0) >= 262000,
-                    f'{path}/{label}: continuation did not reuse the prefix')
+    try:
+        bridge_evidence.validate_run(document, arm, venv, installation)
+    except ValueError as exc:
+        raise SystemExit(f'{path}: {exc}') from exc
     return document
 
 
@@ -119,17 +100,21 @@ def main() -> int:
                              'a raw manifest (a manifest replay checks its own capture order)')
     args = parser.parse_args()
 
+    installation = json.loads(args.installation_record.read_text())
+    require(installation.get('schema') == 'ds41f.bridge-installation-wheels.v1',
+            'unexpected installation-record schema')
+    installation_arms = installation.get('arms')
+    require(isinstance(installation_arms, dict) and set(installation_arms) == {'a', 'c'},
+            'installation record must describe arms a and c')
     runs = {('A', 1): args.arm_a[0], ('A', 2): args.arm_a[1], ('A', 3): args.arm_a[2],
             ('C', 1): args.arm_c[0], ('C', 2): args.arm_c[1], ('C', 3): args.arm_c[2]}
     documents = {}
     for key, path in runs.items():
         arm, _ = key
-        documents[key] = load(path, arm, args.arm_a_venv if arm == 'A' else args.arm_c_venv)
+        documents[key] = load(path, arm, args.arm_a_venv if arm == 'A' else args.arm_c_venv,
+                              installation_arms[arm.lower()])
 
     all_documents = list(documents.values())
-    installation = json.loads(args.installation_record.read_text())
-    require(installation.get('schema') == 'ds41f.bridge-installation-wheels.v1',
-            'unexpected installation-record schema')
     arm_identity = {}
     for arm in ('A', 'C'):
         arm_docs = [documents[(arm, index)] for index in (1, 2, 3)]
@@ -155,9 +140,6 @@ def main() -> int:
     digests = {key: sha256(runs[key]) for key in runs}
     require(len(set(digests.values())) == len(digests),
             'duplicate run bytes: the six paired runs must be distinct')
-    installation_arms = installation.get('arms')
-    require(isinstance(installation_arms, dict) and set(installation_arms) == {'a', 'c'},
-            'installation record must describe arms a and c')
     arm_wheels = {}
     for arm in ('A', 'C'):
         entry = installation_arms.get(arm.lower())
@@ -199,8 +181,10 @@ def main() -> int:
             require(str(entry.get('end_utc', '')).strip(),
                     f'{label}: manifest end_utc is missing')
         ends = {key: entries[f'{key[0]}{key[1]}']['end_utc'] for key in PAIR_ORDER}
-        require(sorted(PAIR_ORDER, key=lambda key: ends[key]) == PAIR_ORDER,
-                'the tracked manifest does not record the AB/BA/AB capture order')
+        try:
+            bridge_evidence.validate_order({f'{key[0]}{key[1]}': ends[key] for key in PAIR_ORDER})
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         recorded_utc = max(ends.values())
         paths = {key: entries[f'{key[0]}{key[1]}']['capture_path'] for key in PAIR_ORDER}
     else:

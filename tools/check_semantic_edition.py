@@ -27,6 +27,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from tools import bridge_evidence  # noqa: E402
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 
@@ -511,7 +514,7 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
 
 
 BRIDGE_SCHEMA = 'ds41f.performance-bridge.v1'
-BRIDGE_RUN_LABELS = ['A1', 'C1', 'C2', 'A2', 'A3', 'C3']
+BRIDGE_RUN_LABELS = bridge_evidence.RUN_LABELS
 CONFORMANCE_SCHEMA = 'ds41f.semantic-conformance.v1'
 
 
@@ -561,6 +564,11 @@ def _ledger_diff_problems(previous: dict[str, Any], ledger: dict[str, Any]) -> l
         for field in ARM_PAYLOAD_FIELDS:
             if old.get(field) != new.get(field):
                 problems.append(f'arm {aid} changed {field}; register a new arm instead')
+    for label, document in (('previous', previous), ('current', ledger)):
+        ids = [entry.get('id') for entry in (document.get('performance_series') or [])
+               if isinstance(entry, dict)]
+        if len(ids) != len(set(ids)):
+            problems.append(f'{label} performance_series ids are not unique')
     old_series = {entry.get('id'): entry for entry in (previous.get('performance_series') or [])
                   if isinstance(entry, dict) and isinstance(entry.get('id'), str)}
     new_series = {entry.get('id'): entry for entry in (ledger.get('performance_series') or [])
@@ -757,9 +765,7 @@ def _preserved_edition(root: Path, digest: str) -> dict[str, Any] | None:
     return None
 
 
-BRIDGE_CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
-                       '262144-continuation-1', '262144-continuation-2',
-                       '262144-continuation-3']
+BRIDGE_CASE_LABELS = bridge_evidence.CASE_LABELS
 BRIDGE_LONG_CONTEXT = ['32768-cold', '131072-cold']
 
 
@@ -837,6 +843,11 @@ def _raw_bridge_evidence(problems: list[str], receipt: dict[str, Any], receipt_p
     if not isinstance(manifest, dict) or manifest.get('schema') != 'ds41f.performance-bridge-raw.v1':
         problems.append('measured bridge raw manifest has an unexpected schema')
         return
+    try:
+        bridge_evidence.validate_order({entry['label']: entry['end_utc']
+                                        for entry in manifest.get('runs') or []})
+    except (KeyError, TypeError, ValueError) as exc:
+        problems.append(f'measured bridge raw manifest: {exc}')
     receipt_runs = {run.get('label'): run for run in (receipt.get('runs') or [])
                     if isinstance(run, dict)}
     documents = {}
@@ -852,6 +863,16 @@ def _raw_bridge_evidence(problems: list[str], receipt: dict[str, Any], receipt_p
             continue
         document = json.loads(data)
         documents[label] = document
+        arm = 'A' if str(label).startswith('A') else 'C'
+        record_entry = None
+        if record is not None:
+            record_entry = (record.get('arms') or {}).get(arm.lower())
+        try:
+            bridge_evidence.validate_run(document, arm,
+                                         str((record_entry or {}).get('venv', '')),
+                                         record_entry)
+        except ValueError as exc:
+            problems.append(f'raw run {label}: {exc}')
         run = receipt_runs.get(label)
         if run is None or run.get('sha256') != entry.get('json_sha256'):
             problems.append(f'raw run {label} differs from the receipt run hash')
@@ -1254,6 +1275,9 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
         for entry in series:
             if not isinstance(entry, dict) or not str(entry.get('id', '')).strip() or not str(entry.get('path', '')).strip():
                 problems.append('performance_series entry needs id and path')
+        series_ids = [entry.get('id') for entry in series if isinstance(entry, dict)]
+        if len(series_ids) != len(set(series_ids)):
+            problems.append('performance_series ids must be unique')
     bridge = ledger.get('bridge')
     if not isinstance(bridge, dict):
         problems.append('ledger bridge must be an object')

@@ -7,6 +7,7 @@ refusals for missing files, hash drift and identity drift, not only happy paths.
 from __future__ import annotations
 
 import copy
+import gzip
 import hashlib
 import json
 import shutil
@@ -20,6 +21,7 @@ from tools import check_semantic_conformance as conformance
 from tools import emit_seam_receipt
 from tools import record_admission_record
 from tools import check_semantic_edition as checker
+from tools import bridge_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
@@ -973,6 +975,62 @@ def test_new_adoption_requires_a_new_performance_series(edition, ledger):
         bad, edition, edition_sha256=checker.sha256_file(EDITION), previous_ledger=ledger)
     assert any('must add a performance series for the adopted arm' in problem
                for problem in problems)
+
+
+def test_duplicate_performance_series_id_is_rejected(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    first = bad['performance_series'][0]
+    bad['performance_series'].insert(1, dict(first, path='docs/duplicate-series.md'))
+    problems = checker.validate_ledger(bad, edition)
+    assert any('performance_series ids must be unique' in problem for problem in problems)
+
+
+def test_bridge_validator_rejects_a_failed_run():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    raw['status'] = 'FAIL'
+    with pytest.raises(ValueError, match='status is not PASS'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'], record['arms']['a'])
+
+
+def test_bridge_validator_rejects_a_wrong_capture_order():
+    manifest = json.loads((ROOT / 'docs/performance-bridge-20261204/raw/manifest.json').read_text())
+    ends = {entry['label']: entry['end_utc'] for entry in manifest['runs']}
+    ends['A1'], ends['A2'] = ends['A2'], ends['A1']
+    with pytest.raises(ValueError, match='AB/BA/AB'):
+        bridge_evidence.validate_order(ends)
+
+
+def test_bridge_validator_requires_the_run_installation_to_match():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    raw['installation'] = {'status': 'PASS', 'wheel_sha256': '0' * 64,
+                           'direct_url_sha256': record['arms']['a']['direct_url_sha256']}
+    with pytest.raises(ValueError, match='wheel differs'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'], record['arms']['a'])
+
+
+def test_ledger_bridge_rejects_a_wrong_capture_order(tmp_path, edition, ledger):
+    raw_copy = tmp_path / 'raw'
+    raw_copy.mkdir()
+    for archive in (ROOT / 'docs/performance-bridge-20261204/raw').glob('*.json.gz'):
+        (raw_copy / archive.name).write_bytes(archive.read_bytes())
+    manifest = json.loads((ROOT / 'docs/performance-bridge-20261204/raw/manifest.json').read_text())
+    entries = {entry['label']: entry for entry in manifest['runs']}
+    entries['A1']['end_utc'], entries['A2']['end_utc'] = entries['A2']['end_utc'], entries['A1']['end_utc']
+    (raw_copy / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+    def mutate(receipt):
+        receipt['raw_bundle'] = {'path': str(raw_copy / 'manifest.json'),
+                                 'sha256': checker.sha256_file(raw_copy / 'manifest.json')}
+    bad = _bridge_with_receipt_mutation(tmp_path, ledger, mutate)
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('AB/BA/AB' in problem for problem in problems)
 
 
 def test_new_arm_without_a_measured_bridge_is_rejected(edition, ledger):
