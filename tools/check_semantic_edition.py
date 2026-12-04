@@ -870,7 +870,7 @@ def _raw_bridge_evidence(problems: list[str], receipt: dict[str, Any], receipt_p
         try:
             bridge_evidence.validate_run(document, arm,
                                          str((record_entry or {}).get('venv', '')),
-                                         record_entry)
+                                         record_entry, entry.get('json_sha256'))
         except ValueError as exc:
             problems.append(f'raw run {label}: {exc}')
         run = receipt_runs.get(label)
@@ -881,6 +881,10 @@ def _raw_bridge_evidence(problems: list[str], receipt: dict[str, Any], receipt_p
     if set(documents) != set(BRIDGE_RUN_LABELS):
         problems.append('raw bundle does not contain the six bridge runs')
         return
+    try:
+        bridge_evidence.validate_set(documents)
+    except ValueError as exc:
+        problems.append(f'measured bridge run set: {exc}')
     if record is not None:
         for arm_key, labels in (('a', ['A1', 'A2', 'A3']), ('c', ['C1', 'C2', 'C3'])):
             entry = (record.get('arms') or {}).get(arm_key)

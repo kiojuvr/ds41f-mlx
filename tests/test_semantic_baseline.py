@@ -1014,6 +1014,45 @@ def test_bridge_validator_requires_the_run_installation_to_match():
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'], record['arms']['a'])
 
 
+def test_bridge_validator_requires_installation_for_new_runs():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    assert 'installation' not in raw
+    with pytest.raises(ValueError, match='not a listed legacy capture'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'],
+                                     record['arms']['a'], '0' * 64)
+
+
+def test_bridge_validator_requires_strictly_increasing_end_times():
+    labels = list(bridge_evidence.RUN_LABELS)
+    with pytest.raises(ValueError, match='UTC timestamp'):
+        bridge_evidence.validate_order({label: 'not-a-timestamp' for label in labels})
+    with pytest.raises(ValueError, match='strictly increase'):
+        bridge_evidence.validate_order({label: '2026-12-04T00:00:00Z' for label in labels})
+
+
+def test_bridge_set_validation_rejects_a_different_harness_or_request():
+    names = {'A1': 'arm-a-pair1b', 'A2': 'arm-a-pair2', 'A3': 'arm-a-pair3',
+             'C1': 'arm-c-pair1b', 'C2': 'arm-c-pair2', 'C3': 'arm-c-pair3'}
+    documents = {}
+    for label, name in names.items():
+        documents[label] = json.loads(gzip.decompress(
+            (ROOT / f'docs/performance-bridge-20261204/raw/{name}.json.gz').read_bytes()))
+    bridge_evidence.validate_set(documents)
+    bad_harness = copy.deepcopy(documents)
+    bad_harness['A1']['workload_script_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='benchmark harness'):
+        bridge_evidence.validate_set(bad_harness)
+    bad_request = copy.deepcopy(documents)
+    for case in bad_request['A1']['cases']:
+        if case['label'] == '8192-cold':
+            case['request_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='request bytes differ'):
+        bridge_evidence.validate_set(bad_request)
+
+
 def test_ledger_bridge_rejects_a_wrong_capture_order(tmp_path, edition, ledger):
     raw_copy = tmp_path / 'raw'
     raw_copy.mkdir()

@@ -7,7 +7,9 @@ accept evidence the aggregator would have rejected.
 """
 from __future__ import annotations
 
+import json
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
@@ -17,7 +19,8 @@ PAIR_ORDER = [('A', 1), ('C', 1), ('C', 2), ('A', 2), ('A', 3), ('C', 3)]
 
 
 def validate_run(document: Any, arm: str, venv: str,
-                 installation: dict[str, Any] | None = None) -> None:
+                 installation: dict[str, Any] | None = None,
+                 run_sha256: str | None = None) -> None:
     """Raise ValueError unless one run is a successful, complete bridge capture."""
     if not isinstance(document, dict):
         raise ValueError('run is not an object')
@@ -53,26 +56,74 @@ def validate_run(document: Any, arm: str, venv: str,
         elif trace.get('cached_tokens', 0) < 262000:
             raise ValueError(f'{label}: continuation did not reuse the prefix')
     if installation is not None:
+        legacy = installation.get('legacy_run_sha256') or []
         recorded = document.get('installation')
         if recorded is None:
-            if installation.get('legacy_runs') is not True:
-                raise ValueError('run has no installation record and the installation record is not marked legacy')
+            if not run_sha256 or run_sha256 not in legacy:
+                raise ValueError('run has no installation record and is not a listed legacy capture')
             return
+        if run_sha256 and run_sha256 in legacy:
+            raise ValueError('a run with an installation record cannot be a legacy capture')
         if not isinstance(recorded, dict) or recorded.get('status') != 'PASS':
             raise ValueError('run installation status is not PASS')
         if recorded.get('wheel_sha256') != installation.get('wheel_sha256'):
             raise ValueError('run installation wheel differs from the installation record')
         if recorded.get('direct_url_sha256') != installation.get('direct_url_sha256'):
             raise ValueError('run installation direct_url differs from the installation record')
-        if installation.get('legacy_runs') is True:
-            raise ValueError('a run with an installation record cannot use a legacy installation record')
 
 
 def validate_order(end_utc_by_label: dict[str, str]) -> None:
-    """Raise ValueError unless the capture order is A1 < C1 < C2 < A2 < A3 < C3."""
+    """Require strictly increasing UTC end times in the AB/BA/AB run order."""
     missing = set(RUN_LABELS) - set(end_utc_by_label)
     if missing:
         raise ValueError(f'missing run times: {sorted(missing)}')
-    order = sorted(RUN_LABELS, key=lambda label: end_utc_by_label[label])
-    if order != RUN_LABELS:
-        raise ValueError(f'runs are not in the AB/BA/AB capture order: {order}')
+    parsed = {}
+    for label in RUN_LABELS:
+        value = end_utc_by_label[label]
+        try:
+            parsed[label] = datetime.strptime(str(value), '%Y-%m-%dT%H:%M:%SZ').replace(
+                tzinfo=timezone.utc)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'{label}: end time is not a UTC timestamp') from exc
+    for previous, current in zip(RUN_LABELS, RUN_LABELS[1:]):
+        if not parsed[previous] < parsed[current]:
+            raise ValueError('runs are not in the AB/BA/AB capture order '
+                             '(end times must strictly increase)')
+
+
+def validate_set(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Validate the six runs as one campaign and return each arm's identity/deps."""
+    missing = set(RUN_LABELS) - set(documents)
+    if missing:
+        raise ValueError(f'missing runs: {sorted(missing)}')
+    harness = {documents[label].get('workload_script_sha256') for label in RUN_LABELS}
+    if len(harness) != 1:
+        raise ValueError('runs disagree on the benchmark harness')
+    platform = {(documents[label].get('macos'), documents[label].get('python'))
+                for label in RUN_LABELS}
+    if len(platform) != 1:
+        raise ValueError('runs disagree on the host platform')
+    for label in CASE_LABELS:
+        if not label.endswith('-cold'):
+            continue
+        requests = set()
+        for run_label in RUN_LABELS:
+            case = next((item for item in documents[run_label].get('cases') or []
+                         if item.get('label') == label), None)
+            if case is None:
+                raise ValueError(f'{run_label}: missing {label}')
+            requests.add(json.dumps(case.get('request_sha256')))
+        if len(requests) != 1:
+            raise ValueError(f'{label}: request bytes differ between runs')
+    arms = {}
+    for key, prefix in (('a', 'A'), ('c', 'C')):
+        docs = [documents[f'{prefix}{index}'] for index in (1, 2, 3)]
+        identities = {doc.get('identity', {}).get('identity_sha256') for doc in docs}
+        dependencies = {json.dumps(doc.get('dependencies', {}), sort_keys=True) for doc in docs}
+        if len(identities) != 1:
+            raise ValueError(f'arm {prefix} runs disagree on the execution identity')
+        if len(dependencies) != 1:
+            raise ValueError(f'arm {prefix} runs disagree on dependencies')
+        arms[key] = {'identity_sha256': next(iter(identities)),
+                     'dependencies': json.loads(next(iter(dependencies)))}
+    return arms

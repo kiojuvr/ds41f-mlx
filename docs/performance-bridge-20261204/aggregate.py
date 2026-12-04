@@ -56,7 +56,7 @@ def require(condition: bool, message: str) -> None:
 def load(path: Path, arm: str, venv: str, installation: dict) -> dict:
     document = json.loads(path.read_text())
     try:
-        bridge_evidence.validate_run(document, arm, venv, installation)
+        bridge_evidence.validate_run(document, arm, venv, installation, sha256(path))
     except ValueError as exc:
         raise SystemExit(f'{path}: {exc}') from exc
     return document
@@ -114,28 +114,12 @@ def main() -> int:
         documents[key] = load(path, arm, args.arm_a_venv if arm == 'A' else args.arm_c_venv,
                               installation_arms[arm.lower()])
 
-    all_documents = list(documents.values())
-    arm_identity = {}
-    for arm in ('A', 'C'):
-        arm_docs = [documents[(arm, index)] for index in (1, 2, 3)]
-        identities = {doc['identity']['identity_sha256'] for doc in arm_docs}
-        dependencies = {json.dumps(doc['dependencies'], sort_keys=True) for doc in arm_docs}
-        require(len(identities) == 1, f'arm {arm} runs disagree on the execution identity')
-        require(len(dependencies) == 1, f'arm {arm} runs disagree on dependencies')
-        arm_identity[arm] = identities.pop()
-    for field, extract in (
-            ('harness', lambda d: d['workload_script_sha256']),
-            ('platform', lambda d: (d['macos'], d['python']))):
-        distinct = {json.dumps(extract(d), sort_keys=True) for d in all_documents}
-        require(len(distinct) == 1, f'runs disagree on {field}')
-    for label in CASE_LABELS:
-        if not label.endswith('-cold'):
-            # Retained-prefix continuations are built from each run's own stochastic
-            # output, so their request bytes are expected to differ.
-            continue
-        requests = {json.dumps(next(c for c in d['cases'] if c['label'] == label)['request_sha256'])
-                    for d in all_documents}
-        require(len(requests) == 1, f'{label}: request bytes differ between runs')
+    try:
+        arms = bridge_evidence.validate_set(
+            {f'{arm}{index}': documents[(arm, index)] for arm, index in PAIR_ORDER})
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    arm_identity = {'A': arms['a']['identity_sha256'], 'C': arms['c']['identity_sha256']}
 
     digests = {key: sha256(runs[key]) for key in runs}
     require(len(set(digests.values())) == len(digests),
@@ -223,8 +207,8 @@ def main() -> int:
             'path': str(args.raw_manifest),
             'sha256': sha256(args.raw_manifest),
         } if args.raw_manifest else None),
-        'harness_sha256': all_documents[0]['workload_script_sha256'],
-        'platform': {'macos': all_documents[0]['macos'], 'python': all_documents[0]['python']},
+        'harness_sha256': documents[('A', 1)]['workload_script_sha256'],
+        'platform': {'macos': documents[('A', 1)]['macos'], 'python': documents[('A', 1)]['python']},
         'runs': [],
         'cases': {},
         'guardrails': {},
