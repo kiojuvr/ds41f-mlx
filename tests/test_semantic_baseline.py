@@ -1020,9 +1020,52 @@ def test_bridge_validator_requires_installation_for_new_runs():
     record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
                          'installation-wheels.json').read_text())
     assert 'installation' not in raw
-    with pytest.raises(ValueError, match='not a listed legacy capture'):
+    with pytest.raises(ValueError, match='not a fixed legacy capture'):
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'],
                                      record['arms']['a'], '0' * 64)
+
+
+def test_bridge_validator_rejects_a_self_declared_legacy_run():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    entry = dict(record['arms']['a'])
+    entry['legacy_run_sha256'] = ['0' * 64]
+    with pytest.raises(ValueError, match='not a fixed legacy capture'):
+        bridge_evidence.validate_run(raw, 'A', entry['venv'], entry, '0' * 64)
+
+
+def test_bridge_validator_rejects_a_cached_cold_case():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    case = next(item for item in raw['cases'] if item['label'] == '8192-cold')
+    case['state'] = 'paired continuation'
+    case['trace']['cached_tokens'] = 300000
+    with pytest.raises(ValueError, match='state is not'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'],
+                                     record['arms']['a'], record['arms']['a']['run_sha256'][0])
+
+
+def test_bridge_set_validation_requires_metadata():
+    names = {'A1': 'arm-a-pair1b', 'A2': 'arm-a-pair2', 'A3': 'arm-a-pair3',
+             'C1': 'arm-c-pair1b', 'C2': 'arm-c-pair2', 'C3': 'arm-c-pair3'}
+    documents = {}
+    for label, name in names.items():
+        documents[label] = json.loads(gzip.decompress(
+            (ROOT / f'docs/performance-bridge-20261204/raw/{name}.json.gz').read_bytes()))
+    missing_harness = copy.deepcopy(documents)
+    for document in missing_harness.values():
+        document.pop('workload_script_sha256', None)
+    with pytest.raises(ValueError, match='harness SHA-256 is missing'):
+        bridge_evidence.validate_set(missing_harness)
+    missing_dependencies = copy.deepcopy(documents)
+    for document in missing_dependencies.values():
+        document.pop('dependencies', None)
+    with pytest.raises(ValueError, match='dependencies are missing'):
+        bridge_evidence.validate_set(missing_dependencies)
 
 
 def test_bridge_validator_requires_strictly_increasing_end_times():

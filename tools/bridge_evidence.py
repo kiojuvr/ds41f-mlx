@@ -9,9 +9,19 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timezone
 from typing import Any
 
+SHA = re.compile(r'[0-9a-f]{64}')
+LEGACY_RUNS = {
+    '9cfbf2c770f79dabfdffa34fa2e80b0948def62824ecb0ec7f52f23482695b78': ('A', '2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6'),
+    '54fbc244c6950faa5e65452d66f56f55481f2891680710de602a3573153d6319': ('A', '2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6'),
+    '96a8b054d2326c1ef3877e0e0bf8f3717e402a4ddc2cd01f79a51a0ed1390665': ('A', '2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6'),
+    '8413daa164f94191681cdf4df224ba7aa307a6289cf7a4948c3e0ba79465a823': ('C', 'd6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad'),
+    'a4262d40087b7194c451077c18e13fdfb3ed5bd5f2d33afbd8fc5ca96473efd7': ('C', 'd6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad'),
+    '2d319516463bab362cb989c8064d4deeff953ec25e24fb829d58b873ca626184': ('C', 'd6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad'),
+}
 CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
                '262144-continuation-1', '262144-continuation-2', '262144-continuation-3']
 RUN_LABELS = ['A1', 'C1', 'C2', 'A2', 'A3', 'C3']
@@ -38,6 +48,9 @@ def validate_run(document: Any, arm: str, venv: str,
         raise ValueError('run does not contain the seven required cases in order')
     for case in cases:
         label = case['label']
+        expected_state = 'cold' if label.endswith('-cold') else 'paired continuation'
+        if case.get('state') != expected_state:
+            raise ValueError(f'{label}: state is not {expected_state!r}')
         derived, trace = case.get('derived') or {}, case.get('trace') or {}
         if derived.get('generated_tokens') != 256:
             raise ValueError(f'{label}: run did not generate 256 tokens')
@@ -50,20 +63,24 @@ def validate_run(document: Any, arm: str, venv: str,
         peak = case.get('mlx_process_cumulative_peak_bytes')
         if not isinstance(peak, int) or peak <= 0:
             raise ValueError(f'{label}: run peak memory is missing')
-        if case.get('state') == 'cold':
+        if expected_state == 'cold':
             if trace.get('cached_tokens') != 0:
                 raise ValueError(f'{label}: cold run had cached tokens')
-        elif trace.get('cached_tokens', 0) < 262000:
-            raise ValueError(f'{label}: continuation did not reuse the prefix')
+        else:
+            if trace.get('cached_tokens', 0) < 262000:
+                raise ValueError(f'{label}: continuation did not reuse the prefix')
+            if trace.get('remaining_suffix_tokens', 1024) >= 1024:
+                raise ValueError(f'{label}: continuation retained too much suffix')
     if installation is not None:
-        legacy = installation.get('legacy_run_sha256') or []
         recorded = document.get('installation')
         if recorded is None:
-            if not run_sha256 or run_sha256 not in legacy:
-                raise ValueError('run has no installation record and is not a listed legacy capture')
+            legacy = LEGACY_RUNS.get(str(run_sha256))
+            if (legacy is None or legacy[0] != arm
+                    or installation.get('wheel_sha256') != legacy[1]):
+                raise ValueError('run has no installation record and is not a fixed legacy capture')
             return
-        if run_sha256 and run_sha256 in legacy:
-            raise ValueError('a run with an installation record cannot be a legacy capture')
+        if run_sha256 in LEGACY_RUNS:
+            raise ValueError('a run with an installation record cannot be a fixed legacy capture')
         if not isinstance(recorded, dict) or recorded.get('status') != 'PASS':
             raise ValueError('run installation status is not PASS')
         if recorded.get('wheel_sha256') != installation.get('wheel_sha256'):
@@ -96,6 +113,24 @@ def validate_set(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, An
     missing = set(RUN_LABELS) - set(documents)
     if missing:
         raise ValueError(f'missing runs: {sorted(missing)}')
+    for label in RUN_LABELS:
+        document = documents[label]
+        if not isinstance(document, dict):
+            raise ValueError(f'{label}: run is not an object')
+        harness_sha = document.get('workload_script_sha256')
+        if not isinstance(harness_sha, str) or not SHA.fullmatch(harness_sha):
+            raise ValueError(f'{label}: harness SHA-256 is missing or malformed')
+        if not isinstance(document.get('macos'), str) or not document['macos'].strip():
+            raise ValueError(f'{label}: macOS version is missing')
+        if not isinstance(document.get('python'), str) or not document['python'].strip():
+            raise ValueError(f'{label}: Python version is missing')
+        identity = document.get('identity')
+        if not isinstance(identity, dict) or not isinstance(identity.get('identity_sha256'), str) \
+                or not SHA.fullmatch(identity['identity_sha256']):
+            raise ValueError(f'{label}: execution identity is missing or malformed')
+        dependencies = document.get('dependencies')
+        if not isinstance(dependencies, dict) or not dependencies:
+            raise ValueError(f'{label}: dependencies are missing')
     harness = {documents[label].get('workload_script_sha256') for label in RUN_LABELS}
     if len(harness) != 1:
         raise ValueError('runs disagree on the benchmark harness')
@@ -112,7 +147,10 @@ def validate_set(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, An
                          if item.get('label') == label), None)
             if case is None:
                 raise ValueError(f'{run_label}: missing {label}')
-            requests.add(json.dumps(case.get('request_sha256')))
+            request_sha = case.get('request_sha256')
+            if not isinstance(request_sha, str) or not SHA.fullmatch(request_sha):
+                raise ValueError(f'{run_label}: {label} request SHA-256 is missing or malformed')
+            requests.add(request_sha)
         if len(requests) != 1:
             raise ValueError(f'{label}: request bytes differ between runs')
     arms = {}
