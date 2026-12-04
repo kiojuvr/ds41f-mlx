@@ -74,6 +74,7 @@ def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path) ->
             'sha256': sha256_file(receipt),
         },
         'captured_deploy_dir': str(deploy_dir),
+        'captured_repo_root': str(ROOT),
         'rebased_input': {
             'bundle': 'input.json',
             'captured': 'input.captured.json',
@@ -118,8 +119,15 @@ def main() -> int:
     args = parser.parse_args()
     deploy_dir = Path(args.deploy_dir)
     target = Path(args.bundle_dir).resolve()
-    if target.exists() and not args.force:
-        raise SystemExit(f'refusing to replace existing bundle {target}; pass --force explicitly')
+    if target.exists():
+        if not args.force:
+            raise SystemExit(f'refusing to replace existing bundle {target}; pass --force explicitly')
+        try:
+            existing = json.loads((target / 'manifest.json').read_text())
+        except (OSError, json.JSONDecodeError):
+            raise SystemExit(f'refusing --force on {target}: no readable candidate evidence manifest')
+        if existing.get('schema') != 'ds41f.candidate-evidence-bundle.v1':
+            raise SystemExit(f'refusing --force on {target}: not a candidate evidence bundle')
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='candidate-evidence-', dir=target.parent) as tmp:
         staging = Path(tmp) / 'bundle'

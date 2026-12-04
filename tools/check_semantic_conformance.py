@@ -52,6 +52,7 @@ def _load_path_map(manifest_path: Path) -> dict[str, str]:
     """Build captured-path -> bundle-copy from a candidate evidence manifest."""
     manifest_path = manifest_path.resolve()
     document = json.loads(manifest_path.read_text())
+    captured_root = Path(document.get('captured_repo_root') or ROOT)
     mapping: dict[str, str] = {}
     for entry in document.get('files') or []:
         if not isinstance(entry, dict):
@@ -60,10 +61,11 @@ def _load_path_map(manifest_path: Path) -> dict[str, str]:
         if isinstance(source, str) and isinstance(bundle, str):
             target = str((manifest_path.parent / bundle).resolve())
             mapping[source] = target
-            try:
-                mapping[Path(source).relative_to(ROOT).as_posix()] = target
-            except ValueError:
-                pass
+            for root in (ROOT, captured_root):
+                try:
+                    mapping[Path(source).relative_to(root).as_posix()] = target
+                except ValueError:
+                    pass
     return mapping
 
 
@@ -265,6 +267,21 @@ def _pytest_junit_errors(path: Path, node: str, status: Any, exit_code: Any,
     return problems
 
 
+def _ends_with_repo_path(stored: Any, registered: str) -> bool:
+    """Match a captured absolute path to a repo-relative identifier.
+
+    A relocated checkout stores the old absolute consumer/fixture path; the path
+    suffix is the repo-relative identifier, and the relocated bytes are bound by
+    the pinned hash separately.
+    """
+    if not isinstance(stored, str) or not registered:
+        return False
+    stored_parts = Path(stored).parts
+    registered_parts = Path(registered).parts
+    return (len(stored_parts) >= len(registered_parts)
+            and stored_parts[-len(registered_parts):] == registered_parts)
+
+
 def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any],
                         admission_source: dict[str, Any] | None = None) -> list[str]:
     """Validate a common-gate result against its seam, kind and registered consumer."""
@@ -293,8 +310,8 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
             return problems
         expected_consumer = (ROOT / consumer).resolve()
         stored = detail.get('consumer')
-        if not isinstance(stored, str) or Path(stored).resolve() != expected_consumer:
-            problems.append(f'common gate consumer {stored!r} is not {str(expected_consumer)!r}')
+        if not _ends_with_repo_path(stored, consumer):
+            problems.append(f'common gate consumer {stored!r} is not the registered {consumer!r}')
         consumer_origin = detail.get('consumer_origin')
         consumer_site = detail.get('consumer_site')
         if not isinstance(consumer_origin, str) or not isinstance(consumer_site, str) or not consumer_origin.startswith(consumer_site):
@@ -303,8 +320,8 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
         fixture_sha256 = seam.get('fixture_sha256')
         if fixture:
             expected_fixture = (ROOT / fixture).resolve()
-            if not isinstance(detail.get('fixture'), str) or Path(detail['fixture']).resolve() != expected_fixture:
-                problems.append(f'common gate fixture {detail.get("fixture")!r} is not {str(expected_fixture)!r}')
+            if not _ends_with_repo_path(detail.get('fixture'), fixture):
+                problems.append(f'common gate fixture {detail.get("fixture")!r} is not the registered {fixture!r}')
             if detail.get('fixture_sha256') != fixture_sha256:
                 problems.append('common gate fixture hash differs from the edition')
             if not expected_fixture.exists() or edition_checker.sha256_file(expected_fixture) != fixture_sha256:
@@ -643,7 +660,7 @@ def _load_seam_receipts(
                                         fixture_sha256 = seams[sid].get('fixture_sha256')
                                         if fixture:
                                             expected_fixture = (ROOT / fixture).resolve()
-                                            if Path(str(raw_document.get('fixture'))).resolve() != expected_fixture:
+                                            if not _ends_with_repo_path(raw_document.get('fixture'), fixture):
                                                 problems.append(f'{label}: projection fixture differs from the edition')
                                             if raw_document.get('fixture_sha256') != fixture_sha256:
                                                 problems.append(f'{label}: projection fixture hash differs from the edition')

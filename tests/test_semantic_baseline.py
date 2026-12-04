@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -360,6 +361,62 @@ def test_bundler_builds_in_a_temporary_directory(tmp_path):
     assert manifest['path_map']['rule']
     for entry in manifest['files']:
         assert _sha(target / entry['bundle']) == entry['sha256'], entry['bundle']
+
+
+def test_bundler_force_only_replaces_a_valid_bundle(tmp_path):
+    deploy = ROOT / '.deploy/candidate-7a0ecbc'
+    fake = tmp_path / 'fake'
+    fake.mkdir()
+    sentinel = fake / 'keep.txt'
+    sentinel.write_text('keep')
+    refused = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(deploy), '--bundle-dir', str(fake), '--force'],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert refused.returncode != 0
+    assert sentinel.read_text() == 'keep'
+    valid = tmp_path / 'valid'
+    first = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(deploy), '--bundle-dir', str(valid)],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert first.returncode == 0, (first.stdout[-2000:], first.stderr[-2000:])
+    second = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(deploy), '--bundle-dir', str(valid), '--force'],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert second.returncode == 0, (second.stdout[-2000:], second.stderr[-2000:])
+
+
+def test_candidate_evidence_bundle_verifies_from_a_relocated_checkout(tmp_path):
+    edition_document = json.loads(EDITION.read_text())
+    relocated = tmp_path / 'relocated'
+    ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
+    for name in ('tools', 'ds41f_mlx', 'docs', 'release'):
+        shutil.copytree(ROOT / name, relocated / name, ignore=ignore)
+    (relocated / 'third_party/mtp').mkdir(parents=True, exist_ok=True)
+    for name in ('normal-local.json', 'requirements-normal-local.lock'):
+        source = ROOT / 'third_party/mtp' / name
+        if source.exists():
+            shutil.copy2(source, relocated / 'third_party/mtp' / name)
+    for member in edition_document['fixture_family']['members']:
+        source = ROOT / member['fixture']
+        target = relocated / member['fixture']
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    bundle = relocated / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
+    out = tmp_path / 'relocated-conformance.json'
+    completed = subprocess.run(
+        [sys.executable, str(relocated / 'tools/check_semantic_conformance.py'),
+         '--edition', str(relocated / 'docs/semantic-edition/flash-1017-sem-v1.json'),
+         '--input', str(bundle / 'input.json'),
+         '--path-map', str(bundle / 'manifest.json'),
+         '--receipt-root', str(relocated), '--evidence-root', str(relocated), '--out', str(out)],
+        cwd=relocated, capture_output=True, text=True, timeout=900)
+    assert completed.returncode == 0, (completed.stdout[-4000:], completed.stderr[-4000:])
+    document = json.loads(out.read_text())
+    assert document['verdict'] == 'conforms'
+    assert document['adoption_eligible'] is True
 
 
 def test_runtime_seam_references_the_1017_fixture(edition):
