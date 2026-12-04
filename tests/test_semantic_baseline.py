@@ -1121,6 +1121,20 @@ def test_bridge_validator_requires_the_response_usage():
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
 
 
+def test_bridge_validator_requires_both_offset_arrays():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    case = next(item for item in raw['cases'] if item['label'] == '8192-cold')
+    del case['trace']['dspark_offsets']
+    with pytest.raises(ValueError, match='D-Spark offsets are missing'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+    case['trace']['dspark_offsets'] = []
+    with pytest.raises(ValueError, match='D-Spark offsets are missing'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+
+
 def test_bridge_validator_requires_published_stochastic_runs():
     raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
                                       'arm-a-pair1b.json.gz').read_bytes()))
@@ -1140,6 +1154,20 @@ def test_bridge_validator_requires_published_stochastic_runs():
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
 
 
+def test_bridge_validator_accepts_an_install_record_digest():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    entry = dict(record['arms']['a'], wheel_digest_source='install-record')
+    raw['installation'] = {'status': 'PASS', 'wheel_sha256': entry['wheel_sha256'],
+                           'direct_url_sha256': entry['direct_url_sha256'],
+                           'installed_record_sha256': entry['installed_record_sha256'],
+                           'wheel_digest_source': 'install-record',
+                           'wheel_record_matches': True}
+    bridge_evidence.validate_run(raw, 'A', entry['venv'], entry)
+
+
 def test_bridge_validator_requires_the_install_time_wheel_digest():
     raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
                                       'arm-a-pair1b.json.gz').read_bytes()))
@@ -1150,7 +1178,7 @@ def test_bridge_validator_requires_the_install_time_wheel_digest():
                            'direct_url_sha256': entry['direct_url_sha256'],
                            'installed_record_sha256': entry['installed_record_sha256'],
                            'wheel_digest_source': 'direct_url', 'wheel_record_matches': True}
-    with pytest.raises(ValueError, match='install-time direct_url digest'):
+    with pytest.raises(ValueError, match='install-time digest'):
         bridge_evidence.validate_run(raw, 'A', entry['venv'], entry, '0' * 64)
 
 

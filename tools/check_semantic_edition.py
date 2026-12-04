@@ -896,9 +896,11 @@ def _raw_bridge_evidence(problems: list[str], receipt: dict[str, Any], receipt_p
                 continue
             if entry.get('wheel_sha256') != arm.get('wheel_sha256'):
                 problems.append(f'installation record arm {arm_key} wheel differs from the receipt')
-            if entry.get('identity_sha256') != arm.get('identity_sha256'):
+            if entry.get('identity_sha256') is not None \
+                    and entry.get('identity_sha256') != arm.get('identity_sha256'):
                 problems.append(f'installation record arm {arm_key} identity differs from the receipt')
-            if entry.get('run_sha256') != [receipt_runs[label].get('sha256') for label in labels]:
+            if entry.get('run_sha256') is not None \
+                    and entry.get('run_sha256') != [receipt_runs[label].get('sha256') for label in labels]:
                 problems.append(f'installation record arm {arm_key} run hashes differ from the receipt')
             installed = str(entry.get('installed_module', ''))
             venv = str(entry.get('venv', '')).rstrip('/') + '/'

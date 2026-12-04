@@ -130,10 +130,11 @@ def main() -> int:
         require(isinstance(entry, dict), f'installation record arm {arm} is missing')
         wheel = str(entry.get('wheel_sha256', '')).strip()
         require(SHA.fullmatch(wheel) is not None, f'installation record arm {arm} wheel is not 64-hex')
-        require(entry.get('identity_sha256') == arm_identity[arm],
+        require(entry.get('identity_sha256') is None
+                or entry.get('identity_sha256') == arm_identity[arm],
                 f'installation record arm {arm} identity differs from the runs')
         expected_runs = [digests[(arm, index)] for index in (1, 2, 3)]
-        require(entry.get('run_sha256') == expected_runs,
+        require(entry.get('run_sha256') is None or entry.get('run_sha256') == expected_runs,
                 f'installation record arm {arm} run hashes differ from the measured runs')
         installed = str(entry.get('installed_module', '')).strip()
         require(installed.startswith(str(entry.get('venv', '')).rstrip('/') + '/'),

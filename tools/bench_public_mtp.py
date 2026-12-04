@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import platform
 import subprocess
+import sys
 import time
 import zipfile
 
@@ -18,6 +19,8 @@ import zipfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--installation-record', type=Path, default=None,
+                        help='tracked install-time record written by record_install_wheel.py')
     args = parser.parse_args()
     from fastapi.testclient import TestClient
     import mlx.core as mx
@@ -33,7 +36,7 @@ def main():
     tokenizer = load_v41_tokenizer(cfg.recipe_path)
 
     def installation_record():
-        """Identify the measured wheel from the installed distribution record."""
+        """Verify the measured wheel against the install-time record or direct_url digest."""
         try:
             distribution = metadata.distribution('ds41f-mlx')
             dist_info = Path(distribution._path)
@@ -43,42 +46,9 @@ def main():
         except Exception:  # missing/unknown installation record
             return {'status': 'unavailable'}
         url = str(document.get('url', ''))
-        wheel = url[7:] if url.startswith('file://') else None
-        archive = document.get('archive_info') if isinstance(document.get('archive_info'), dict) else {}
-        install_hash = archive.get('hash')
-        if isinstance(install_hash, str) and install_hash.startswith('sha256='):
-            install_hash = install_hash.split('=', 1)[1]
-        elif isinstance(archive.get('hashes'), dict):
-            install_hash = archive['hashes'].get('sha256')
-        if not isinstance(install_hash, str) or len(install_hash) != 64 or any(
-                char not in '0123456789abcdef' for char in install_hash):
-            install_hash = None
-        result = {'status': 'wheel_unverifiable', 'version': distribution.version,
-                  'dist_info': str(dist_info), 'direct_url': str(direct),
-                  'direct_url_sha256': hashlib.sha256(direct.read_bytes()).hexdigest(),
-                  'installed_record_sha256': hashlib.sha256(installed_record).hexdigest(),
-                  'wheel': wheel, 'wheel_sha256': install_hash,
-                  'wheel_digest_source': 'direct_url' if install_hash else 'unavailable',
-                  'current_file_sha256': None, 'wheel_record_matches': False}
-        if not wheel or not Path(wheel).exists():
-            result['status'] = 'wheel_missing'
-            return result
-        current = hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
-        result['current_file_sha256'] = current
-        if install_hash is None:
-            return result
-        if current != install_hash:
-            result['status'] = 'wheel_mismatch'
-            return result
-        result['status'] = 'PASS'
-        try:
-            with zipfile.ZipFile(wheel) as archive:
-                entry = next(name for name in archive.namelist()
-                             if name.endswith('/RECORD') and 'ds41f_mlx-0.23.0.dist-info' in name)
-                wheel_record = archive.read(entry)
-        except (OSError, StopIteration, zipfile.BadZipFile):
-            result['status'] = 'wheel_mismatch'
-            return result
+        wheel = Path(url[7:]).resolve() if url.startswith('file://') else None
+        direct_sha = hashlib.sha256(direct.read_bytes()).hexdigest()
+        installed_sha = hashlib.sha256(installed_record).hexdigest()
 
         def parse(blob):
             entries = {}
@@ -88,11 +58,86 @@ def main():
                     entries[parts[0]] = parts[1]
             return entries
 
-        installed = parse(installed_record)
-        built = parse(wheel_record)
-        # Supplementary payload check: the install-time wheel SHA is primary.
-        result['wheel_record_matches'] = all(installed.get(name) == digest
-                                             for name, digest in built.items() if digest)
+        current = None
+        record_matches = False
+        if wheel is not None and wheel.is_file():
+            current = hashlib.sha256(wheel.read_bytes()).hexdigest()
+            try:
+                with zipfile.ZipFile(wheel) as archive:
+                    name = next(item for item in archive.namelist()
+                                if item.endswith('/RECORD') and 'ds41f_mlx-' in item)
+                    built = parse(archive.read(name))
+                installed = parse(installed_record)
+                # Supplementary: the install-time SHA is the wheel identity.
+                record_matches = all(installed.get(key) == digest
+                                     for key, digest in built.items() if digest)
+            except (OSError, StopIteration, zipfile.BadZipFile):
+                record_matches = False
+        result = {'status': 'wheel_unverifiable', 'version': distribution.version,
+                  'dist_info': str(dist_info), 'direct_url': str(direct),
+                  'direct_url_sha256': direct_sha,
+                  'installed_record_sha256': installed_sha,
+                  'wheel': str(wheel) if wheel else None, 'wheel_sha256': None,
+                  'wheel_digest_source': 'unavailable', 'current_file_sha256': current,
+                  'wheel_record_matches': record_matches}
+
+        def malformed(value):
+            return (not isinstance(value, str) or len(value) != 64
+                    or any(char not in '0123456789abcdef' for char in value))
+
+        if args.installation_record is not None:
+            try:
+                record = json.loads(args.installation_record.read_text())
+            except (OSError, json.JSONDecodeError):
+                result['status'] = 'record_unreadable'
+                return result
+            if record.get('schema') != 'ds41f.bridge-installation-wheels.v1':
+                result['status'] = 'record_mismatch'
+                return result
+            entry = None
+            for candidate in (record.get('arms') or {}).values():
+                if isinstance(candidate, dict) and str(candidate.get('venv', '')).rstrip('/') == str(sys.prefix).rstrip('/'):
+                    entry = candidate
+                    break
+            if entry is None:
+                result['status'] = 'record_mismatch'
+                return result
+            result['installation_record'] = {
+                'path': str(args.installation_record),
+                'sha256': hashlib.sha256(args.installation_record.read_bytes()).hexdigest()}
+            if entry.get('wheel_digest_source') not in ('install-record', 'direct_url'):
+                result['status'] = 'wheel_unverifiable'
+                return result
+            result['wheel_digest_source'] = entry['wheel_digest_source']
+            result['wheel_sha256'] = entry.get('wheel_sha256')
+            result['wheel'] = entry.get('wheel')
+            if (malformed(entry.get('wheel_sha256')) or current != entry['wheel_sha256']
+                    or malformed(entry.get('direct_url_sha256'))
+                    or entry['direct_url_sha256'] != direct_sha
+                    or malformed(entry.get('installed_record_sha256'))
+                    or entry['installed_record_sha256'] != installed_sha
+                    or (entry.get('installed_module')
+                        and Path(entry['installed_module']).resolve() != Path(ds41f_mlx.__file__).resolve())
+                    or (entry.get('wheel') and Path(entry['wheel']).resolve() != wheel)):
+                result['status'] = 'wheel_mismatch'
+                return result
+            result['status'] = 'PASS'
+            return result
+
+        archive = document.get('archive_info') if isinstance(document.get('archive_info'), dict) else {}
+        install_hash = archive.get('hash')
+        if isinstance(install_hash, str) and install_hash.startswith('sha256='):
+            install_hash = install_hash.split('=', 1)[1]
+        elif isinstance(archive.get('hashes'), dict):
+            install_hash = archive['hashes'].get('sha256')
+        if malformed(install_hash):
+            return result
+        result['wheel_digest_source'] = 'direct_url'
+        result['wheel_sha256'] = install_hash
+        if current != install_hash:
+            result['status'] = 'wheel_mismatch'
+            return result
+        result['status'] = 'PASS'
         return result
 
     receipt = dict(schema='ds41f.public-mtp-benchmark.v1', identity=identity,

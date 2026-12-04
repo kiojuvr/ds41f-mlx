@@ -105,9 +105,14 @@ def validate_run(document: Any, arm: str, venv: str,
             raise ValueError(f'{label}: run was not stochastically sampled')
         if trace.get('prompt_replay') != 0 or trace.get('full_cache_repack') != 0:
             raise ValueError(f'{label}: run replayed or repacked the prompt cache')
-        offsets = set(trace.get('target_offsets') or []) | set(trace.get('dspark_offsets') or [])
-        if offsets != {trace.get('canonical_frontier')}:
-            raise ValueError(f'{label}: target/dspark offsets do not meet at the canonical frontier')
+        target_offsets = trace.get('target_offsets')
+        dspark_offsets = trace.get('dspark_offsets')
+        if (not isinstance(target_offsets, list) or not target_offsets
+                or not isinstance(dspark_offsets, list) or not dspark_offsets):
+            raise ValueError(f'{label}: target or D-Spark offsets are missing')
+        frontier = trace.get('canonical_frontier')
+        if set(target_offsets) != {frontier} or set(dspark_offsets) != {frontier}:
+            raise ValueError(f'{label}: target and D-Spark offsets do not each meet at the canonical frontier')
     if installation is not None:
         for key in ('wheel_sha256', 'direct_url_sha256', 'installed_record_sha256'):
             if not isinstance(installation.get(key), str) or not SHA.fullmatch(installation[key]):
@@ -121,12 +126,12 @@ def validate_run(document: Any, arm: str, venv: str,
             return
         if run_sha256 in LEGACY_RUNS:
             raise ValueError('a run with an installation record cannot be a fixed legacy capture')
-        if installation.get('wheel_digest_source') != 'direct_url':
-            raise ValueError('installation wheel digest is not the install-time direct_url digest')
+        if installation.get('wheel_digest_source') not in ('direct_url', 'install-record'):
+            raise ValueError('installation wheel digest is not an install-time digest')
         if not isinstance(recorded, dict) or recorded.get('status') != 'PASS':
             raise ValueError('run installation status is not PASS')
-        if recorded.get('wheel_digest_source') != 'direct_url':
-            raise ValueError('run wheel digest is not the install-time direct_url digest')
+        if recorded.get('wheel_digest_source') not in ('direct_url', 'install-record'):
+            raise ValueError('run wheel digest is not an install-time digest')
         for key in ('wheel_sha256', 'direct_url_sha256', 'installed_record_sha256'):
             if not isinstance(recorded.get(key), str) or not SHA.fullmatch(recorded[key]):
                 raise ValueError(f'run installation {key} is missing or malformed')

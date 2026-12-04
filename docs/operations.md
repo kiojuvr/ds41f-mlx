@@ -499,6 +499,24 @@ recipe tokenizer and official external checkpoint, not source archives or scratc
 Stop the runtime before installation or asset changes. Keep installed payloads
 static for the model lifetime. Do not manually edit/reseal admitted payloads.
 
+A standard `uv pip install` of a local wheel leaves `archive_info` empty in
+`direct_url.json`, so run the install-time recorder immediately after installing
+a measured bridge wheel (before any benchmark run):
+
+```sh
+/path/to/new-env/bin/python tools/record_install_wheel.py \
+  --venv /path/to/new-env \
+  --wheel /absolute/new-wheels/ds41f_mlx-*.whl \
+  --arm c \
+  --record docs/performance-bridge-YYYYMMDD/installation-wheels.json
+```
+
+The recorder verifies the wheel payload against the installed `RECORD`, captures
+the wheel SHA-256, the `direct_url.json` SHA-256 and the installed `RECORD` SHA-256,
+and writes `wheel_digest_source: install-record`. The benchmark takes the same
+record with `--installation-record` and refuses a wheel whose current SHA or
+installed payload differs from the record.
+
 ## Inspect / ordinary MTP launch
 
 ```sh

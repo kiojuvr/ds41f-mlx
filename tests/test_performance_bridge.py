@@ -1,5 +1,6 @@
 """Tests for the 2026-12-04 performance-bridge aggregator and its tracked bundle."""
 import gzip
+import hashlib
 import json
 import subprocess
 import sys
@@ -38,6 +39,42 @@ def _triplet(paths):
     a = [paths['arm-a-pair1b.json'], paths['arm-a-pair2.json'], paths['arm-a-pair3.json']]
     c = [paths['arm-c-pair1b.json'], paths['arm-c-pair2.json'], paths['arm-c-pair3.json']]
     return a, c
+
+
+def test_install_recorder_captures_the_wheel_digest(tmp_path):
+    record = json.loads((BRIDGE / 'installation-wheels.json').read_text())
+    wheel = record['arms']['a']['wheel']
+    captured = tmp_path / 'installation-wheels.json'
+    completed = subprocess.run(
+        [sys.executable, 'tools/record_install_wheel.py', '--venv', ARM_A_VENV,
+         '--wheel', wheel, '--arm', 'a', '--record', str(captured)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    entry = json.loads(captured.read_text())['arms']['a']
+    assert entry['wheel_digest_source'] == 'install-record'
+    assert entry['wheel_sha256'] == hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
+    assert entry['installed_record_sha256'] == record['arms']['a']['installed_record_sha256']
+    assert 'identity_sha256' not in entry and 'run_sha256' not in entry
+
+
+def test_aggregator_accepts_an_install_only_record(tmp_path):
+    record = json.loads((BRIDGE / 'installation-wheels.json').read_text())
+    captured = tmp_path / 'installation-wheels.json'
+    for arm, venv in (('a', ARM_A_VENV), ('c', ARM_C_VENV)):
+        completed = subprocess.run(
+            [sys.executable, 'tools/record_install_wheel.py', '--venv', venv,
+             '--wheel', record['arms'][arm]['wheel'], '--arm', arm,
+             '--record', str(captured)],
+            cwd=ROOT, capture_output=True, text=True)
+        assert completed.returncode == 0, completed.stderr
+    paths = _extract(tmp_path)
+    a, c = _triplet(paths)
+    out = tmp_path / 'bridge-install.json'
+    completed = _run(out, a, c, '--raw-manifest', RAW_MANIFEST,
+                     '--installation-record', captured)
+    assert completed.returncode == 0, completed.stderr
+    receipt = json.loads(out.read_text())
+    assert receipt['installation_wheels']['path'] == str(captured)
 
 
 def test_tracked_bundle_replays_to_the_committed_receipt(tmp_path):
