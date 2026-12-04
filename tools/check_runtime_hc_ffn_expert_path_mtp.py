@@ -187,13 +187,14 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
         'ok': indices_exact and _f32_max_abs(weights_np, want_weights) <= tolerance['f32_max_abs_lte'],
     }]
     invocations = expected['per_expert_invocations']
-    if diagnostic_available:
+    base_len = len(stages)
+    try:
+        if not diagnostic_available:
+            raise RuntimeError('native grouped capture unavailable')
         weighted_y = _bf16_np(y_captures[0]) if y_captures else None
         down = records[0]['down'] if records else None
         if weighted_y is None or down is None:
-            diagnostic_available = False
-            diagnostic_error = 'weighted intermediate or w2 capture unavailable'
-    if diagnostic_available:
+            raise RuntimeError('weighted intermediate or w2 capture unavailable')
         routed_np = _bf16_np(routed)
         if routed_np.size == int(np.prod(want_idx.shape)) * routed_np.shape[-1]:
             routed_np = routed_np.reshape(want_idx.shape + (routed_np.shape[-1],))
@@ -238,7 +239,11 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
             expected['shared_expert_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance))
         stages.append(_compare('shared_merge', merge, np.asarray(
             expected['merge_before_final_cast_f32'], np.float32), kind='f32', tolerance=tolerance))
-    else:
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not block the gating output
+        stages = stages[:base_len]
+        diagnostic_available = False
+        diagnostic_error = f'{type(exc).__name__}: {exc}'
+    if not diagnostic_available:
         for name in ('weighted_intermediate', 'w2_contribution', 'routed_sum', 'shared_expert', 'shared_merge'):
             stages.append({'stage': name, 'available': False, 'ok': None})
     stages.append(_compare('full_moe_output', actual_np, np.asarray(

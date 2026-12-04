@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -548,33 +549,48 @@ def _load_seam_receipts(
                                             if missing:
                                                 problems.append(f'{label}: runtime Expert misses gating stages {missing}')
                                             if tolerance is not None:
+                                                def finite_nonnegative(value: Any) -> bool:
+                                                    return (isinstance(value, (int, float))
+                                                            and not isinstance(value, bool)
+                                                            and math.isfinite(float(value))
+                                                            and float(value) >= 0.0)
+
                                                 def measured(row: dict[str, Any]) -> bool:
                                                     stage = row.get('stage')
                                                     if stage == 'routing':
                                                         wdiff = row.get('weights_max_abs_diff')
                                                         return (row.get('indices_exact') is True
-                                                                and isinstance(wdiff, (int, float))
-                                                                and not isinstance(wdiff, bool)
+                                                                and finite_nonnegative(wdiff)
                                                                 and wdiff <= tolerance['f32_max_abs_lte'])
                                                     if stage in ('weighted_intermediate', 'w2_contribution',
                                                                  'shared_expert', 'full_moe_output'):
                                                         ulp = row.get('max_bf16_ulp')
-                                                        if not isinstance(ulp, int) or isinstance(ulp, bool):
+                                                        if not isinstance(ulp, int) or isinstance(ulp, bool) or ulp < 0:
                                                             return False
                                                         if stage in ('shared_expert', 'full_moe_output') and row.get('shape_matches') is not True:
                                                             return False
                                                         return ulp <= tolerance['bf16_max_ulp_lte']
                                                     if stage in ('routed_sum', 'shared_merge'):
                                                         diff = row.get('max_abs_diff')
-                                                        return (isinstance(diff, (int, float)) and not isinstance(diff, bool)
+                                                        return (finite_nonnegative(diff)
                                                                 and row.get('shape_matches') is True
                                                                 and diff <= tolerance['f32_max_abs_lte'])
                                                     return False
+                                                for name in gating_stages:
+                                                    row = rows.get(name)
+                                                    if row is None:
+                                                        continue
+                                                    if row.get('available') is False:
+                                                        problems.append(f'{label}: runtime Expert gating stage {name} is unavailable')
+                                                    if row.get('ok') is None:
+                                                        problems.append(f'{label}: runtime Expert gating stage {name} has no verdict')
                                                 available = {name: (rows[name].get('available', True) is not False
                                                                     and rows[name].get('ok') is not None)
                                                              for name in rows}
                                                 contradict = [name for name in rows
-                                                              if available.get(name) and rows[name].get('ok') is not measured(rows[name])]
+                                                              if (name in gating_stages or available.get(name))
+                                                              and rows[name].get('ok') is not None
+                                                              and rows[name].get('ok') is not measured(rows[name])]
                                                 if contradict:
                                                     problems.append(f'{label}: runtime Expert recorded stage verdict contradicts the measurement {contradict}')
                                                 gating_ok = {name: measured(rows[name]) for name in gating_stages if name in rows}

@@ -403,7 +403,7 @@
         "recorder": "tools/run_official_hc_ffn_moe_subblock_fixture.py",
         "recorder_sha256": "3aa6af84929a6d28910fa619aa83e300e0ad0b84d9fbc15e7bb12a12785efc8e",
         "reference_check_only": true,
-        "reference_revision": "original-flash-4e9ae236",
+        "reference_revision": "flash-1017-e5decd76",
         "required_for_conformance": false
       },
       {
@@ -1185,7 +1185,7 @@
       ],
       "oracle": {
         "provider": "official-reference",
-        "reference": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json (revised 2026-12-04)"
+        "reference": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json (1017 checkpoint oracle; model.py e5decd76)"
       },
       "required_for_conformance": true,
       "requirement": "The candidate installed Runtime actual production MTP layer-24 MoE output for the fixed ffn_norm input matches the admitted 1017 oracle within the predeclared BF16 tolerance, and the routing expert ids and scaled weights match. The weighted intermediate, w2, routed sum, shared expert and shared merge are diagnostic measurements; they are not part of the conformance contract and may be unavailable. hc_post is a separate stage check."

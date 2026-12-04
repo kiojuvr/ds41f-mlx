@@ -279,6 +279,41 @@ def test_runtime_expert_gate_accepts_unavailable_diagnostics(tmp_path, edition):
     assert receipt['verdict'] == 'conforms'
 
 
+def test_runtime_expert_gate_rejects_an_unmeasured_gating_stage(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    for row in raw_document['stages']:
+        if row['stage'] == 'full_moe_output':
+            row['available'] = False
+            row['ok'] = None
+            row['max_bf16_ulp'] = -1
+            row['shape_matches'] = True
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-unmeasured-gating.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert receipt is None
+    assert any('gating stage full_moe_output is unavailable' in problem for problem in problems)
+    assert any('gating stage full_moe_output has no verdict' in problem for problem in problems)
+
+
+def test_runtime_seam_references_the_1017_fixture(edition):
+    seam = next(row for row in edition['seams'] if row['id'] == 'hc-ffn-moe-subblock-runtime')
+    assert 'hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json' in seam['oracle']['reference']
+    member = next(row for row in edition['fixture_family']['members']
+                  if row['id'] == 'fixture:hc-ffn-moe-subblock')
+    assert member['reference_revision'] == 'flash-1017-e5decd76'
+    assert member['fixture'].endswith('hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json')
+
+
 def test_gate_tool_missing_lists_a_broken_runtime_expert_path(edition):
     assert checker.gate_tool_missing(edition) == []
     broken = copy.deepcopy(edition)
