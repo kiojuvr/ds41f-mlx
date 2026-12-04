@@ -23,9 +23,11 @@ import datetime
 import hashlib
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 
+SHA = re.compile(r'[0-9a-f]{64}')
 SCHEMA = 'ds41f.public-mtp-benchmark.v1'
 CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
                '262144-continuation-1', '262144-continuation-2', '262144-continuation-3']
@@ -105,6 +107,8 @@ def main() -> int:
     parser.add_argument('--arm-c', nargs=3, required=True, type=Path, metavar='RUN')
     parser.add_argument('--arm-a-venv', required=True)
     parser.add_argument('--arm-c-venv', required=True)
+    parser.add_argument('--arm-a-wheel', required=True, help='wheel SHA-256 of the A (control) arm')
+    parser.add_argument('--arm-c-wheel', required=True, help='wheel SHA-256 of the C (candidate) arm')
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--raw-manifest', type=Path,
                         help='tracked raw/manifest.json; verifies label, gzip and JSON hashes, '
@@ -122,9 +126,17 @@ def main() -> int:
         documents[key] = load(path, arm, args.arm_a_venv if arm == 'A' else args.arm_c_venv)
 
     all_documents = list(documents.values())
+    for wheel in (args.arm_a_wheel, args.arm_c_wheel):
+        require(SHA.fullmatch(wheel) is not None, f'wheel is not 64-hex: {wheel!r}')
+    arm_identity = {}
+    for arm in ('A', 'C'):
+        arm_docs = [documents[(arm, index)] for index in (1, 2, 3)]
+        identities = {doc['identity']['identity_sha256'] for doc in arm_docs}
+        dependencies = {json.dumps(doc['dependencies'], sort_keys=True) for doc in arm_docs}
+        require(len(identities) == 1, f'arm {arm} runs disagree on the execution identity')
+        require(len(dependencies) == 1, f'arm {arm} runs disagree on dependencies')
+        arm_identity[arm] = identities.pop()
     for field, extract in (
-            ('identity', lambda d: d['identity']['identity_sha256']),
-            ('dependencies', lambda d: json.dumps(d['dependencies'], sort_keys=True)),
             ('harness', lambda d: d['workload_script_sha256']),
             ('platform', lambda d: (d['macos'], d['python']))):
         distinct = {json.dumps(extract(d), sort_keys=True) for d in all_documents}
@@ -192,10 +204,12 @@ def main() -> int:
             'peak_memory_guardrail': 'median regression <= 1%',
             'long_context': '32K and 128K reported separately',
         },
-        'identity_sha256': all_documents[0]['identity']['identity_sha256'],
+        'arms': {
+            'a': {'wheel_sha256': args.arm_a_wheel, 'identity_sha256': arm_identity['A']},
+            'c': {'wheel_sha256': args.arm_c_wheel, 'identity_sha256': arm_identity['C']},
+        },
         'harness_sha256': all_documents[0]['workload_script_sha256'],
-        'platform': {'macos': all_documents[0]['macos'], 'python': all_documents[0]['python'],
-                     'dependencies': all_documents[0]['dependencies']},
+        'platform': {'macos': all_documents[0]['macos'], 'python': all_documents[0]['python']},
         'runs': [],
         'cases': {},
         'guardrails': {},
@@ -208,6 +222,7 @@ def main() -> int:
             'sha256': digests[key], 'bytes': path.stat().st_size,
             'end_utc': ends[key],
             'source_commit': document.get('source_commit'),
+            'identity_sha256': document['identity']['identity_sha256'],
         })
 
     for label in CASE_LABELS:

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -562,8 +563,37 @@ def _ledger_diff_problems(previous: dict[str, Any], ledger: dict[str, Any]) -> l
     return problems
 
 
-def _adoption_transition_problems(ledger: dict[str, Any],
-                                  edition_sha256: str | None) -> list[str]:
+def _previous_ledger_problems(previous: Any) -> list[str]:
+    """A supplied previous ledger must be a real ledger, not a skipped check."""
+    if not isinstance(previous, dict):
+        return ['previous ledger is not an object']
+    problems: list[str] = []
+    if previous.get('schema') != 'ds41f.execution-ledger.v1':
+        problems.append('previous ledger has an unexpected schema')
+    if not str(previous.get('edition', '')).strip():
+        problems.append('previous ledger edition is missing')
+    current = previous.get('current_arm')
+    if not isinstance(current, str) or not current.strip():
+        problems.append('previous ledger current_arm is missing')
+    arms = previous.get('arms')
+    if not isinstance(arms, list) or not arms:
+        problems.append('previous ledger arms must be a non-empty list')
+    else:
+        ids = set()
+        for index, arm in enumerate(arms):
+            if not isinstance(arm, dict) or not isinstance(arm.get('id'), str) or not arm['id'].strip():
+                problems.append(f'previous ledger arm {index} has no id')
+                continue
+            ids.add(arm['id'])
+            if not isinstance(arm.get('status'), str) or not arm['status'].strip():
+                problems.append(f'previous ledger arm {arm["id"]} has no status')
+        if isinstance(current, str) and current.strip() and current not in ids:
+            problems.append('previous ledger current_arm does not name an arm')
+    return problems
+
+
+def _adoption_transition_problems(ledger: dict[str, Any], edition_sha256: str | None,
+                                  previous_ledger: dict[str, Any] | None) -> list[str]:
     """A change of current_arm is a new adoption and needs current-edition evidence."""
     problems: list[str] = []
     if edition_sha256 is None:
@@ -581,7 +611,116 @@ def _adoption_transition_problems(ledger: dict[str, Any],
         problems.append('a new adoption must name the current arm as adopted_arm')
     if measured.get('semantic_edition_sha256') != edition_sha256:
         problems.append('a new adoption must use a bridge bound to the current edition')
+    control = measured.get('control_arm') or {}
+    previous_current = previous_ledger.get('current_arm') if isinstance(previous_ledger, dict) else None
+    if previous_current is None:
+        problems.append('a new adoption needs a previous current_arm')
+        return problems
+    if control.get('id') != previous_current:
+        problems.append('a new adoption must measure the previous current arm as the control')
+    else:
+        previous_arm = next((arm for arm in (previous_ledger.get('arms') or [])
+                             if isinstance(arm, dict) and arm.get('id') == previous_current), None)
+        if previous_arm is None:
+            problems.append('the previous current arm is not in the previous ledger')
+        else:
+            if control.get('wheel_sha256') != previous_arm.get('wheel_sha256'):
+                problems.append('the bridge control wheel differs from the previous current arm')
+            if control.get('identity_sha256') != previous_arm.get('identity_sha256'):
+                problems.append('the bridge control identity differs from the previous current arm')
     return problems
+
+
+def _close_list(problems: list[str], label: str, actual: Any, expected: list[float],
+                tolerance: float = 0.001) -> None:
+    try:
+        values = [float(value) for value in actual]
+        matches = len(values) == len(expected) and all(
+            abs(got - want) <= tolerance for got, want in zip(values, expected))
+    except (TypeError, ValueError):
+        matches = False
+    if not matches:
+        problems.append(f'{label} differs from the measured values')
+
+
+def _guardrail_pair(problems: list[str], label: str, row: Any, *, peak: bool) -> bool | None:
+    if not isinstance(row, dict):
+        problems.append(f'measured bridge guardrail {label} is missing')
+        return None
+    try:
+        a = [float(value) for value in row['A']]
+        c = [float(value) for value in row['C']]
+        deltas = [(cv / av - 1.0) * 100.0 for av, cv in zip(a, c)]
+        median_delta = statistics.median(deltas)
+        if peak:
+            spread = None
+            threshold = 1.0
+        else:
+            spread = (max(a) - min(a)) / statistics.median(a) * 100.0
+            threshold = max(1.0, 2.0 * spread)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        problems.append(f'measured bridge guardrail {label} is not computable')
+        return None
+    _close_list(problems, f'measured bridge guardrail {label}.paired_deltas_pct',
+                row.get('paired_deltas_pct'), deltas)
+    _close(problems, f'measured bridge guardrail {label}.paired_median_delta_pct',
+           row.get('paired_median_delta_pct'), median_delta)
+    if spread is not None:
+        _close(problems, f'measured bridge guardrail {label}.control_spread_pct',
+               row.get('control_spread_pct'), spread)
+    _close(problems, f'measured bridge guardrail {label}.threshold_pct',
+           row.get('threshold_pct'), threshold)
+    computed = median_delta <= threshold
+    if row.get('pass') is not computed:
+        problems.append(f'measured bridge guardrail {label} pass differs from the measured values')
+    return computed
+
+
+def _guardrails(problems: list[str], receipt: dict[str, Any], measured: dict[str, Any]) -> bool:
+    guardrails = receipt.get('guardrails')
+    if not isinstance(guardrails, dict) or not guardrails:
+        problems.append('measured bridge receipt has no guardrails')
+        return False
+    computed = True
+    for case_label, row in guardrails.items():
+        if not isinstance(row, dict):
+            problems.append(f'measured bridge guardrail {case_label} is missing')
+            computed = False
+            continue
+        ttft = _guardrail_pair(problems, f'{case_label}.ttft', row.get('ttft'), peak=False)
+        peak = _guardrail_pair(problems, f'{case_label}.peak_memory', row.get('peak_memory'), peak=True)
+        computed = computed and ttft is True and peak is True
+    if isinstance(measured.get('guardrails_pass'), bool) and measured['guardrails_pass'] is not computed:
+        problems.append('measured bridge guardrails_pass differs from the measured values')
+    return computed
+
+
+def _primary_performance(problems: list[str], receipt: dict[str, Any], measured: dict[str, Any],
+                         primary: dict[str, Any], guardrails_ok: bool) -> bool | None:
+    try:
+        a = [float(value) for value in primary['A']]
+        c = [float(value) for value in primary['C']]
+        deltas = [(cv / av - 1.0) * 100.0 for av, cv in zip(a, c)]
+        delta = statistics.median(deltas)
+        spread = (max(a) - min(a)) / statistics.median(a) * 100.0
+        threshold = max(1.0, 2.0 * spread)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        problems.append('measured bridge primary_8k is not computable')
+        return None
+    _close_list(problems, 'measured bridge primary_8k.paired_deltas_pct',
+                primary.get('paired_deltas_pct'), deltas)
+    _close(problems, 'measured bridge primary_8k.paired_median_delta_pct',
+           primary.get('paired_median_delta_pct'), delta)
+    _close(problems, 'measured bridge primary_8k.control_spread_pct',
+           primary.get('control_spread_pct'), spread)
+    _close(problems, 'measured bridge primary_8k.minimum_effect_pct',
+           primary.get('minimum_effect_pct'), threshold)
+    computed = bool(delta > threshold and guardrails_ok)
+    if receipt.get('performance_pass') is not computed:
+        problems.append('measured bridge receipt performance_pass differs from the measured values')
+    if isinstance(measured.get('performance_pass'), bool) and measured['performance_pass'] is not computed:
+        problems.append('measured bridge performance_pass differs from the measured values')
+    return computed
 
 
 def _preserved_edition(root: Path, digest: str) -> dict[str, Any] | None:
@@ -609,7 +748,7 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
         return ['a measured bridge needs a measured record']
     for key in ('receipt', 'receipt_sha256', 'report', 'conformance_receipt',
                 'conformance_receipt_sha256', 'semantic_edition', 'semantic_edition_sha256',
-                'candidate', 'decision', 'performance_pass', 'primary_8k',
+                'control_arm', 'candidate', 'decision', 'performance_pass', 'primary_8k',
                 'long_context_paired_median_pct', 'guardrails_pass', 'reason'):
         if measured.get(key) in (None, ''):
             problems.append(f'measured bridge {key} is missing')
@@ -620,6 +759,17 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
     if not isinstance(measured.get('guardrails_pass'), bool):
         problems.append('measured bridge guardrails_pass must be a boolean')
 
+    control = measured.get('control_arm')
+    if not isinstance(control, dict):
+        problems.append('measured bridge control_arm is missing')
+        control = {}
+    else:
+        for key in ('id', 'wheel_sha256', 'identity_sha256'):
+            if not str(control.get(key, '')).strip():
+                problems.append(f'measured bridge control_arm {key} is missing')
+        for key in ('wheel_sha256', 'identity_sha256'):
+            if str(control.get(key, '')).strip():
+                _require_sha(problems, control.get(key), f'measured bridge control_arm.{key}')
     candidate = measured.get('candidate')
     if not isinstance(candidate, dict):
         problems.append('measured bridge candidate is missing')
@@ -631,6 +781,16 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
         for key in ('wheel_sha256', 'identity_sha256'):
             if str(candidate.get(key, '')).strip():
                 _require_sha(problems, candidate.get(key), f'measured bridge candidate.{key}')
+    if control.get('id'):
+        ledger_arm = next((item for item in (ledger.get('arms') or [])
+                           if isinstance(item, dict) and item.get('id') == control.get('id')), None)
+        if ledger_arm is None:
+            problems.append('measured bridge control_arm is not in the ledger')
+        else:
+            if ledger_arm.get('wheel_sha256') != control.get('wheel_sha256'):
+                problems.append('measured bridge control_arm wheel differs from the ledger arm')
+            if ledger_arm.get('identity_sha256') != control.get('identity_sha256'):
+                problems.append('measured bridge control_arm identity differs from the ledger arm')
 
     edition_id = str(edition.get('edition', '')).strip()
     measured_edition = str(measured.get('semantic_edition', '')).strip()
@@ -669,21 +829,31 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                 problems.append('measured bridge receipt hash differs')
             if receipt.get('schema') != BRIDGE_SCHEMA:
                 problems.append('measured bridge receipt has an unexpected schema')
-            if candidate and receipt.get('identity_sha256') != candidate.get('identity_sha256'):
-                problems.append('measured bridge receipt identity differs from the candidate')
+            receipt_arms = receipt.get('arms')
+            if not isinstance(receipt_arms, dict) or not all(
+                    isinstance(receipt_arms.get(key), dict) for key in ('a', 'c')):
+                problems.append('measured bridge receipt arms are missing')
+            else:
+                for arm_key, expected, label in (('a', control, 'control'), ('c', candidate, 'candidate')):
+                    block = receipt_arms.get(arm_key) or {}
+                    if expected:
+                        if block.get('wheel_sha256') != expected.get('wheel_sha256'):
+                            problems.append(f'measured bridge receipt arm {arm_key} wheel differs from the {label}')
+                        if block.get('identity_sha256') != expected.get('identity_sha256'):
+                            problems.append(f'measured bridge receipt arm {arm_key} identity differs from the {label}')
+                    _require_sha(problems, block.get('wheel_sha256'),
+                                 f'measured bridge receipt arm {arm_key} wheel_sha256')
+                    _require_sha(problems, block.get('identity_sha256'),
+                                 f'measured bridge receipt arm {arm_key} identity_sha256')
             if isinstance(measured.get('performance_pass'), bool) and                     receipt.get('performance_pass') != measured.get('performance_pass'):
                 problems.append('measured bridge performance_pass differs from the receipt')
-            guardrails = receipt.get('guardrails')
-            if not isinstance(guardrails, dict) or not guardrails:
-                problems.append('measured bridge receipt has no guardrails')
-            else:
-                computed = all(isinstance(row, dict)
-                               and (row.get('ttft') or {}).get('pass') is True
-                               and (row.get('peak_memory') or {}).get('pass') is True
-                               for row in guardrails.values())
-                if isinstance(measured.get('guardrails_pass'), bool) and                         computed != measured.get('guardrails_pass'):
-                    problems.append('measured bridge guardrails_pass differs from the receipt')
             cases = receipt.get('cases') or {}
+            primary = cases.get('8192-cold') or {}
+            summary = measured.get('primary_8k') or {}
+            guardrails_ok = _guardrails(problems, receipt, measured)
+            _primary_performance(problems, receipt, measured, primary, guardrails_ok)
+            for key in ('paired_median_delta_pct', 'control_spread_pct', 'minimum_effect_pct'):
+                _close(problems, f'measured bridge primary_8k.{key}', summary.get(key), primary.get(key))
             primary = cases.get('8192-cold') or {}
             summary = measured.get('primary_8k') or {}
             for key in ('paired_median_delta_pct', 'control_spread_pct', 'minimum_effect_pct'):
@@ -709,6 +879,21 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                     problems.append('measured bridge receipt reuses run bytes')
                 for digest in digests:
                     _require_sha(problems, digest, 'measured bridge receipt run sha256')
+                receipt_arm_identity = {}
+                if isinstance(receipt.get('arms'), dict):
+                    for key in ('a', 'c'):
+                        block = receipt['arms'].get(key)
+                        if isinstance(block, dict):
+                            receipt_arm_identity[key] = block.get('identity_sha256')
+                for run in runs:
+                    if not isinstance(run, dict):
+                        continue
+                    arm_key = {'A': 'a', 'C': 'c'}.get(run.get('arm'))
+                    run_identity = run.get('identity_sha256')
+                    _require_sha(problems, run_identity, 'measured bridge receipt run identity_sha256')
+                    if arm_key and arm_key in receipt_arm_identity and \
+                            run_identity != receipt_arm_identity[arm_key]:
+                        problems.append(f'measured bridge receipt run {run.get("label")} identity differs from its arm')
     report_rel = str(measured.get('report', '')).strip()
     if report_rel:
         report_path = Path(report_rel)
@@ -764,6 +949,8 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                 problems.append('adopted arm differs from ledger current_arm')
             if candidate and arm.get('wheel_sha256') != candidate.get('wheel_sha256'):
                 problems.append('adopted arm wheel differs from the candidate')
+            if candidate and arm.get('identity_sha256') != candidate.get('identity_sha256'):
+                problems.append('adopted arm identity differs from the candidate')
         if measured.get('performance_pass') is not True:
             reason = str(measured.get('independent_reason', '')).strip()
             if len(reason) < 20:
@@ -852,7 +1039,7 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
     if isinstance(previous_ledger, dict):
         problems.extend(_ledger_diff_problems(previous_ledger, ledger))
         if ledger.get('current_arm') != previous_ledger.get('current_arm'):
-            problems.extend(_adoption_transition_problems(ledger, edition_sha256))
+            problems.extend(_adoption_transition_problems(ledger, edition_sha256, previous_ledger))
     return problems
 
 
@@ -996,19 +1183,28 @@ def main() -> int:
         ledger_file = None
     previous_ledger = None
     previous_source = None
+    mode = 'adoption-diff' if args.previous_ledger else 'history'
     if ledger_file is not None and ledger_file.exists():
         ledger = load(ledger_file)
         if args.previous_ledger:
             previous_path = Path(args.previous_ledger)
             if not previous_path.exists():
                 checks['previous_ledger'] = [f'previous ledger is missing: {args.previous_ledger}']
+                previous_source = 'invalid'
             else:
                 try:
-                    previous_ledger = load(previous_path)
+                    loaded_previous = load(previous_path)
                 except (OSError, json.JSONDecodeError) as exc:
                     checks['previous_ledger'] = [f'previous ledger is not readable: {exc}']
+                    previous_source = 'invalid'
                 else:
-                    previous_source = 'argument'
+                    previous_problems = _previous_ledger_problems(loaded_previous)
+                    if previous_problems:
+                        checks['previous_ledger'] = previous_problems
+                        previous_source = 'invalid'
+                    else:
+                        previous_ledger = loaded_previous
+                        previous_source = 'argument'
         checks['ledger'] = validate_ledger(ledger, edition,
                                            edition_sha256=sha256_file(Path(args.edition)),
                                            previous_ledger=previous_ledger)
@@ -1038,7 +1234,7 @@ def main() -> int:
         'edition': edition.get('edition'),
         'edition_sha256': sha256_file(Path(args.edition)),
         'ledger_sha256': sha256_file(ledger_file) if ledger is not None else None,
-        'mode': 'adoption-diff' if previous_ledger is not None else 'history',
+        'mode': mode,
         'previous_ledger': previous_source,
         'checks': checks,
         'gate_tools_missing': gate_missing,

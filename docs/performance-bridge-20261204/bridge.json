@@ -36,104 +36,20 @@
     "peak_memory_guardrail": "median regression <= 1%",
     "long_context": "32K and 128K reported separately"
   },
-  "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "arms": {
+    "a": {
+      "wheel_sha256": "2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
+    },
+    "c": {
+      "wheel_sha256": "d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
+    }
+  },
   "harness_sha256": "e12470d7848194789b7ee7c2ec4761375bab7b624d0a3e6cdab8fb49bb4ca3b4",
   "platform": {
     "macos": "26.5.2",
-    "python": "3.13.15",
-    "dependencies": {
-      "shellingham": "1.5.4",
-      "uvicorn": "0.54.0",
-      "opentelemetry-api": "1.45.0",
-      "mlx-vlm": "0.7.1",
-      "pypdf": "6.10.0",
-      "deepseek-recipe": "0.2.0",
-      "rpds-py": "2026.6.3",
-      "mlx-lm": "0.31.4.dev132+g94cdcae13",
-      "click": "8.5.0",
-      "setuptools": "82.0.1",
-      "packaging": "26.3",
-      "mlx": "0.32.2",
-      "protobuf": "7.36.2",
-      "iniconfig": "2.3.0",
-      "Pygments": "2.21.0",
-      "mlx-audio": "0.5.7",
-      "jsonschema-specifications": "2025.9.1",
-      "sounddevice": "0.5.6",
-      "requests": "2.34.2",
-      "hf-xet": "1.6.0",
-      "rich": "15.0.0",
-      "yarl": "1.25.1",
-      "jsonschema": "4.26.0",
-      "pydantic_core": "2.46.5",
-      "pyarrow": "25.0.1",
-      "sentencepiece": "0.2.2",
-      "propcache": "0.5.4",
-      "numpy": "2.3.5",
-      "llguidance": "1.9.1",
-      "tokenizers": "0.23.2",
-      "httpcore": "1.0.9",
-      "wheel": "0.48.0",
-      "pypdfium2": "5.3.0",
-      "aiohappyeyeballs": "2.7.1",
-      "transformers": "5.17.0",
-      "safetensors": "0.8.0",
-      "miniaudio": "1.71",
-      "tqdm": "4.70.1",
-      "pytest": "9.1.1",
-      "urllib3": "2.8.0",
-      "h11": "0.16.0",
-      "pydantic": "2.13.5",
-      "pydantic-settings": "2.15.0",
-      "maturin": "1.15.0",
-      "pycparser": "3.0",
-      "mdurl": "0.1.2",
-      "python-multipart": "0.0.32",
-      "python-dateutil": "2.9.0.post0",
-      "PyYAML": "6.0.3",
-      "opencv-python": "5.0.0.93",
-      "python-dotenv": "1.2.4",
-      "datasets": "5.0.1",
-      "frozenlist": "1.8.0",
-      "cffi": "2.1.1",
-      "aiosignal": "1.4.0",
-      "fastapi": "0.142.2",
-      "certifi": "2026.7.22",
-      "ds41f-mlx": "0.23.0",
-      "Jinja2": "3.1.6",
-      "annotated-types": "0.8.0",
-      "referencing": "0.37.0",
-      "regex": "2026.9.29",
-      "markdown-it-py": "4.2.0",
-      "annotated-doc": "0.0.5",
-      "mlx-metal": "0.32.2",
-      "typing-inspection": "0.4.4",
-      "starlette": "1.7.0",
-      "pandas": "3.0.6",
-      "pluggy": "1.6.0",
-      "fsspec": "2026.6.0",
-      "attrs": "26.1.0",
-      "xxhash": "4.0.1",
-      "websockets": "17.1",
-      "httpx": "0.28.1",
-      "filelock": "4.0.9",
-      "typing_extensions": "4.16.0",
-      "MarkupSafe": "3.0.4",
-      "psutil": "7.2.2",
-      "aiohttp": "3.14.3",
-      "multiprocess": "0.70.19",
-      "typer": "0.27.2",
-      "charset-normalizer": "3.5.2",
-      "pillow": "12.3.0",
-      "omlx": "0.7.0",
-      "anyio": "4.15.1",
-      "six": "1.17.0",
-      "scipy": "1.18.1",
-      "multidict": "6.9.1",
-      "huggingface_hub": "1.33.0",
-      "dill": "0.4.1",
-      "idna": "3.20"
-    }
+    "python": "3.13.15"
   },
   "runs": [
     {
@@ -143,7 +59,8 @@
       "sha256": "9cfbf2c770f79dabfdffa34fa2e80b0948def62824ecb0ec7f52f23482695b78",
       "bytes": 1218012,
       "end_utc": "2026-12-04T03:51:12Z",
-      "source_commit": "fc19cf33723c2b85cb308d7389dfed572c3b3fde"
+      "source_commit": "fc19cf33723c2b85cb308d7389dfed572c3b3fde",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
     },
     {
       "label": "C1",
@@ -152,7 +69,8 @@
       "sha256": "8413daa164f94191681cdf4df224ba7aa307a6289cf7a4948c3e0ba79465a823",
       "bytes": 1222408,
       "end_utc": "2026-12-04T04:03:58Z",
-      "source_commit": "fc19cf33723c2b85cb308d7389dfed572c3b3fde"
+      "source_commit": "fc19cf33723c2b85cb308d7389dfed572c3b3fde",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
     },
     {
       "label": "C2",
@@ -161,7 +79,8 @@
       "sha256": "a4262d40087b7194c451077c18e13fdfb3ed5bd5f2d33afbd8fc5ca96473efd7",
       "bytes": 1222317,
       "end_utc": "2026-12-04T04:16:43Z",
-      "source_commit": "fc19cf33723c2b85cb308d7389dfed572c3b3fde"
+      "source_commit": "fc19cf33723c2b85cb308d7389dfed572c3b3fde",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
     },
     {
       "label": "A2",
@@ -170,7 +89,8 @@
       "sha256": "54fbc244c6950faa5e65452d66f56f55481f2891680710de602a3573153d6319",
       "bytes": 1217710,
       "end_utc": "2026-12-04T07:40:08Z",
-      "source_commit": "16bd6e8cbd52b28dfef04f47a83d824f96d6f240"
+      "source_commit": "16bd6e8cbd52b28dfef04f47a83d824f96d6f240",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
     },
     {
       "label": "A3",
@@ -179,7 +99,8 @@
       "sha256": "96a8b054d2326c1ef3877e0e0bf8f3717e402a4ddc2cd01f79a51a0ed1390665",
       "bytes": 1217594,
       "end_utc": "2026-12-04T07:52:56Z",
-      "source_commit": "16bd6e8cbd52b28dfef04f47a83d824f96d6f240"
+      "source_commit": "16bd6e8cbd52b28dfef04f47a83d824f96d6f240",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
     },
     {
       "label": "C3",
@@ -188,7 +109,8 @@
       "sha256": "2d319516463bab362cb989c8064d4deeff953ec25e24fb829d58b873ca626184",
       "bytes": 1220813,
       "end_utc": "2026-12-04T08:05:41Z",
-      "source_commit": "16bd6e8cbd52b28dfef04f47a83d824f96d6f240"
+      "source_commit": "16bd6e8cbd52b28dfef04f47a83d824f96d6f240",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
     }
   ],
   "cases": {

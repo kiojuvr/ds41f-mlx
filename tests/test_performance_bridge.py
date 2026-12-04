@@ -11,6 +11,8 @@ AGGREGATE = BRIDGE / 'aggregate.py'
 MANIFEST = BRIDGE / 'raw' / 'manifest.json'
 ARM_A_VENV = '/Volumes/SDXC-512/ds41f-1017'
 ARM_C_VENV = '/Volumes/SDXC-512/ds41f-candidate-a9bc961'
+ARM_A_WHEEL = '2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6'
+ARM_C_WHEEL = 'd6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad'
 
 
 def _extract(tmp_path):
@@ -27,6 +29,7 @@ def _run(out, arm_a, arm_c, *extra):
         [sys.executable, str(AGGREGATE),
          '--arm-a', *map(str, arm_a), '--arm-c', *map(str, arm_c),
          '--arm-a-venv', ARM_A_VENV, '--arm-c-venv', ARM_C_VENV,
+         '--arm-a-wheel', ARM_A_WHEEL, '--arm-c-wheel', ARM_C_WHEEL,
          '--out', str(out), *map(str, extra)],
         cwd=ROOT, capture_output=True, text=True, timeout=120)
 

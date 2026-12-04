@@ -788,6 +788,37 @@ def test_ledger_bridge_measured_edition_must_match(edition, ledger):
                for problem in problems)
 
 
+def test_ledger_bridge_performance_pass_is_recomputed(tmp_path, edition, ledger):
+    receipt = json.loads((ROOT / ledger['bridge']['measured']['receipt']).read_text())
+    receipt['performance_pass'] = True
+    other = tmp_path / 'bridge-pass.json'
+    other.write_text(json.dumps(receipt, indent=2) + '\n')
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['receipt'] = str(other)
+    bad['bridge']['measured']['receipt_sha256'] = checker.sha256_file(other)
+    bad['bridge']['measured']['performance_pass'] = True
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('receipt performance_pass differs from the measured values' in problem
+               for problem in problems)
+    assert any('measured bridge performance_pass differs from the measured values' in problem
+               for problem in problems)
+
+
+def test_ledger_bridge_guardrail_pass_is_recomputed(tmp_path, edition, ledger):
+    receipt = json.loads((ROOT / ledger['bridge']['measured']['receipt']).read_text())
+    receipt['guardrails']['8192-cold']['ttft']['pass'] = False
+    other = tmp_path / 'bridge-guardrail.json'
+    other.write_text(json.dumps(receipt, indent=2) + '\n')
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['receipt'] = str(other)
+    bad['bridge']['measured']['receipt_sha256'] = checker.sha256_file(other)
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('guardrail 8192-cold.ttft pass differs from the measured values' in problem
+               for problem in problems)
+
+
 def test_ledger_bridge_historical_edition_uses_the_preserved_edition(tmp_path, edition, ledger):
     current_sha = checker.sha256_file(EDITION)
     editions = tmp_path / 'docs/semantic-edition/editions'
@@ -839,6 +870,53 @@ def test_adopted_bridge_at_the_current_edition_is_allowed(edition, ledger):
     assert checker.validate_ledger(
         bad, edition, edition_sha256=checker.sha256_file(EDITION),
         previous_ledger=ledger) == []
+
+
+def _bridge_with_receipt_mutation(tmp_path, ledger, mutate):
+    receipt = json.loads((ROOT / ledger['bridge']['measured']['receipt']).read_text())
+    mutate(receipt)
+    path = tmp_path / 'bridge-mutated.json'
+    path.write_text(json.dumps(receipt, indent=2) + '\n')
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['receipt'] = str(path)
+    bad['bridge']['measured']['receipt_sha256'] = checker.sha256_file(path)
+    return bad
+
+
+def test_bridge_receipt_arms_must_match_the_ledger_arms(tmp_path, edition, ledger):
+    def mutate(receipt):
+        receipt['arms']['a']['identity_sha256'] = '0' * 64
+    bad = _bridge_with_receipt_mutation(tmp_path, ledger, mutate)
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('receipt arm a identity differs from the control' in problem for problem in problems)
+
+
+def test_bridge_candidate_identity_must_match_the_ledger(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['candidate']['identity_sha256'] = 'e' * 64
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('receipt arm c identity differs from the candidate' in problem for problem in problems)
+    assert any('conformance identity differs from the candidate' in problem for problem in problems)
+
+
+def test_adopted_arm_identity_must_match_the_candidate(edition, ledger):
+    bad = _adopted_ledger(ledger)
+    arm = next(item for item in bad['arms'] if item.get('status') == 'current')
+    arm['identity_sha256'] = 'e' * 64
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION), previous_ledger=ledger)
+    assert any('adopted arm identity differs from the candidate' in problem for problem in problems)
+
+
+def test_adoption_control_arm_must_be_the_previous_current(edition, ledger):
+    bad = _adopted_ledger(ledger)
+    bad['bridge']['measured']['control_arm']['id'] = 'prod-2026-12-03-e11-wpv1'
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION), previous_ledger=ledger)
+    assert any('must measure the previous current arm as the control' in problem
+               for problem in problems)
 
 
 def test_new_arm_without_a_measured_bridge_is_rejected(edition, ledger):
@@ -922,6 +1000,17 @@ def test_adoption_diff_accepts_the_tracked_ledger_as_its_own_base(tmp_path):
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert 'PASS semantic edition' in completed.stdout
     assert json.loads(out.read_text())['mode'] == 'adoption-diff'
+
+
+def test_adoption_diff_json_null_is_rejected(tmp_path):
+    previous = tmp_path / 'null.json'
+    previous.write_text('null\n')
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'),
+         '--previous-ledger', str(previous)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert completed.returncode == 1
+    assert 'previous ledger is not an object' in completed.stdout
 
 
 class Workspace:

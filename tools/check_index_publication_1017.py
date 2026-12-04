@@ -4,8 +4,10 @@
 The check accepts one unconditional publication within the layer branch, or one
 publication in each latent branch, and requires it before the first shared-key
 read.  It matches the exact shared key (not any `index_k` substring), distinguishes
-`if` bodies from `else`, rejects unreachable `if False` publications and rejects
-publications in the `else` of the owner condition.
+`if` bodies from `else`, rejects unreachable `if False` publications, rejects
+publications in the `else` of the owner condition, and does not count an
+assignment inside a loop, `try`, `with`, `match` or nested scope: those may not
+execute before the read, so they are not publication evidence.
 """
 from __future__ import annotations
 
@@ -55,23 +57,30 @@ def _target_matches(target: ast.AST, shared_name: str, kind: str) -> bool:
     return False
 
 
-def _assignments(function: ast.AST, shared_name: str, kind: str) -> list[tuple[ast.Assign, list[tuple[ast.AST, str]]]]:
-    found: list[tuple[ast.Assign, list[tuple[ast.AST, str]]]] = []
+UNPROVEN_CONTROL = (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith,
+                    ast.Match, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
-    def walk(node: ast.AST, guards: list[tuple[ast.AST, str]]) -> None:
+
+def _assignments(function: ast.AST, shared_name: str, kind: str
+                 ) -> list[tuple[ast.Assign, list[tuple[ast.AST, str]], bool]]:
+    found: list[tuple[ast.Assign, list[tuple[ast.AST, str]], bool]] = []
+
+    def walk(node: ast.AST, guards: list[tuple[ast.AST, str]], unsupported: bool) -> None:
         if isinstance(node, ast.If):
             for child in node.body:
-                walk(child, guards + [(node.test, 'body')])
+                walk(child, guards + [(node.test, 'body')], unsupported)
             for child in node.orelse:
-                walk(child, guards + [(node.test, 'else')])
+                walk(child, guards + [(node.test, 'else')], unsupported)
             return
         if isinstance(node, ast.Assign):
             if any(_target_matches(target, shared_name, kind) for target in node.targets):
-                found.append((node, list(guards)))
+                found.append((node, list(guards), not unsupported))
+        nested = unsupported or isinstance(node, UNPROVEN_CONTROL)
         for child in ast.iter_child_nodes(node):
-            walk(child, guards)
+            walk(child, guards, nested)
 
-    walk(function, [])
+    for child in function.body:
+        walk(child, [], False)
     return found
 
 
@@ -206,17 +215,18 @@ def check_function(source: str, class_name: str, method_name: str, layer_token: 
     read_line = _first_shared_read(function, shared_name, kind)
     if read_line is None:
         return {'ok': False, 'reason': 'no shared index-key read found',
-                'publication_lines': [node.lineno for node, _g in publications],
+                'publication_lines': [node.lineno for node, _g, _s in publications],
                 'first_read_line': None}
     complete = incomplete = unconditional = False
     lines: list[int] = []
     details: list[dict[str, Any]] = []
-    for node, guards in publications:
-        states = _classify(guards, layer_token)
+    for node, guards, supported in publications:
+        states = _classify(guards, layer_token) if supported else None
         before_read = node.lineno < read_line
         detail = {
             'line': node.lineno,
             'guards': [{'test': _unparse(test), 'branch': branch} for test, branch in guards],
+            'supported': supported,
             'latent_states': sorted(states) if states is not None else None,
             'before_read': before_read,
         }
@@ -236,6 +246,8 @@ def check_function(source: str, class_name: str, method_name: str, layer_token: 
     reason = 'ok'
     if not publications:
         reason = 'no exact shared index-key publication found'
+    elif not any(detail['supported'] for detail in details):
+        reason = 'publication is inside a control-flow construct that may not execute'
     elif not published:
         reason = 'publication does not cover both latent branches'
     elif not before:
