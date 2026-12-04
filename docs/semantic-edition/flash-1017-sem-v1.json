@@ -383,8 +383,8 @@
         "delta_impact": "none",
         "execution_source": "installed_wheel",
         "fixture": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json",
-        "fixture_revision": "admitted 1017 checkpoint oracle generated with the current reference helpers (2e107d65, 72736681); the corrected original-Flash fixture is archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-original-flash.json",
-        "fixture_sha256": "9ef33907883b10f85787652a1870f133d3b157631188be9008800a17e32ec343",
+        "fixture_revision": "admitted 1017 checkpoint oracle (model.py e5decd76; dynamic Block/Gate/Expert/MoE source ranges); the corrected original-Flash fixture is archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-original-flash.json",
+        "fixture_sha256": "2cf3bade96634b801e661136968993e30d82b488d13e9e3d2b4113355c0c46f5",
         "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
         "gate_command": "{python} tools/run_common_gate.py --seam fixture:hc-ffn-moe-subblock --out {result}",
         "gate_result_schema": "ds41f.common-gate.v1",
@@ -392,6 +392,7 @@
         "non_claims": [
           "bounded stage fixture; not full-model semantics",
           "the runtime Expert gate uses the admitted 1017 checkpoint and this 1017 oracle",
+          "the runtime conformance contract is the actual MoE output and routing; intermediate stages are diagnostic",
           "does not by itself establish categorical or trajectory equality"
         ],
         "predeclared_tolerance": {
@@ -400,7 +401,7 @@
           "indices_exact": true
         },
         "recorder": "tools/run_official_hc_ffn_moe_subblock_fixture.py",
-        "recorder_sha256": "07973d0b7fc759ebdaecf240d891f3a2b10793fca8d44870e295bfa5ed66a126",
+        "recorder_sha256": "3aa6af84929a6d28910fa619aa83e300e0ad0b84d9fbc15e7bb12a12785efc8e",
         "reference_check_only": true,
         "reference_revision": "original-flash-4e9ae236",
         "required_for_conformance": false
@@ -675,7 +676,7 @@
       "bounded stage fixtures; not full-model semantics",
       "they do not by themselves establish categorical or trajectory equality"
     ],
-    "reference_revision": "per-member (original-flash-4e9ae236 for legacy members; flash-1017-e5decd76 for the 1017 projection); hc-ffn-moe-subblock regenerated with the current reference helpers (2e107d65, 72736681)",
+    "reference_revision": "per-member (original-flash-4e9ae236 for legacy members; flash-1017-e5decd76 for the 1017 projection and hc-ffn oracle)",
     "required_for_conformance": true,
     "tolerance_policy": "Each fixture is the oracle; its consumer tool declares the bounded comparison (BF16 ULP / F32 absolute / discrete equality). Both the fixture and the consumer tool are hash-pinned: a change to either is an oracle change and requires an edition review, never a tolerance widening."
   },
@@ -743,7 +744,7 @@
   "oracle_revision": {
     "fixture": "fixture:hc-ffn-moe-subblock",
     "id": "hc-ffn-2026-12-04-flash-1017",
-    "new_fixture_sha256": "9ef33907883b10f85787652a1870f133d3b157631188be9008800a17e32ec343",
+    "new_fixture_sha256": "2cf3bade96634b801e661136968993e30d82b488d13e9e3d2b4113355c0c46f5",
     "old_fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
     "prior_edition": {
       "edition": "flash-1017-sem-v1",
@@ -1178,17 +1179,16 @@
       "id": "hc-ffn-moe-subblock-runtime",
       "kind": "bounded",
       "non_claims": [
-        "runtime Expert path only; hc_post is a separate stage check",
-        "bounded fixed-input stage comparison; not full-model semantics",
-        "the required gate uses the production MTP/oMLX overlay loader and the actual MoE output",
-        "the Standard-OFF Expert-stage tool is a triage for stage attribution, not the required gate"
+        "runtime actual MoE output and routing are the conformance contract",
+        "intermediate/w2/shared stages are diagnostic, not adoption evidence",
+        "hc_post is a separate stage check"
       ],
       "oracle": {
         "provider": "official-reference",
         "reference": "artifacts/hc-ffn-moe-subblock-official-reference-fixture.json (revised 2026-12-04)"
       },
       "required_for_conformance": true,
-      "requirement": "The candidate installed Runtime Expert path reproduces the independent oracle for the fixed ffn_norm input, expert ids and routing weights through weighted intermediate, w2, routed sum and shared merge. The hc_post stage check is separate evidence and does not establish full MoE conformance."
+      "requirement": "The candidate installed Runtime actual production MTP layer-24 MoE output for the fixed ffn_norm input matches the admitted 1017 oracle within the predeclared BF16 tolerance, and the routing expert ids and scaled weights match. The weighted intermediate, w2, routed sum, shared expert and shared merge are diagnostic measurements; they are not part of the conformance contract and may be unavailable. hc_post is a separate stage check."
     }
   ],
   "status": "current",

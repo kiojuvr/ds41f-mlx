@@ -257,6 +257,28 @@ def test_runtime_expert_gate_rejects_missing_stage_evidence(tmp_path, edition):
     assert any('runtime Expert fixture hash differs from the edition' in problem for problem in problems)
 
 
+def test_runtime_expert_gate_accepts_unavailable_diagnostics(tmp_path, edition):
+    workspace = Workspace(tmp_path)
+    payload = _all_pass(edition, workspace)
+    seam = 'hc-ffn-moe-subblock-runtime'
+    document = workspace.gate_result(seam, edition)
+    raw = Path(document['detail']['result'])
+    raw_document = json.loads(raw.read_text())
+    raw_document['stages'] = [row for row in raw_document['stages']
+                              if row['stage'] in ('routing', 'full_moe_output')]
+    raw.write_text(json.dumps(raw_document))
+    document['detail']['result_sha256'] = _sha(raw)
+    entry = _file_evidence(tmp_path, document, 'runtime-unavailable-diagnostics.json')
+    workspace.receipt(seam, edition, evidence=[entry])
+    payload = workspace.input(edition)
+    receipt, problems = conformance.evaluate(
+        edition, checker.sha256_file(EDITION), payload,
+        receipt_root=tmp_path, evidence_root=tmp_path)
+    assert problems == []
+    assert receipt is not None
+    assert receipt['verdict'] == 'conforms'
+
+
 def test_gate_tool_missing_lists_a_broken_runtime_expert_path(edition):
     assert checker.gate_tool_missing(edition) == []
     broken = copy.deepcopy(edition)

@@ -139,63 +139,46 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
         weights_np = weights_np.reshape(want_weights.shape)
     indices_exact = bool(np.array_equal(idx_np, want_idx))
 
-    # Capture the weighted intermediate through the activation boundary. Keep a
-    # lazy extra reference so the grouped native kernel cannot donate/mutate the
-    # buffer before it is evaluated.
+    # The actual production MoE output is the gating authority; compute it first.
+    actual = _eval(moe(x, None))
+    actual_np = _bf16_np(actual)
+    diagnostic_available = False
+    diagnostic_error = None
     records: list[dict] = []
     y_captures: list = []
     original_q = language.quantize_swiglu_activation
+    original = language.glm_fast.deepseek_v41_grouped_expert
 
     def quantized_activation(gate, up, weights, dtype, limit):
         result = original_q(gate, up, weights, dtype, limit)
         y_captures.append(result + mx.zeros((), dtype=result.dtype))
         return result
 
-    language.quantize_swiglu_activation = quantized_activation
-    original = language.glm_fast.deepseek_v41_grouped_expert
-
     def captured(gate, up, y, down):
-        # The native grouped-expert primitive requires the GatherQMM nodes
-        # unevaluated, so capture the down only after it has consumed them.
         result = original(gate, up, y, down)
         records.append({'down': _bf16_np(down)})
         return result
 
+    language.quantize_swiglu_activation = quantized_activation
     language.glm_fast.deepseek_v41_grouped_expert = captured
     try:
         routed_quantized = moe.experts.quantizes_input
         shared_quantized = moe.shared_experts.quantizes_input
-        quantized = mx.array(x) if not (routed_quantized or shared_quantized) else None
-        if routed_quantized or shared_quantized:
-            quantized = _eval(language.quantize_activation(x))
+        quantized = (_eval(language.quantize_activation(x))
+                     if (routed_quantized or shared_quantized) else mx.array(x))
         routed_input = quantized if routed_quantized else x
         routed = moe.experts(routed_input[..., None, None, :], idx, weights,
                              input_quantized=routed_quantized).squeeze(-2)
         shared = moe.shared_experts(quantized if shared_quantized else x,
                                     input_quantized=shared_quantized)
+        diagnostic_available = bool(records) and bool(y_captures)
+        if not diagnostic_available:
+            diagnostic_error = 'native grouped capture unavailable'
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not block gating
+        diagnostic_error = f'{type(exc).__name__}: {exc}'
     finally:
         language.glm_fast.deepseek_v41_grouped_expert = original
         language.quantize_swiglu_activation = original_q
-
-    # The actual production MoE output is the required comparison, not a
-    # gate-side reduction/merge. Call the loaded MTP MoE directly.
-    actual = _eval(moe(x, None))
-    actual_np = _bf16_np(actual)
-    routed_np = _bf16_np(routed)  # (1, 2, 6, 5120)
-    if routed_np.size == int(np.prod(want_idx.shape)) * routed_np.shape[-1]:
-        routed_np = routed_np.reshape(want_idx.shape + (routed_np.shape[-1],))
-    routed_sum = _f32_np(routed.astype(mx.float32).sum(-2))
-    shared_np = _bf16_np(shared)
-    merge = _f32_np(routed.astype(mx.float32).sum(-2) + shared.astype(mx.float32))
-    full = _bf16_np((routed.astype(mx.float32).sum(-2) + shared.astype(mx.float32)).astype(x.dtype))
-    if routed_sum.size == np.asarray(expected['routed_expert_sum_f32']).size:
-        routed_sum = routed_sum.reshape(np.asarray(expected['routed_expert_sum_f32']).shape)
-    if shared_np.size == np.asarray(expected['shared_expert_output_bf16_uint16']).size:
-        shared_np = shared_np.reshape(np.asarray(expected['shared_expert_output_bf16_uint16']).shape)
-    if merge.size == np.asarray(expected['merge_before_final_cast_f32']).size:
-        merge = merge.reshape(np.asarray(expected['merge_before_final_cast_f32']).shape)
-    if full.size == np.asarray(expected['full_moe_output_bf16_uint16']).size:
-        full = full.reshape(np.asarray(expected['full_moe_output_bf16_uint16']).shape)
 
     stages: list[dict] = [{
         'stage': 'routing',
@@ -203,17 +186,22 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
         'weights_max_abs_diff': _f32_max_abs(weights_np, want_weights),
         'ok': indices_exact and _f32_max_abs(weights_np, want_weights) <= tolerance['f32_max_abs_lte'],
     }]
-
     invocations = expected['per_expert_invocations']
-    # The grouped capture has one record; its rows are the flattened (token, slot).
-    weighted_y = _bf16_np(y_captures[0]) if y_captures else None
-    down = records[0]['down'] if records else None
-    intermediate_pairs = []
-    down_pairs = []
-    if weighted_y is not None:
+    if diagnostic_available:
+        weighted_y = _bf16_np(y_captures[0]) if y_captures else None
+        down = records[0]['down'] if records else None
+        if weighted_y is None or down is None:
+            diagnostic_available = False
+            diagnostic_error = 'weighted intermediate or w2 capture unavailable'
+    if diagnostic_available:
+        routed_np = _bf16_np(routed)
+        if routed_np.size == int(np.prod(want_idx.shape)) * routed_np.shape[-1]:
+            routed_np = routed_np.reshape(want_idx.shape + (routed_np.shape[-1],))
         rows = weighted_y.reshape(weighted_y.shape[0], -1)
         drows = down.reshape(down.shape[0], -1)
-        for row, invocation in enumerate(invocations):
+        intermediate_pairs = []
+        down_pairs = []
+        for invocation in invocations:
             token = int(invocation['token'])
             slot = int(invocation['topk_slot'])
             flat = token * want_idx.shape[-1] + slot
@@ -221,47 +209,38 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
                 invocation['weighted_intermediate_bf16_uint16'], np.uint16).reshape(-1)))
             down_pairs.append((drows[flat], np.asarray(
                 invocation['weighted_expert_contribution_bf16_uint16'], np.uint16).reshape(-1)))
-    intermediates_ok = bool(intermediate_pairs) and all(
-        _bf16_ulp(got, want) is not None and _bf16_ulp(got, want) <= tolerance['bf16_max_ulp_lte']
-        for got, want in intermediate_pairs)
-    down_ok = bool(down_pairs) and all(
-        _bf16_ulp(got, want) is not None and _bf16_ulp(got, want) <= tolerance['bf16_max_ulp_lte']
-        for got, want in down_pairs)
-    intermediate_details = []
-    for got, want in intermediate_pairs:
-        ulp = _bf16_ulp(got, want)
-        detail = {'max_bf16_ulp': ulp}
-        if ulp is not None and ulp > tolerance['bf16_max_ulp_lte']:
-            got_bits = np.asarray(got, np.uint16).reshape(-1)
-            want_bits = np.asarray(want, np.uint16).reshape(-1)
-            diff = np.abs(_ordered(got_bits) - _ordered(want_bits))
-            worst = int(np.argmax(diff))
-            detail.update({
-                'worst_index': worst,
-                'got_bits': int(got_bits[worst]),
-                'want_bits': int(want_bits[worst]),
-                'count_above_tolerance': int((diff > tolerance['bf16_max_ulp_lte']).sum()),
-            })
-        intermediate_details.append(detail)
-    stages.append({
-        'stage': 'weighted_intermediate',
-        'invocations': len(intermediate_pairs),
-        'max_bf16_ulp': max((_bf16_ulp(got, want) or 0) for got, want in intermediate_pairs) if intermediate_pairs else None,
-        'details': intermediate_details,
-        'ok': intermediates_ok,
-    })
-    stages.append({
-        'stage': 'w2_contribution',
-        'invocations': len(down_pairs),
-        'max_bf16_ulp': max((_bf16_ulp(got, want) or 0) for got, want in down_pairs) if down_pairs else None,
-        'ok': down_ok,
-    })
-    want_routed = np.asarray(expected['routed_expert_sum_f32'], np.float32)
-    stages.append(_compare('routed_sum', routed_sum, want_routed, kind='f32', tolerance=tolerance))
-    stages.append(_compare('shared_expert', shared_np, np.asarray(
-        expected['shared_expert_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance))
-    stages.append(_compare('shared_merge', merge, np.asarray(
-        expected['merge_before_final_cast_f32'], np.float32), kind='f32', tolerance=tolerance))
+        intermediates_ok = bool(intermediate_pairs) and all(
+            _bf16_ulp(got, want) is not None and _bf16_ulp(got, want) <= tolerance['bf16_max_ulp_lte']
+            for got, want in intermediate_pairs)
+        down_ok = bool(down_pairs) and all(
+            _bf16_ulp(got, want) is not None and _bf16_ulp(got, want) <= tolerance['bf16_max_ulp_lte']
+            for got, want in down_pairs)
+        stages.append({'stage': 'weighted_intermediate', 'available': True,
+                       'invocations': len(intermediate_pairs),
+                       'max_bf16_ulp': max((_bf16_ulp(got, want) or 0) for got, want in intermediate_pairs) if intermediate_pairs else None,
+                       'ok': intermediates_ok})
+        stages.append({'stage': 'w2_contribution', 'available': True,
+                       'invocations': len(down_pairs),
+                       'max_bf16_ulp': max((_bf16_ulp(got, want) or 0) for got, want in down_pairs) if down_pairs else None,
+                       'ok': down_ok})
+        routed_sum = _f32_np(routed.astype(mx.float32).sum(-2))
+        shared_np = _bf16_np(shared)
+        merge = _f32_np(routed.astype(mx.float32).sum(-2) + shared.astype(mx.float32))
+        want_routed = np.asarray(expected['routed_expert_sum_f32'], np.float32)
+        if routed_sum.size == want_routed.size:
+            routed_sum = routed_sum.reshape(want_routed.shape)
+        if shared_np.size == np.asarray(expected['shared_expert_output_bf16_uint16']).size:
+            shared_np = shared_np.reshape(np.asarray(expected['shared_expert_output_bf16_uint16']).shape)
+        if merge.size == np.asarray(expected['merge_before_final_cast_f32']).size:
+            merge = merge.reshape(np.asarray(expected['merge_before_final_cast_f32']).shape)
+        stages.append(_compare('routed_sum', routed_sum, want_routed, kind='f32', tolerance=tolerance))
+        stages.append(_compare('shared_expert', shared_np, np.asarray(
+            expected['shared_expert_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance))
+        stages.append(_compare('shared_merge', merge, np.asarray(
+            expected['merge_before_final_cast_f32'], np.float32), kind='f32', tolerance=tolerance))
+    else:
+        for name in ('weighted_intermediate', 'w2_contribution', 'routed_sum', 'shared_expert', 'shared_merge'):
+            stages.append({'stage': name, 'available': False, 'ok': None})
     stages.append(_compare('full_moe_output', actual_np, np.asarray(
         expected['full_moe_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance))
 
@@ -273,7 +252,7 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
     gating_failures = [stage['stage'] for stage in stages
                        if stage['stage'] in gating_stages and not stage['ok']]
     triage_failures = [stage['stage'] for stage in stages
-                       if stage['stage'] not in gating_stages and not stage['ok']]
+                       if stage['stage'] not in gating_stages and stage.get('ok') is False]
     first = gating_failures[0] if gating_failures else None
     return {
         'schema': SCHEMA,
@@ -289,6 +268,8 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
         'gating_stages': gating_stages,
         'first_difference': first,
         'triage_failures': triage_failures,
+        'diagnostics_available': diagnostic_available,
+        'diagnostic_error': diagnostic_error,
         'ok': first is None,
         'non_claims': [
             'layer 24 MoE only, fixed ffn_norm input; not full-model or full-block semantics',

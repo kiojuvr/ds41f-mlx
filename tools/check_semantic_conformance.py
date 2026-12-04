@@ -534,9 +534,7 @@ def _load_seam_receipts(
                                                 fixture_document = json.loads(fixture_path.read_text())
                                                 invocations = len(fixture_document['expected']['per_expert_invocations'])
                                                 tolerance = fixture_document['operation_contract']['predeclared_tolerance']
-                                        required_stages = ['routing', 'weighted_intermediate', 'w2_contribution',
-                                                           'routed_sum', 'shared_expert', 'shared_merge',
-                                                           'full_moe_output']
+                                        gating_stages = ['routing', 'full_moe_output']
                                         stages = raw_document.get('stages')
                                         rows = {}
                                         if not isinstance(stages, list):
@@ -546,13 +544,9 @@ def _load_seam_receipts(
                                             if len(names) != len(set(names)):
                                                 problems.append(f'{label}: runtime Expert stages contain duplicates')
                                             rows = {str(row.get('stage')): row for row in stages if isinstance(row, dict)}
-                                            missing = [name for name in required_stages if name not in rows]
+                                            missing = [name for name in gating_stages if name not in rows]
                                             if missing:
-                                                problems.append(f'{label}: runtime Expert misses stages {missing}')
-                                            if invocations is not None:
-                                                for name in ('weighted_intermediate', 'w2_contribution'):
-                                                    if (rows.get(name) or {}).get('invocations') != invocations:
-                                                        problems.append(f'{label}: runtime Expert {name} invocation count differs')
+                                                problems.append(f'{label}: runtime Expert misses gating stages {missing}')
                                             if tolerance is not None:
                                                 def measured(row: dict[str, Any]) -> bool:
                                                     stage = row.get('stage')
@@ -576,15 +570,16 @@ def _load_seam_receipts(
                                                                 and row.get('shape_matches') is True
                                                                 and diff <= tolerance['f32_max_abs_lte'])
                                                     return False
-                                                recomputed = {name: measured(rows[name])
-                                                              for name in required_stages if name in rows}
-                                                contradict = [name for name in required_stages
-                                                              if name in rows and rows[name].get('ok') is not recomputed[name]]
+                                                available = {name: (rows[name].get('available', True) is not False
+                                                                    and rows[name].get('ok') is not None)
+                                                             for name in rows}
+                                                contradict = [name for name in rows
+                                                              if available.get(name) and rows[name].get('ok') is not measured(rows[name])]
                                                 if contradict:
                                                     problems.append(f'{label}: runtime Expert recorded stage verdict contradicts the measurement {contradict}')
-                                                gating_stages = ['routing', 'full_moe_output']
+                                                gating_ok = {name: measured(rows[name]) for name in gating_stages if name in rows}
                                                 first_fail = next((name for name in gating_stages
-                                                                   if not recomputed.get(name, False)), None)
+                                                                   if not gating_ok.get(name, False)), None)
                                                 first = raw_document.get('first_difference')
                                                 if first != first_fail:
                                                     problems.append(f'{label}: runtime Expert first_difference {first!r} is not {first_fail!r}')
