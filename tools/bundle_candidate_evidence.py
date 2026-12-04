@@ -171,7 +171,10 @@ def main() -> int:
                         help='original bundle manifest whose files[].source are the captured evidence paths')
     args = parser.parse_args()
     deploy_dir = Path(args.deploy_dir)
-    target = Path(args.bundle_dir).resolve()
+    raw_target = Path(args.bundle_dir)
+    if raw_target.is_symlink():
+        raise SystemExit(f'refusing symlinked bundle output {raw_target}')
+    target = raw_target.resolve()
     if target.exists():
         if not args.force:
             raise SystemExit(f'refusing to replace existing bundle {target}; pass --force explicitly')

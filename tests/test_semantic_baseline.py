@@ -395,10 +395,11 @@ def test_bundler_builds_in_a_temporary_directory(tmp_path):
     manifest = json.loads((target / 'manifest.json').read_text())
     assert manifest['path_map']['rule']
     assert manifest['captured_deploy_dir'] == str(source.resolve())
+    tracked_manifest = json.loads((tracked / 'manifest.json').read_text())
+    tracked_sources = {entry['bundle']: entry['source'] for entry in tracked_manifest['files']}
     captured = {entry['bundle']: entry['source'] for entry in manifest['files']}
-    assert captured['admission.json'] == str(ROOT / '.deploy/candidate-7a0ecbc/admission.json')
-    assert captured['seams/receipt-fixture_rmsnorm.json'] == str(
-        ROOT / '.deploy/candidate-7a0ecbc/seams/receipt-fixture_rmsnorm.json')
+    assert captured['admission.json'] == tracked_sources['admission.json']
+    assert captured['seams/receipt-fixture_rmsnorm.json'] == tracked_sources['seams/receipt-fixture_rmsnorm.json']
     for entry in manifest['files']:
         assert _sha(target / entry['bundle']) == entry['sha256'], entry['bundle']
     original = ROOT / '.deploy/candidate-7a0ecbc'
@@ -486,8 +487,12 @@ def test_bundler_rebuilds_a_bundle_in_a_relocated_checkout(tmp_path):
         cwd=relocated, capture_output=True, text=True, timeout=600)
     assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
     manifest = json.loads((rebuilt / 'manifest.json').read_text())
-    assert manifest['captured_repo_root'] == str(ROOT)
-    assert manifest['files'][0]['source'].startswith(str(ROOT / '.deploy'))
+    tracked_manifest = json.loads((tracked / 'manifest.json').read_text())
+    tracked_sources = {entry['bundle']: entry['source'] for entry in tracked_manifest['files']}
+    assert manifest['captured_repo_root'] == tracked_manifest['captured_repo_root']
+    for entry in manifest['files']:
+        if entry['bundle'] in tracked_sources:
+            assert entry['source'] == tracked_sources[entry['bundle']], entry['bundle']
     out = tmp_path / 'rebuilt-conformance.json'
     completed = subprocess.run(
         [sys.executable, str(relocated / 'tools/check_semantic_conformance.py'),
@@ -512,6 +517,17 @@ def test_bundler_force_rejects_a_symlinked_manifest(tmp_path):
     (target / 'manifest.json').symlink_to(external)
     assert _run_bundler(source, target, '--force').returncode != 0
     assert (target / 'manifest.json').is_symlink()
+
+
+def test_bundler_force_rejects_a_symlinked_output(tmp_path):
+    source = _tracked_deploy_source(tmp_path)
+    real = tmp_path / 'real-bundle'
+    assert _run_bundler(source, real).returncode == 0
+    link = tmp_path / 'bundle-link'
+    link.symlink_to(real)
+    assert _run_bundler(source, link, '--force').returncode != 0
+    assert link.is_symlink()
+    assert (real / 'manifest.json').exists()
 
 
 def test_runtime_seam_references_the_1017_fixture(edition):
