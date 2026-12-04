@@ -112,7 +112,7 @@ def main():
                 assert not health['fatal_error'] and not health['active_requests'] and not health['queued_requests']
                 return result
 
-            for size in (8192, 32768, 262144):
+            for size in (8192, 32768, 131072, 262144):
                 request = sized_request(size)
                 result = run(str(size)+'-cold', request)
             # Three consecutive ordinary requests extend the real settled output.

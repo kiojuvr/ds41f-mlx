@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 import shutil
 import sys
@@ -24,16 +25,17 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(deploy_dir: Path, bundle_dir: Path, edition: Path) -> dict:
+def build(deploy_dir: Path, bundle_dir: Path, final_dir: Path, edition: Path) -> dict:
     deploy_dir = deploy_dir.resolve()
     bundle_dir = bundle_dir.resolve()
+    final_dir = final_dir.resolve()
     receipt = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc-conforms.json'
     input_path = deploy_dir / 'input.json'
     payload = json.loads(input_path.read_text())
-    bundle_rel = bundle_dir.relative_to(ROOT).as_posix()
-    if bundle_dir.exists():
-        shutil.rmtree(bundle_dir)
-    bundle_dir.mkdir(parents=True)
+    try:
+        bundle_rel = final_dir.relative_to(ROOT).as_posix()
+    except ValueError:
+        bundle_rel = str(final_dir)
     files: list[dict] = []
 
     def copy(source: Path, target: Path, role: str) -> None:
@@ -78,9 +80,14 @@ def build(deploy_dir: Path, bundle_dir: Path, edition: Path) -> dict:
             'rewrites': ['seam_receipts -> bundle seams/', 'admission_evidence[].path -> bundle admission.json'],
         },
         'files': files,
+        'path_map': {
+            'manifest': 'manifest.json',
+            'rule': 'the conformance resolves every captured files[].source path, absolute or repo-relative, to files[].bundle; the saved receipt bytes are not rewritten',
+        },
         'verification': {
             'command': (f'python tools/check_semantic_conformance.py --edition '
                         f'{edition.relative_to(ROOT).as_posix()} --input {bundle_rel}/input.json '
+                        f'--path-map {bundle_rel}/manifest.json '
                         f'--receipt-root . --evidence-root . --out /tmp/conformance.json'),
             'expected': {'verdict': 'conforms', 'adoption_eligible': True},
             'manifest_check': 'every files[].bundle SHA-256 equals files[].sha256',
@@ -94,13 +101,34 @@ def build(deploy_dir: Path, bundle_dir: Path, edition: Path) -> dict:
     return manifest
 
 
+def verify(bundle_dir: Path, manifest: dict) -> None:
+    for entry in manifest['files']:
+        target = bundle_dir / entry['bundle']
+        if not target.exists() or sha256_file(target) != entry['sha256']:
+            raise ValueError(f"bundle copy {entry['bundle']} does not match its recorded SHA-256")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deploy-dir', default=str(ROOT / '.deploy/candidate-7a0ecbc'))
     parser.add_argument('--bundle-dir', default=str(ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc'))
     parser.add_argument('--edition', default=str(ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'))
+    parser.add_argument('--force', action='store_true',
+                        help='replace an existing bundle directory; refused by default')
     args = parser.parse_args()
-    manifest = build(Path(args.deploy_dir), Path(args.bundle_dir), Path(args.edition))
+    deploy_dir = Path(args.deploy_dir)
+    target = Path(args.bundle_dir).resolve()
+    if target.exists() and not args.force:
+        raise SystemExit(f'refusing to replace existing bundle {target}; pass --force explicitly')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='candidate-evidence-', dir=target.parent) as tmp:
+        staging = Path(tmp) / 'bundle'
+        staging.mkdir()
+        manifest = build(deploy_dir, staging, target, Path(args.edition))
+        verify(staging, manifest)
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(staging), str(target))
     print(f"bundle {len(manifest['files'])} files receipt={manifest['conformance_receipt']['sha256'][:16]}")
     return 0
 

@@ -841,6 +841,10 @@
     }
   ],
   "limitations": "The individual seam receipts keep the captured absolute evidence paths; the bundle copies and this manifest preserve them for tracing. Re-running the conformance from a different checkout additionally needs those captured evidence paths (or a rebased copy of the individual evidence files).",
+  "path_map": {
+    "manifest": "manifest.json",
+    "rule": "the conformance resolves every captured files[].source path, absolute or repo-relative, to files[].bundle; the saved receipt bytes are not rewritten"
+  },
   "rebased_input": {
     "bundle": "input.json",
     "captured": "input.captured.json",
@@ -851,7 +855,7 @@
   },
   "schema": "ds41f.candidate-evidence-bundle.v1",
   "verification": {
-    "command": "python tools/check_semantic_conformance.py --edition docs/semantic-edition/flash-1017-sem-v1.json --input docs/semantic-edition/receipts/candidate-7a0ecbc/input.json --receipt-root . --evidence-root . --out /tmp/conformance.json",
+    "command": "python tools/check_semantic_conformance.py --edition docs/semantic-edition/flash-1017-sem-v1.json --input docs/semantic-edition/receipts/candidate-7a0ecbc/input.json --path-map docs/semantic-edition/receipts/candidate-7a0ecbc/manifest.json --receipt-root . --evidence-root . --out /tmp/conformance.json",
     "expected": {
       "adoption_eligible": true,
       "verdict": "conforms"

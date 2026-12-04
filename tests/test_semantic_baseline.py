@@ -305,24 +305,61 @@ def test_runtime_expert_gate_rejects_an_unmeasured_gating_stage(tmp_path, editio
     assert any('gating stage full_moe_output has no verdict' in problem for problem in problems)
 
 
-def test_candidate_evidence_bundle_is_verifiable(tmp_path):
+def test_candidate_evidence_bundle_is_verifiable_without_original_deploy(tmp_path):
     bundle = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
     manifest = json.loads((bundle / 'manifest.json').read_text())
-    assert manifest['schema'] == 'ds41f.candidate-evidence-bundle.v1'
+    assert manifest['path_map']['rule']
     for entry in manifest['files']:
         assert _sha(bundle / entry['bundle']) == entry['sha256'], entry['bundle']
     receipt = ROOT / manifest['conformance_receipt']['path']
     assert _sha(receipt) == manifest['conformance_receipt']['sha256']
-    out = tmp_path / 'bundle-conformance.json'
+    original = ROOT / '.deploy/candidate-7a0ecbc'
+    hidden = original.with_name('candidate-7a0ecbc.bundle-test-hidden')
+    if original.exists():
+        original.rename(hidden)
+    try:
+        out = tmp_path / 'bundle-conformance.json'
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / 'tools/check_semantic_conformance.py'),
+             '--edition', str(EDITION), '--input', str(bundle / 'input.json'),
+             '--path-map', str(bundle / 'manifest.json'),
+             '--receipt-root', str(ROOT), '--evidence-root', str(ROOT), '--out', str(out)],
+            cwd=ROOT, capture_output=True, text=True, timeout=600)
+        assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
+        document = json.loads(out.read_text())
+        assert document['verdict'] == 'conforms'
+        assert document['adoption_eligible'] is True
+    finally:
+        if hidden.exists():
+            hidden.rename(original)
+
+
+def test_bundler_refuses_an_existing_bundle(tmp_path):
+    target = tmp_path / 'bundle'
+    target.mkdir()
+    sentinel = target / 'keep.txt'
+    sentinel.write_text('keep')
     completed = subprocess.run(
-        [str(ROOT / '.venv/bin/python'), str(ROOT / 'tools/check_semantic_conformance.py'),
-         '--edition', str(EDITION), '--input', str(bundle / 'input.json'),
-         '--receipt-root', str(ROOT), '--evidence-root', str(ROOT), '--out', str(out)],
-        cwd=ROOT, capture_output=True, text=True, timeout=600)
-    assert completed.returncode == 0, (completed.stdout[-2000:], completed.stderr[-2000:])
-    document = json.loads(out.read_text())
-    assert document['verdict'] == 'conforms'
-    assert document['adoption_eligible'] is True
+        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(ROOT / '.deploy/candidate-7a0ecbc'),
+         '--bundle-dir', str(target)],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert completed.returncode != 0
+    assert sentinel.read_text() == 'keep'
+
+
+def test_bundler_builds_in_a_temporary_directory(tmp_path):
+    target = tmp_path / 'new-bundle'
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(ROOT / '.deploy/candidate-7a0ecbc'),
+         '--bundle-dir', str(target)],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
+    manifest = json.loads((target / 'manifest.json').read_text())
+    assert manifest['path_map']['rule']
+    for entry in manifest['files']:
+        assert _sha(target / entry['bundle']) == entry['sha256'], entry['bundle']
 
 
 def test_runtime_seam_references_the_1017_fixture(edition):

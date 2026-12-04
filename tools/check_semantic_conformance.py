@@ -45,7 +45,31 @@ REQUIRED_EXECUTION = (
 SEMANTIC_KINDS = {'exact', 'specified', 'invariant', 'distributional'}
 
 
+_EVIDENCE_MAP: dict[str, str] = {}
+
+
+def _load_path_map(manifest_path: Path) -> dict[str, str]:
+    """Build captured-path -> bundle-copy from a candidate evidence manifest."""
+    manifest_path = manifest_path.resolve()
+    document = json.loads(manifest_path.read_text())
+    mapping: dict[str, str] = {}
+    for entry in document.get('files') or []:
+        if not isinstance(entry, dict):
+            continue
+        source, bundle = entry.get('source'), entry.get('bundle')
+        if isinstance(source, str) and isinstance(bundle, str):
+            target = str((manifest_path.parent / bundle).resolve())
+            mapping[source] = target
+            try:
+                mapping[Path(source).relative_to(ROOT).as_posix()] = target
+            except ValueError:
+                pass
+    return mapping
+
+
 def _resolve(path: str | Path, root: Path) -> Path:
+    if isinstance(path, str) and path in _EVIDENCE_MAP:
+        return Path(_EVIDENCE_MAP[path])
     candidate = Path(path)
     return candidate if candidate.is_absolute() else root / candidate
 
@@ -311,7 +335,7 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
         if not isinstance(consumer_result, str) or not isinstance(consumer_sha256, str):
             problems.append('common gate consumer result provenance is missing')
             return problems
-        consumer_path = Path(consumer_result)
+        consumer_path = _resolve(consumer_result, ROOT)
         if not consumer_path.exists():
             problems.append(f'common gate consumer result is missing: {consumer_result}')
         elif edition_checker.sha256_file(consumer_path) != consumer_sha256:
@@ -336,7 +360,7 @@ def _common_gate_errors(document: dict[str, Any], sid: str, seam: dict[str, Any]
         if not isinstance(junit, str) or not isinstance(junit_sha256, str):
             problems.append('common gate JUnit provenance is missing')
             return problems
-        junit_path = Path(junit)
+        junit_path = _resolve(junit, ROOT)
         if not junit_path.exists():
             problems.append(f'common gate JUnit is missing: {junit}')
         elif edition_checker.sha256_file(junit_path) != junit_sha256:
@@ -718,8 +742,16 @@ def evaluate(
     receipt_root: Path = ROOT,
     evidence_root: Path = ROOT,
     recorded: str | None = None,
+    path_map: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Validate the candidate input and derive the receipt.  Errors mean invalid input."""
+    """Validate the candidate input and derive the receipt.  Errors mean invalid input.
+
+    `path_map` maps captured absolute evidence paths to relocated copies (for
+    example a Git-tracked evidence bundle), so the saved receipt bytes are never
+    rewritten.
+    """
+    _EVIDENCE_MAP.clear()
+    _EVIDENCE_MAP.update(path_map or {})
     problems: list[str] = []
     seams = edition_checker.expand_seams(edition)
     if payload.get('schema') != INPUT_SCHEMA:
@@ -859,6 +891,7 @@ def main() -> int:
     parser.add_argument('--template', action='store_true', help='print a candidate input template and exit')
     parser.add_argument('--receipt-root', default=str(ROOT), help='root for seam receipt paths')
     parser.add_argument('--evidence-root', default=str(ROOT), help='root for evidence paths')
+    parser.add_argument('--path-map', help='evidence manifest whose files[].source -> files[].bundle map relocates captured paths')
     args = parser.parse_args()
 
     edition = edition_checker.load(args.edition)
@@ -901,6 +934,7 @@ def main() -> int:
         ledger_sha256=ledger_sha,
         receipt_root=Path(args.receipt_root),
         evidence_root=Path(args.evidence_root),
+        path_map=(_load_path_map(Path(args.path_map)) if args.path_map else None),
     )
     if problems:
         print('FAIL conformance input is invalid')
