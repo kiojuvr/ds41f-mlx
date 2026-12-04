@@ -291,3 +291,29 @@ def test_candidate_runtime_hc_post_rejects_the_archived_fixture(tmp_path):
     record = json.loads(out.read_text())
     assert record['ok'] is False
     assert record['max_bf16_ulp'] > 1
+
+
+EXPERT_PATH_TOOL = ROOT / 'tools/check_runtime_hc_ffn_expert_path.py'
+ORIGINAL_FLASH = Path('/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash')
+
+
+def test_runtime_expert_path_tool_runs_against_the_fixture(tmp_path):
+    if not (CANDIDATE_PYTHON.exists() and ORIGINAL_FLASH.exists()
+            and REVISED_HC_FFN_FIXTURE.exists()):
+        pytest.skip('candidate runtime, original-Flash checkpoint or fixture is not mounted')
+    out = tmp_path / 'runtime-expert.json'
+    completed = subprocess.run(
+        [str(CANDIDATE_PYTHON), str(EXPERT_PATH_TOOL),
+         '--fixture', str(REVISED_HC_FFN_FIXTURE), '--out', str(out)],
+        cwd=ROOT, capture_output=True, text=True, timeout=900)
+    assert completed.returncode in (0, 1), (completed.stdout[-2000:], completed.stderr[-2000:])
+    record = json.loads(out.read_text())
+    assert record['schema'] == 'ds41f.runtime-hc-ffn-expert-path.v1'
+    assert record['fixture_sha256'] == hashlib.sha256(REVISED_HC_FFN_FIXTURE.read_bytes()).hexdigest()
+    assert record['checkpoint'] == str(ORIGINAL_FLASH)
+    stages = {row['stage']: row for row in record['stages']}
+    assert set(stages) >= {'routing', 'weighted_intermediate', 'w2_contribution',
+                           'routed_sum', 'shared_expert', 'shared_merge', 'full_moe_output'}
+    assert stages['routing']['ok'] is True
+    assert record['first_difference'] in {None, *stages}
+    assert record['ok'] is (record['first_difference'] is None)

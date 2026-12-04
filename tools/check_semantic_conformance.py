@@ -511,6 +511,12 @@ def _load_seam_receipts(
                                         problems.extend(
                                             f'{label}: {problem}'
                                             for problem in _common_gate_errors(raw_document, sid, seams[sid], admission_source))
+                                    elif sid == 'hc-ffn-moe-subblock-runtime':
+                                        expected_checkpoint = seams[sid].get('checkpoint')
+                                        if raw_document.get('checkpoint') != expected_checkpoint:
+                                            problems.append(f'{label}: runtime Expert checkpoint differs from the edition')
+                                        if expected_checkpoint and not Path(expected_checkpoint).exists():
+                                            problems.append(f'{label}: runtime Expert checkpoint is missing')
                                     elif sid == 'fixture:attention-output-projection-1017':
                                         origin = raw_document.get('import_origin')
                                         site = raw_document.get('import_site')

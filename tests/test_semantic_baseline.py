@@ -137,24 +137,23 @@ def test_archived_edition_rechecks_at_its_revision(tmp_path):
     assert record['checker_returncode'] == 0
 
 
-def test_gate_tool_missing_lists_the_runtime_expert_path(edition):
-    missing = checker.gate_tool_missing(edition)
-    assert any(row['seam'] == 'hc-ffn-moe-subblock-runtime'
-               and row['tool'] == 'tools/check_runtime_hc_ffn_expert_path.py'
-               for row in missing)
+def test_gate_tool_missing_lists_a_broken_runtime_expert_path(edition):
+    assert checker.gate_tool_missing(edition) == []
+    broken = copy.deepcopy(edition)
+    for seam in broken['seams']:
+        if seam['id'] == 'hc-ffn-moe-subblock-runtime':
+            seam['gate_command'] = '{python} tools/missing_expert_gate.py --out {result}'
+    assert checker.gate_tool_missing(broken) == [
+        {'seam': 'hc-ffn-moe-subblock-runtime', 'tool': 'tools/missing_expert_gate.py'}]
 
 
-def test_checker_separates_structure_from_adoption_readiness():
+def test_checker_reports_structure_and_gate_tool_readiness_separately(edition):
+    assert checker.gate_tool_missing(edition) == []
     base = subprocess.run([sys.executable, str(ROOT / 'tools/check_semantic_edition.py')],
                           cwd=ROOT, capture_output=True, text=True)
     assert base.returncode == 0, base.stdout + base.stderr
     assert 'PASS semantic edition' in base.stdout
-    assert 'ADOPTION GATE NOT READY' in base.stdout
-    strict = subprocess.run(
-        [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'), '--require-gate-tools'],
-        cwd=ROOT, capture_output=True, text=True)
-    assert strict.returncode == 1
-    assert 'gate_tools' in strict.stdout
+    assert 'ADOPTION GATE NOT READY' not in base.stdout
 
 
 def test_reference_pass_without_runtime_receipt_is_incomplete(tmp_path, edition):
@@ -390,6 +389,8 @@ class Workspace:
                     'source_head': 'a' * 40,
                     'source_dirty': False,
                 }
+        if seam == 'hc-ffn-moe-subblock-runtime':
+            raw_document['checkpoint'] = seam_info.get('checkpoint')
         if schema == 'ds41f.native-attention-output-projection-1017-official-reference-validation.v1':
             raw_document['import_origin'] = '/tmp/fake/site-packages/ds41f_mlx/__init__.py'
             raw_document['import_site'] = '/tmp/fake/site-packages'
