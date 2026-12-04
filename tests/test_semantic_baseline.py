@@ -804,7 +804,7 @@ def test_ledger_bridge_historical_edition_uses_the_preserved_edition(tmp_path, e
         bad, next_edition, root=tmp_path, edition_sha256='f' * 64) == []
 
 
-def _adopted_ledger(ledger):
+def _current_arm_ledger(ledger):
     bad = copy.deepcopy(ledger)
     candidate = bad['bridge']['measured']['candidate']
     for arm in bad['arms']:
@@ -818,20 +818,37 @@ def _adopted_ledger(ledger):
     bad['arms'].append(arm)
     bad['current_arm'] = 'candidate-7a0ecbc'
     measured = bad['bridge']['measured']
-    measured['decision'] = 'adopted'
-    measured['adopted_arm'] = 'candidate-7a0ecbc'
-    measured['independent_reason'] = ('Required platform security support; the measured cost is '
-                                      'recorded in the bridge receipt.')
     measured['receipt'] = str(ROOT / measured['receipt'])
     measured['report'] = str(ROOT / measured['report'])
     measured['conformance_receipt'] = str(ROOT / measured['conformance_receipt'])
     return bad
 
 
-def test_adopted_bridge_must_use_the_current_edition(edition, ledger):
+def _adopted_ledger(ledger):
+    bad = _current_arm_ledger(ledger)
+    measured = bad['bridge']['measured']
+    measured['decision'] = 'adopted'
+    measured['adopted_arm'] = 'candidate-7a0ecbc'
+    measured['independent_reason'] = ('Required platform security support; the measured cost is '
+                                      'recorded in the bridge receipt.')
+    return bad
+
+
+def test_adopted_bridge_at_the_current_edition_is_allowed(edition, ledger):
     bad = _adopted_ledger(ledger)
     assert checker.validate_ledger(
-        bad, edition, edition_sha256=checker.sha256_file(EDITION)) == []
+        bad, edition, edition_sha256=checker.sha256_file(EDITION),
+        previous_ledger=ledger) == []
+
+
+def test_new_arm_without_a_measured_bridge_is_rejected(edition, ledger):
+    bad = _current_arm_ledger(ledger)
+    bad['bridge']['status'] = 'not_measured'
+    bad['bridge']['measured'] = None
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION),
+        previous_ledger=ledger)
+    assert any('a new adoption must record a measured bridge' in problem for problem in problems)
 
 
 def test_adopted_historical_bridge_is_rejected(tmp_path, edition, ledger):
@@ -843,9 +860,23 @@ def test_adopted_historical_bridge_is_rejected(tmp_path, edition, ledger):
     next_edition = copy.deepcopy(edition)
     next_edition['recorded'] = '2026-12-05'
     problems = checker.validate_ledger(
-        bad, next_edition, root=tmp_path, edition_sha256='f' * 64)
-    assert any('an adopted bridge must be bound to the current edition' in problem
+        bad, next_edition, root=tmp_path, edition_sha256='f' * 64,
+        previous_ledger=ledger)
+    assert any('a new adoption must use a bridge bound to the current edition' in problem
                for problem in problems)
+
+
+def test_historical_adopted_bridge_survives_an_edition_revision(tmp_path, edition, ledger):
+    current_sha = checker.sha256_file(EDITION)
+    editions = tmp_path / 'docs/semantic-edition/editions'
+    editions.mkdir(parents=True)
+    (editions / f'flash-1017-sem-v1-{current_sha}.json').write_bytes(EDITION.read_bytes())
+    adopted = _adopted_ledger(ledger)
+    next_edition = copy.deepcopy(edition)
+    next_edition['recorded'] = '2026-12-05'
+    assert checker.validate_ledger(
+        adopted, next_edition, root=tmp_path, edition_sha256='f' * 64,
+        previous_ledger=copy.deepcopy(adopted)) == []
 
 
 class Workspace:

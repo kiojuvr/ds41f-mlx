@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -538,6 +539,47 @@ def _close(problems: list[str], label: str, actual: Any, expected: Any, toleranc
     problems.append(f'{label} differs from the bridge receipt ({actual!r} vs {expected!r})')
 
 
+def head_ledger(path: Path | None, root: Path = ROOT) -> dict[str, Any] | None:
+    """Load the Git HEAD copy of a ledger for the before/after adoption check."""
+    if path is None:
+        return None
+    try:
+        relative = path.resolve().relative_to(root.resolve()).as_posix()
+        completed = subprocess.run(['git', 'show', f'HEAD:{relative}'], cwd=root,
+                                   capture_output=True, text=True)
+    except (OSError, ValueError):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        document = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _adoption_transition_problems(ledger: dict[str, Any],
+                                  edition_sha256: str | None) -> list[str]:
+    """A change of current_arm is a new adoption and needs current-edition evidence."""
+    problems: list[str] = []
+    if edition_sha256 is None:
+        return ['a new adoption needs the current edition hash']
+    bridge = ledger.get('bridge')
+    if not isinstance(bridge, dict) or bridge.get('status') != 'measured':
+        return ['a new adoption must record a measured bridge']
+    measured = bridge.get('measured')
+    if not isinstance(measured, dict):
+        return ['a new adoption must record a measured bridge']
+    current = ledger.get('current_arm')
+    if measured.get('decision') != 'adopted':
+        problems.append('a new adoption must record an adopted bridge')
+    if measured.get('adopted_arm') != current:
+        problems.append('a new adoption must name the current arm as adopted_arm')
+    if measured.get('semantic_edition_sha256') != edition_sha256:
+        problems.append('a new adoption must use a bridge bound to the current edition')
+    return problems
+
+
 def _preserved_edition(root: Path, digest: str) -> dict[str, Any] | None:
     """Return the archived edition whose file bytes hash to ``digest``."""
     directory = root / 'docs/semantic-edition/editions'
@@ -718,8 +760,6 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                 problems.append('adopted arm differs from ledger current_arm')
             if candidate and arm.get('wheel_sha256') != candidate.get('wheel_sha256'):
                 problems.append('adopted arm wheel differs from the candidate')
-        if edition_sha256 and measured_edition_sha and measured_edition_sha != edition_sha256:
-            problems.append('an adopted bridge must be bound to the current edition')
         if measured.get('performance_pass') is not True:
             reason = str(measured.get('independent_reason', '')).strip()
             if len(reason) < 20:
@@ -735,7 +775,8 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
 
 
 def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path = ROOT,
-                    edition_sha256: str | None = None) -> list[str]:
+                    edition_sha256: str | None = None,
+                    previous_ledger: dict[str, Any] | None = None) -> list[str]:
     problems: list[str] = []
     if ledger.get('schema') != 'ds41f.execution-ledger.v1':
         problems.append('unexpected ledger schema')
@@ -804,6 +845,8 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
                                                       edition, edition_sha256))
         if not str(bridge.get('policy', '')).strip():
             problems.append('ledger bridge.policy is missing')
+    if isinstance(previous_ledger, dict) and ledger.get('current_arm') != previous_ledger.get('current_arm'):
+        problems.extend(_adoption_transition_problems(ledger, edition_sha256))
     return problems
 
 
@@ -935,6 +978,7 @@ def main() -> int:
     parser.add_argument('--require-gate-tools', action='store_true',
                         help='missing required gate tools are errors')
     parser.add_argument('--no-runtime', action='store_true', help='skip the runtime registration cross-check')
+    parser.add_argument('--previous-ledger', help='ledger before the change (default: the Git HEAD copy)')
     args = parser.parse_args()
 
     edition = load(args.edition)
@@ -944,10 +988,24 @@ def main() -> int:
     except ValueError as exc:
         checks['structure'].append(str(exc))
         ledger_file = None
+    previous_ledger = None
+    previous_source = 'unavailable'
     if ledger_file is not None and ledger_file.exists():
         ledger = load(ledger_file)
+        if args.previous_ledger:
+            previous_path = Path(args.previous_ledger)
+            if not previous_path.exists():
+                checks['previous_ledger'] = [f'previous ledger is missing: {args.previous_ledger}']
+            else:
+                previous_ledger = load(previous_path)
+                previous_source = 'argument'
+        else:
+            previous_ledger = head_ledger(ledger_file)
+            if previous_ledger is not None:
+                previous_source = 'git-head'
         checks['ledger'] = validate_ledger(ledger, edition,
-                                           edition_sha256=sha256_file(Path(args.edition)))
+                                           edition_sha256=sha256_file(Path(args.edition)),
+                                           previous_ledger=previous_ledger)
         checks['lock'] = lock_cross_check(ledger)
     else:
         ledger = None
@@ -974,6 +1032,7 @@ def main() -> int:
         'edition': edition.get('edition'),
         'edition_sha256': sha256_file(Path(args.edition)),
         'ledger_sha256': sha256_file(ledger_file) if ledger is not None else None,
+        'previous_ledger': previous_source,
         'checks': checks,
         'gate_tools_missing': gate_missing,
         'gate_tools_present': not gate_missing,
