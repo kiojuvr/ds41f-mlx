@@ -722,7 +722,15 @@ def test_current_arm_mismatch_is_rejected(edition, ledger):
 def test_measured_bridge_without_record_is_rejected(edition, ledger):
     bad = copy.deepcopy(ledger)
     bad['bridge']['status'] = 'measured'
+    bad['bridge']['measured'] = None
     assert any('measured bridge' in problem for problem in checker.validate_ledger(bad, edition))
+
+
+def test_measured_bridge_receipt_hash_is_verified(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['receipt_sha256'] = '0' * 64
+    assert any('measured bridge receipt hash differs' in problem
+               for problem in checker.validate_ledger(bad, edition))
 
 
 class Workspace:

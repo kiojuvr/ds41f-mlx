@@ -78,9 +78,35 @@
     }
   ],
   "bridge": {
-    "status": "not_measured",
+    "status": "measured",
     "policy": "flash-1017-sem-v1 adoption_policy.performance",
-    "measured": null,
+    "measured": {
+      "recorded": "2026-12-04",
+      "design": "A/B with B=A (platform unchanged): A=prod-2026-12-03-capacity-freeze wheel 2f31bcd9, C=candidate-7a0ecbc wheel d6185167; counterbalanced AB/BA/AB",
+      "receipt": "docs/performance-bridge-20261204/bridge.json",
+      "receipt_sha256": "206a281925e262eb56d942a0cd3af8f760e47061fca7b57a8d0f6af0e424ecf1",
+      "report": "docs/performance-bridge-20261204/README.md",
+      "conformance_receipt": "docs/semantic-edition/receipts/candidate-7a0ecbc-conforms.json",
+      "candidate": {
+        "name": "candidate-7a0ecbc",
+        "wheel_sha256": "d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad",
+        "source_commit": "7a0ecbcfcadab5d89e4025e8a08ce177071b9ff1",
+        "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
+      },
+      "performance_pass": false,
+      "primary_8k": {
+        "paired_median_delta_pct": -2.933,
+        "control_spread_pct": 7.469,
+        "minimum_effect_pct": 14.938
+      },
+      "long_context_paired_median_pct": {
+        "32768": 3.211,
+        "131072": 5.922
+      },
+      "guardrails_pass": true,
+      "decision": "not_adopted",
+      "reason": "The 8K primary paired median is inside the control noise band. The candidate is an identity-preserving rebuild: every executable file is byte-identical to the current arm and only wheel provenance differs, so no performance effect exists to adopt. No independent forcing reason (security, ABI, required capability) is present; the current arm's executable files are byte-identical to the certified candidate, so the 30/30 conformance evidence covers the deployed code. current_arm stays prod-2026-12-03-capacity-freeze; the candidate is retained as evidence."
+    },
     "rule": "A candidate arm must measure the paired A/B or A/B/C bridge under the adoption policy before a new performance series is published; every existing series is retained."
   }
 }

@@ -572,8 +572,38 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
     else:
         if bridge.get('status') not in {'not_measured', 'measured'}:
             problems.append('ledger bridge.status must be not_measured or measured')
-        if bridge.get('status') == 'measured' and not bridge.get('measured'):
-            problems.append('a measured bridge needs a measured record')
+        if bridge.get('status') == 'measured':
+            measured = bridge.get('measured')
+            if not isinstance(measured, dict):
+                problems.append('a measured bridge needs a measured record')
+            else:
+                for key in ('receipt', 'report', 'decision'):
+                    if not str(measured.get(key, '')).strip():
+                        problems.append(f'measured bridge {key} is missing')
+                if measured.get('decision') not in {'adopted', 'not_adopted'}:
+                    problems.append('measured bridge decision must be adopted or not_adopted')
+                receipt = str(measured.get('receipt', '')).strip()
+                digest = str(measured.get('receipt_sha256', '')).strip()
+                if not receipt:
+                    problems.append('measured bridge receipt is missing')
+                elif not digest:
+                    problems.append('measured bridge receipt_sha256 is missing')
+                else:
+                    _require_sha(problems, digest, 'measured bridge receipt_sha256')
+                    receipt_path = Path(receipt)
+                    if not receipt_path.is_absolute():
+                        receipt_path = root / receipt_path
+                    if not receipt_path.exists():
+                        problems.append(f'measured bridge receipt is missing: {receipt}')
+                    elif sha256_file(receipt_path) != digest:
+                        problems.append('measured bridge receipt hash differs')
+                report = str(measured.get('report', '')).strip()
+                if report:
+                    report_path = Path(report)
+                    if not report_path.is_absolute():
+                        report_path = root / report_path
+                    if not report_path.exists():
+                        problems.append(f'measured bridge report is missing: {report}')
         if not str(bridge.get('policy', '')).strip():
             problems.append('ledger bridge.policy is missing')
     return problems
