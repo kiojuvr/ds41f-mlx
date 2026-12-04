@@ -933,7 +933,8 @@ def main() -> int:
     ledger_problems: list[str] = []
     if ledger is not None:
         ledger_sha = edition_checker.sha256_file(edition_checker.ledger_path(edition, args.edition))
-        ledger_problems = edition_checker.validate_ledger(ledger, edition)
+        ledger_problems = edition_checker.validate_ledger(
+            ledger, edition, edition_sha256=edition_sha)
     else:
         ledger_problems = ['execution ledger is missing']
     if ledger_problems:

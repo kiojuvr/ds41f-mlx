@@ -153,13 +153,14 @@ three-baseline split exists for:
 - **Execution baseline** — a new platform needs a new candidate wheel and its
   own 30-seam receipt. The certificate does not transfer between code trees;
   only a byte-identical rebuild (as here) shares it.
-- **Performance baseline** — the platform update is bridged as A/B/C:
-  A = current platform + current wheel, B = new platform + current wheel,
-  C = new platform + candidate wheel. Report B−A (platform), C−B (code) and
-  C−A (realized). The minimum effect is measured against the A control spread;
-  this campaign's floor at 8K (7.47 % spread → 14.94 % threshold) is the
-  calibration for the same harness and host. A platform effect inside the band
-  is not an adoption reason; the ledger appends the adopted arm and a new
+- **Performance baseline** — a platform-only update is **A/B**: A = current
+  arm, B = the platform-only rebuild, and B is the adoption candidate (report
+  `B−A`). A combined platform+code update is **A/B/C**: B = platform-only
+  control, C = platform+code candidate (`B−A`, `C−B`, `C−A`). The minimum effect
+  is recomputed from each bridge's own A control spread; the 2026-12-04 floor
+  at 8K (7.47 % spread → 14.94 % threshold) calibrates this harness and host,
+  but it is not a standing next-time threshold. A platform effect inside the
+  band is not an adoption reason; the ledger appends the adopted arm and a new
   performance series only after the decision, and retains every earlier series.
 
 ## 6. Evidence
@@ -193,8 +194,9 @@ guardrails. `aggregate.py` regenerates it from the six raw runs and refuses a
 non-counterbalanced, non-identical or duplicated set; it does not decide
 adoption. The ledger records the decision and the receipt hash. The strict
 edition checker cross-checks that ledger summary against `bridge.json`, verifies
-the candidate conformance receipt (hash, `conforms`, execution wheel/identity)
-and requires an independent reason when a non-performance bridge is adopted.
+the candidate conformance receipt (hash, `conforms`, execution wheel/identity,
+and the pinned semantic-edition id/hash) and requires an independent reason when
+a non-performance bridge is adopted.
 
 ```sh
 python3 docs/performance-bridge-20261204/aggregate.py \

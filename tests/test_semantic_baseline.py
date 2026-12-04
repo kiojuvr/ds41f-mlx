@@ -763,6 +763,30 @@ def test_ledger_bridge_summary_numbers_must_match_receipt(edition, ledger):
     assert any('primary_8k.paired_median_delta_pct differs' in problem for problem in problems)
 
 
+def test_ledger_bridge_conformance_receipt_edition_is_pinned(tmp_path, edition, ledger):
+    receipt = json.loads((ROOT / ledger['bridge']['measured']['conformance_receipt']).read_text())
+    receipt['semantic_edition'] = 'some-other-edition'
+    receipt['semantic_edition_sha256'] = '0' * 64
+    other = tmp_path / 'other-edition-conformance.json'
+    other.write_text(json.dumps(receipt, indent=2) + '\n')
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['conformance_receipt'] = str(other)
+    bad['bridge']['measured']['conformance_receipt_sha256'] = checker.sha256_file(other)
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('conformance receipt semantic_edition differs' in problem for problem in problems)
+    assert any('semantic_edition_sha256 differs from the edition' in problem for problem in problems)
+
+
+def test_ledger_bridge_measured_edition_must_match(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['semantic_edition_sha256'] = '0' * 64
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('measured bridge semantic_edition_sha256 differs from the edition' in problem
+               for problem in problems)
+
+
 class Workspace:
     def __init__(self, tmp_path: Path):
         self.root = tmp_path

@@ -77,11 +77,14 @@ variable is the platform; the manifest rebuild is its consequence. This is the
 same packaging distinction the 2026-12-04 bridge recorded for a manifest-only
 rebuild, except that the dependency change also changes the identity.
 
-B is a **measurement control**, not an adoption candidate: it isolates the
-platform effect `B−A`. The candidate C adds the code changes (if any) and is the
-only arm that must be `adoption_eligible`. If the current oMLX/overlay code
-cannot run on the new platform, B is unavailable; record the compatibility
-blocker and do not present A/C as a clean platform measurement.
+If only the platform changes, the bridge is **A/B** and B is the adoption
+candidate: it must be `adoption_eligible`, and its performance is judged by
+`B−A`. If the update also requires code changes (for example a re-derived
+overlay), the bridge is **A/B/C**: B is the platform-only control, C is the
+adoption candidate, and the report carries `B−A` (platform), `C−B` (code) and
+`C−A` (realized). If the current oMLX/overlay code cannot run on the new
+platform, B is unavailable; record the compatibility blocker and do not present
+A/C as a clean platform measurement.
 
 ## 3. Numerical risk surface
 
@@ -94,7 +97,7 @@ consumers; the nineteenth is the actual production MTP layer-24 MoE output).
 | Exact | `checkpoint-inventory`, `tokenizer-serialization`, `fp8-finite-code-decoding` | checkpoint/tokenizer should not move; the FP8 decoder is the version-sensitive one | localize; an MLX decoder change is the likely cause |
 | Specified | `pre-woa-act-quant`, `hc-sinkhorn-order`, `indexer-index-k-publication` | arithmetic order, activation quantization, Sinkhorn order, source publication | bit-for-bit gates; no tolerance change |
 | Compatibility | `fp8-reserved-code-mapping` (optional) | upstream MLX maps `0x7f/0xff` to NaN while the pin maps to ±480 | carry the pin; changing it is an edition review |
-| Bounded | 18 `fixture:*` consumers + `hc-ffn-moe-subblock-runtime` | native kernels: FP8/BF16 linear, RMSNorm, rotary, attention prelude, sparse/compressed attention, compressed KV, hyper-connections, MoE gate/expert, routed reduction, shared merge, embedding/head, candidate block/consumer, window-KV prelude, projection | compare against the predeclared fixture tolerance; the runtime MoE gate requires the actual 1017 MTP output at 0 BF16 ULP with matching routing; localize the first difference |
+| Bounded | 18 `fixture:*` consumers + `hc-ffn-moe-subblock-runtime` | native kernels: FP8/BF16 linear, RMSNorm, rotary, attention prelude, sparse/compressed attention, compressed KV, hyper-connections, MoE gate/expert, routed reduction, shared merge, embedding/head, candidate block/consumer, window-KV prelude, projection | compare against the predeclared fixture tolerance; the runtime MoE gate applies that tolerance (BF16 ≤1 ULP, F32 ≤0.001, exact routing indices) to the actual 1017 MTP output (the 2026-12-04 candidate measured 0 BF16 ULP); localize the first difference |
 | Invariant | `greedy-determinism`, `dspark-verify-state`, `paired-cache-publication`, `vision-capacity-policy` | discrete state, target/draft frontiers, cache publication, image policy | re-run within the new execution edition; a failure rejects the candidate |
 | Distributional | `exp1-sampling` | MLX's Exp(1) primitive; the contract is positive independent samples, not a bit sequence | re-run the moment gate; a changed RNG is acceptable only if the contract holds |
 
@@ -134,27 +137,34 @@ update.
    (MLX/mlx-metal/mlx-lm) and the reason (performance, security, ABI/OS support,
    a required capability) must be written before measurement. "A newer version"
    is not a reason.
-3. **Build the platform-only B arm.** New environment with the new platform,
+3. **Build the platform-only arm.** New environment with the new platform,
    the current ds41f sources and the current oMLX/overlay code; rebuild the
    ds41f wheel so its manifest pins the new versions; install and run
-   `ds41f inspect` (admission). If the overlay code fails to apply or import,
-   record the incompatibility; B is unavailable and the update is a combined
-   platform+code change.
-4. **Build the C arm.** The new platform plus the required code changes (for
-   example a re-derived `bit-exact-kernels` overlay or a new oMLX source/overlay
-   combination). Rebuild, install, `ds41f inspect`.
-5. **Run the 30 required seams on C**, exact and specified first, then bounded,
-   then invariant and distributional. Use the predeclared tolerances; the
-   runtime MoE gate requires the actual 1017 MTP output at 0 BF16 ULP and
-   matching routing. Run the cheap exact/specified seams on B as a diagnostic.
-   A failure is localized and the candidate is rejected or reworked; the
-   edition and the tolerances are untouched.
-6. **Run the bridge with A, B and C.** A = current arm, B = platform-only,
-   C = platform plus code. Three alternating paired repetitions per arm are the
-   policy minimum; predeclare any extra repetitions. Primary metric: median
-   end-to-end generation rate at 8K; report 32K and 128K separately; guard TTFT
-   and peak memory; report `B−A` (platform), `C−B` (code) and `C−A` (realized).
-   One model instance at a time, same host, checkpoint, corpus and protocol.
+   `ds41f inspect` (admission). If no code change is needed, this arm is the
+   adoption candidate **B** and the bridge is A/B. If the overlay code fails to
+   apply or import, record the incompatibility; B is unavailable and the update
+   is a combined platform+code change.
+4. **Build the C arm only if code changes are required.** The new platform plus
+   the required code changes (for example a re-derived `bit-exact-kernels`
+   overlay or a new oMLX source/overlay combination). Rebuild, install,
+   `ds41f inspect`; C is then the adoption candidate and B is the platform-only
+   control.
+5. **Run the 30 required seams on the adoption candidate** (B for a
+   platform-only update, C for a combined update), exact and specified first,
+   then bounded, then invariant and distributional. Use the predeclared
+   tolerances; the runtime MoE gate applies the fixture's predeclared tolerance
+   (BF16 ≤1 ULP, F32 ≤0.001, exact routing indices) to the actual 1017 MTP
+   output; the 2026-12-04 candidate measured 0 BF16 ULP. Run the cheap
+   exact/specified seams on the other arm as a diagnostic. A failure is
+   localized and the candidate is rejected or reworked; the edition and the
+   tolerances are untouched.
+6. **Run the bridge.** A = current arm. Platform only: A/B, B is the candidate;
+   report `B−A`. Platform plus code: A/B/C, B = platform-only control, C is the
+   candidate; report `B−A` (platform), `C−B` (code) and `C−A` (realized). Three
+   alternating paired repetitions per arm are the policy minimum; predeclare
+   any extra repetitions. Primary metric: median end-to-end generation rate at
+   8K; report 32K and 128K separately; guard TTFT and peak memory. One model
+   instance at a time, same host, checkpoint, corpus and protocol.
 7. **Decide.** Conformance failure rejects the candidate regardless of speed.
    With conformance, the performance rule is the `adoption_policy` table: adopt
    on a pass; inside the noise band (or a guardrail regression) adopt only for
@@ -172,14 +182,17 @@ The only complete bridge on this stack measured an identity-preserving A/A′
 replication, so it is a **noise calibration**, not evidence of a gain. At 8K:
 
 - control arm median 25.186 tok/s, full-range spread 7.47 %, minimum effect
-  14.94 % under the predeclared `(max−min)/median` definition;
+  14.94 % under the predeclared `(max−min)/median` definition; this 14.94 % is
+  the 2026-12-04 design's threshold, not a fixed next-time criterion;
 - candidate replicas spread 10.2 % on the same code;
 - 32K minimum effect 2.24 %, 128K 9.62 %.
 
 Two consequences for an MLX update:
 
-1. **A platform effect smaller than ~15 % at 8K cannot be adopted on the 8K
-   primary metric alone with three pairs.** The 2026-12-04 32K case crossed its
+1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K
+   cannot be adopted on the 8K primary metric alone with three pairs.** The next
+   bridge recomputes the minimum effect from its own A arm's control spread.
+   The 2026-12-04 32K case crossed its
    case-local threshold by +3.21 % on a byte-identical payload: that is
    multiple-comparison noise, not a platform gain, and it is the exact mistake
    this calibration exists to prevent.
@@ -206,9 +219,10 @@ today:
 
 **Do not update MLX on the current evidence.** The semantic edition stays; the
 current arm stays; the performance baseline stays as published and calibrated.
-The recorded evidence gives no performance case above the 14.94 % 8K minimum
-effect, no applicable ABI/security fix, and no required capability that the
-current platform lacks. Updating would add a new identity, a new manifest, a
+The recorded evidence gives no performance case above the minimum effect that
+the next A arm would produce (the 2026-12-04 A arm measured 14.94 % at 8K), no
+applicable ABI/security fix, and no required capability that the current
+platform lacks. Updating would add a new identity, a new manifest, a
 re-derived bit-exact overlay and a full 30-seam conformance campaign without a
 decision rule that could justify the update on its merits.
 
@@ -223,8 +237,8 @@ An update becomes justified when one of these is true:
 If a trigger appears, the next step is a **B-arm feasibility spike**, not a
 full campaign: build the platform-only arm, run the exact/specified seams and
 the 30-seam set, and check whether the five overlays apply and preserve the
-admitted arithmetic. That spike is the go/no-go for the A/B/C bridge; it is
-cheaper than the bridge and it answers the compatibility question first.
+admitted arithmetic. That spike is the go/no-go for the A/B (or A/B/C) bridge;
+it is cheaper than the bridge and it answers the compatibility question first.
 
 ## 7. Open questions
 

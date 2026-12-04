@@ -538,15 +538,16 @@ def _close(problems: list[str], label: str, actual: Any, expected: Any, toleranc
     problems.append(f'{label} differs from the bridge receipt ({actual!r} vs {expected!r})')
 
 
-def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path) -> list[str]:
+def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
+                              edition: dict[str, Any], edition_sha256: str | None = None) -> list[str]:
     """Cross-check a measured bridge summary against its receipt and candidate receipt."""
     problems: list[str] = []
     if not isinstance(measured, dict):
         return ['a measured bridge needs a measured record']
     for key in ('receipt', 'receipt_sha256', 'report', 'conformance_receipt',
-                'conformance_receipt_sha256', 'candidate', 'decision',
-                'performance_pass', 'primary_8k', 'long_context_paired_median_pct',
-                'guardrails_pass', 'reason'):
+                'conformance_receipt_sha256', 'semantic_edition', 'semantic_edition_sha256',
+                'candidate', 'decision', 'performance_pass', 'primary_8k',
+                'long_context_paired_median_pct', 'guardrails_pass', 'reason'):
         if measured.get(key) in (None, ''):
             problems.append(f'measured bridge {key} is missing')
     if measured.get('decision') not in {'adopted', 'not_adopted'}:
@@ -567,6 +568,16 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path)
         for key in ('wheel_sha256', 'identity_sha256'):
             if str(candidate.get(key, '')).strip():
                 _require_sha(problems, candidate.get(key), f'measured bridge candidate.{key}')
+
+    edition_id = str(edition.get('edition', '')).strip()
+    measured_edition = str(measured.get('semantic_edition', '')).strip()
+    measured_edition_sha = str(measured.get('semantic_edition_sha256', '')).strip()
+    if measured_edition and edition_id and measured_edition != edition_id:
+        problems.append('measured bridge semantic_edition differs from the edition')
+    if measured_edition_sha:
+        _require_sha(problems, measured_edition_sha, 'measured bridge semantic_edition_sha256')
+        if edition_sha256 and measured_edition_sha != edition_sha256:
+            problems.append('measured bridge semantic_edition_sha256 differs from the edition')
 
     receipt_rel = str(measured.get('receipt', '')).strip()
     receipt_digest = str(measured.get('receipt_sha256', '')).strip()
@@ -642,6 +653,12 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path)
                 problems.append('measured bridge conformance receipt hash differs')
             if conformance.get('schema') != CONFORMANCE_SCHEMA:
                 problems.append('measured bridge conformance receipt has an unexpected schema')
+            if conformance.get('semantic_edition') != measured_edition:
+                problems.append('conformance receipt semantic_edition differs from the bridge edition')
+            if conformance.get('semantic_edition_sha256') != measured_edition_sha:
+                problems.append('conformance receipt semantic_edition_sha256 differs from the bridge edition')
+            if edition_sha256 and conformance.get('semantic_edition_sha256') != edition_sha256:
+                problems.append('conformance receipt semantic_edition_sha256 differs from the edition')
             if conformance.get('verdict') != 'conforms':
                 problems.append('measured bridge conformance receipt is not conforms')
             for key in ('adoption_eligible', 'evidence_verified', 'coverage_complete'):
@@ -686,7 +703,8 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path)
     return problems
 
 
-def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path = ROOT) -> list[str]:
+def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path = ROOT,
+                    edition_sha256: str | None = None) -> list[str]:
     problems: list[str] = []
     if ledger.get('schema') != 'ds41f.execution-ledger.v1':
         problems.append('unexpected ledger schema')
@@ -751,7 +769,8 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
         if bridge.get('status') not in {'not_measured', 'measured'}:
             problems.append('ledger bridge.status must be not_measured or measured')
         if bridge.get('status') == 'measured':
-            problems.extend(_measured_bridge_problems(bridge.get('measured'), ledger, root))
+            problems.extend(_measured_bridge_problems(bridge.get('measured'), ledger, root,
+                                                      edition, edition_sha256))
         if not str(bridge.get('policy', '')).strip():
             problems.append('ledger bridge.policy is missing')
     return problems
@@ -896,7 +915,8 @@ def main() -> int:
         ledger_file = None
     if ledger_file is not None and ledger_file.exists():
         ledger = load(ledger_file)
-        checks['ledger'] = validate_ledger(ledger, edition)
+        checks['ledger'] = validate_ledger(ledger, edition,
+                                           edition_sha256=sha256_file(Path(args.edition)))
         checks['lock'] = lock_cross_check(ledger)
     else:
         ledger = None
