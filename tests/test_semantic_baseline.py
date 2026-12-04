@@ -305,6 +305,26 @@ def test_runtime_expert_gate_rejects_an_unmeasured_gating_stage(tmp_path, editio
     assert any('gating stage full_moe_output has no verdict' in problem for problem in problems)
 
 
+def test_candidate_evidence_bundle_is_verifiable(tmp_path):
+    bundle = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
+    manifest = json.loads((bundle / 'manifest.json').read_text())
+    assert manifest['schema'] == 'ds41f.candidate-evidence-bundle.v1'
+    for entry in manifest['files']:
+        assert _sha(bundle / entry['bundle']) == entry['sha256'], entry['bundle']
+    receipt = ROOT / manifest['conformance_receipt']['path']
+    assert _sha(receipt) == manifest['conformance_receipt']['sha256']
+    out = tmp_path / 'bundle-conformance.json'
+    completed = subprocess.run(
+        [str(ROOT / '.venv/bin/python'), str(ROOT / 'tools/check_semantic_conformance.py'),
+         '--edition', str(EDITION), '--input', str(bundle / 'input.json'),
+         '--receipt-root', str(ROOT), '--evidence-root', str(ROOT), '--out', str(out)],
+        cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert completed.returncode == 0, (completed.stdout[-2000:], completed.stderr[-2000:])
+    document = json.loads(out.read_text())
+    assert document['verdict'] == 'conforms'
+    assert document['adoption_eligible'] is True
+
+
 def test_runtime_seam_references_the_1017_fixture(edition):
     seam = next(row for row in edition['seams'] if row['id'] == 'hc-ffn-moe-subblock-runtime')
     assert 'hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json' in seam['oracle']['reference']

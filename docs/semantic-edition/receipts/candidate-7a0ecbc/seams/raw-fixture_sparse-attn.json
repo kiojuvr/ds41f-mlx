@@ -1,0 +1,23 @@
+{
+  "detail": {
+    "consumer": "/Volumes/SDXC-512/ds41f-mlx/tools/run_native_sparse_attn_against_official_reference.py",
+    "consumer_exit_code": 0,
+    "consumer_ok": true,
+    "consumer_origin": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/ds41f_mlx/__init__.py",
+    "consumer_result": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_sparse-attn.consumer.json",
+    "consumer_result_sha256": "49986490a6095ca976fe4854b2e729d60c1958203609b02d8f608c7a3fbfd65e",
+    "consumer_schema": "ds41f.native-sparse-attn-official-reference-validation.v1",
+    "consumer_sha256": "67ec28a5a760b14338b4ab69ce10edbb0a64541f1836e856c794379ce7f5349f",
+    "consumer_site": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages",
+    "fixture": "/Volumes/SDXC-512/ds41f-mlx/artifacts/sparse-attn-official-reference-fixture.json",
+    "fixture_checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+    "fixture_sha256": "bc83c30445031937350eabcb4b42ca1fb505483ecbe8fcee17261127319d25d1"
+  },
+  "execution_source": "installed_wheel",
+  "kind": "fixture",
+  "ok": true,
+  "schema": "ds41f.common-gate.v1",
+  "seam": "fixture:sparse-attn",
+  "status": "pass",
+  "tool": "python fixture:sparse-attn common gate"
+}

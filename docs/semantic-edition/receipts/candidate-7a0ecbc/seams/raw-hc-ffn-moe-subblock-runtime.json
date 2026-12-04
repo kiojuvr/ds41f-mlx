@@ -1,0 +1,78 @@
+{
+  "actual_moe_output": "loaded MTP MoE __call__(x, image_mask=None)",
+  "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "diagnostic_error": null,
+  "diagnostics_available": true,
+  "first_difference": null,
+  "fixture": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json",
+  "fixture_sha256": "2cf3bade96634b801e661136968993e30d82b488d13e9e3d2b4113355c0c46f5",
+  "gating_stages": [
+    "routing",
+    "full_moe_output"
+  ],
+  "grouped_capture_records": 1,
+  "loader": "omlx.patches.deepseek_v41.loading.load(preserve_mtp=True)",
+  "model_load_seconds": 71.4,
+  "non_claims": [
+    "layer 24 MoE only, fixed ffn_norm input; not full-model or full-block semantics",
+    "hc_post is verified by a separate stage check; this gate ends at the shared merge",
+    "gating is the routing and the actual production MoE output; the intermediate/w2/shared stages are triage",
+    "the native grouped expert may donate the captured intermediate buffer"
+  ],
+  "ok": true,
+  "runtime_module": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py",
+  "schema": "ds41f.runtime-hc-ffn-expert-path-mtp.v1",
+  "stages": [
+    {
+      "indices_exact": true,
+      "ok": true,
+      "stage": "routing",
+      "weights_max_abs_diff": 1.1920928955078125e-07
+    },
+    {
+      "available": true,
+      "invocations": 12,
+      "max_bf16_ulp": 13589,
+      "ok": false,
+      "stage": "weighted_intermediate"
+    },
+    {
+      "available": true,
+      "invocations": 12,
+      "max_bf16_ulp": 1,
+      "ok": true,
+      "stage": "w2_contribution"
+    },
+    {
+      "kind": "f32",
+      "max_abs_diff": 5.960464477539063e-08,
+      "ok": true,
+      "shape_matches": true,
+      "stage": "routed_sum"
+    },
+    {
+      "kind": "bf16",
+      "max_bf16_ulp": 1,
+      "ok": true,
+      "shape_matches": true,
+      "stage": "shared_expert"
+    },
+    {
+      "kind": "f32",
+      "max_abs_diff": 3.0517578125e-05,
+      "ok": true,
+      "shape_matches": true,
+      "stage": "shared_merge"
+    },
+    {
+      "kind": "bf16",
+      "max_bf16_ulp": 0,
+      "ok": true,
+      "shape_matches": true,
+      "stage": "full_moe_output"
+    }
+  ],
+  "triage_failures": [
+    "weighted_intermediate"
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "classification": "official_reference_derived_native_validation",
+  "comparison": {
+    "final_wo_b_output": {
+      "bit_exact": true,
+      "max_bf16_ulp_error": 0,
+      "max_bf16_ulp_lte": 1,
+      "mismatch_count": 0,
+      "native_sha256": "42afc12ff92bbee124d2897f244b996d8afa1427181e13216c3170199cd1a68c",
+      "reference_sha256": "42afc12ff92bbee124d2897f244b996d8afa1427181e13216c3170199cd1a68c",
+      "shape_matches": true,
+      "within_tolerance": true
+    },
+    "fixture_input_boundary": {
+      "grouped_reshape_consistent": true,
+      "input_boundary": "inverse_rotary_output",
+      "note": "the candidate inverse RoPE is outside this gate; the fixture input is the official inverse-RoPE output"
+    },
+    "flattened_wo_a_output": {
+      "bit_exact": true,
+      "max_bf16_ulp_error": 0,
+      "max_bf16_ulp_lte": 1,
+      "mismatch_count": 0,
+      "native_sha256": "6479ba0a2b16c2eff74d15038f0b4c0d050e7c247322dcd16191fee16dfad29d",
+      "reference_sha256": "6479ba0a2b16c2eff74d15038f0b4c0d050e7c247322dcd16191fee16dfad29d",
+      "shape_matches": true,
+      "within_tolerance": true
+    },
+    "grouped_wo_a_output": {
+      "bit_exact": true,
+      "max_bf16_ulp_error": 0,
+      "max_bf16_ulp_lte": 1,
+      "mismatch_count": 0,
+      "native_sha256": "6479ba0a2b16c2eff74d15038f0b4c0d050e7c247322dcd16191fee16dfad29d",
+      "reference_sha256": "6479ba0a2b16c2eff74d15038f0b4c0d050e7c247322dcd16191fee16dfad29d",
+      "shape_matches": true,
+      "within_tolerance": true
+    },
+    "pre_woa_output": {
+      "bit_exact": true,
+      "max_bf16_ulp_error": 0,
+      "max_bf16_ulp_lte": 0,
+      "mismatch_count": 0,
+      "native_sha256": "fdc9c47cc349a958c80a27d7c19b51e2a243566ab0ea7a814596fde937868491",
+      "reference_sha256": "fdc9c47cc349a958c80a27d7c19b51e2a243566ab0ea7a814596fde937868491",
+      "shape_matches": true,
+      "within_tolerance": true
+    }
+  },
+  "ds4_authority": {
+    "commit": "0aaea5a238fb41a35106a551e73c8409dfb751ac",
+    "remote": "https://github.com/antirez/ds4.git"
+  },
+  "fixture": "/Volumes/SDXC-512/ds41f-mlx/docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+  "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
+  "gates": {
+    "explicit_stop_before_block_hc": true,
+    "fixture_input_boundary_consistent": true,
+    "grouped_wo_a_validated": true,
+    "native_metal_executed_where_applicable": true,
+    "pre_woa_bit_exact": true,
+    "wo_b_validated": true
+  },
+  "import_origin": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/ds41f_mlx/__init__.py",
+  "import_site": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages",
+  "native_version": "ds41f-prefill-native-official-sparse-attn-v11",
+  "non_claims": [
+    "does not execute oMLX",
+    "does not validate Block, HC residual integration, MoE, Compressor/Indexer, logits, full layer, or full model correctness",
+    "does not validate tensor-parallel all-reduce",
+    "the pre_woa stage is the source-derived CPU oracle, not an executed official kernel",
+    "does not execute or validate the candidate inverse RoPE; the gate starts at the official inverse-RoPE output",
+    "does not execute oMLX",
+    "does not validate Block or HC integration",
+    "does not execute or validate the candidate inverse RoPE"
+  ],
+  "not_omlx_derived": true,
+  "official_reference": {
+    "lineage": {
+      "delta": "act_quant(o, fp8_block_size, scale_fmt, scale_dtype, True) inserted after the inverse RoPE and before the grouped wo_a einsum",
+      "original_flash_model_py_sha256": "4e9ae23620edc8028ccc5d5fef552ab7fdc7dcd6f79608754fe9f67644056f65"
+    },
+    "model_py": {
+      "file": "inference/model.py",
+      "file_sha256": "e5decd76fe70fd56ef2f10124d245c6f64fb6a0003cc9068a1d3182a168b8d2d",
+      "functions": [
+        {
+          "name": "Attention.forward",
+          "reviewed_lines": "inverse RoPE, pre_woa act_quant, grouped wo_a einsum, wo_b projection",
+          "source_lines": [
+            766,
+            791
+          ]
+        },
+        {
+          "name": "pre_woa hunk",
+          "reviewed_lines": "o.view(B,S,8,-1); act_quant(o, 32, ue8m0, float32, True); grouped wo_a einsum",
+          "source_lines": [
+            784,
+            790
+          ]
+        }
+      ]
+    }
+  },
+  "ok": true,
+  "operation_contract": {
+    "input_boundary": "inverse_rotary_output",
+    "order": "input = official inverse-RoPE output (grouped reshape); act_quant(o, 32, ue8m0, float32, inplace=True); grouped wo_a einsum; flatten; wo_b projection; STOP before Block/HC",
+    "pre_woa_contract": "BF16 input/output; independent 32-feature E4M3 quantization; FP32 amax floor 1e-4; FP32 multiply by 1/448; bitwise ceil-log2; ties-to-even; signed zero preserved",
+    "predeclared_tolerance": {
+      "final_max_bf16_ulp_lte": 1,
+      "intermediate_max_bf16_ulp_lte": 1,
+      "pre_woa_max_bf16_ulp_lte": 0
+    },
+    "scope": "starts at the official inverse-RoPE output (grouped reshape); the candidate inverse RoPE is not executed or validated by this fixture or its native gate",
+    "tp_all_reduce": "world_size=1 executed; TP all-reduce not validated",
+    "wo_a_contract": "actual checkpoint is FP8; dequantize with F8_E8M0 32x32 scales to BF16, then grouped F32-accum einsum and BF16 output",
+    "wo_b_contract": "validated FP8 linear/GEMM contract over the flattened wo_a output"
+  },
+  "purpose": "validate the Flash-1017 attention output projection from the official inverse-RoPE output with the production pre_woa primitive and the native grouped wo_a / FP8 wo_b path",
+  "reference_fixture": "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+  "schema": "ds41f.native-attention-output-projection-1017-official-reference-validation.v1"
+}

@@ -1,0 +1,67 @@
+{
+  "non_claims": [
+    "source conformance only; does not execute the Indexer or the model",
+    "does not validate index scores or top-k correctness"
+  ],
+  "official": {
+    "class": "Indexer",
+    "complete_branch": false,
+    "details": [
+      {
+        "before_read": true,
+        "guards": [
+          {
+            "branch": "body",
+            "test": "self.owns_k"
+          }
+        ],
+        "latent_states": [],
+        "line": 549
+      }
+    ],
+    "exists": true,
+    "expected_sha256": "e5decd76fe70fd56ef2f10124d245c6f64fb6a0003cc9068a1d3182a168b8d2d",
+    "first_read_line": 555,
+    "function": "forward",
+    "incomplete_branch": false,
+    "ok": true,
+    "path": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/inference/model.py",
+    "publication_lines": [
+      549
+    ],
+    "reason": "ok",
+    "sha256": "e5decd76fe70fd56ef2f10124d245c6f64fb6a0003cc9068a1d3182a168b8d2d",
+    "unconditional": true
+  },
+  "ok": true,
+  "production": {
+    "class": "Indexer",
+    "complete_branch": false,
+    "details": [
+      {
+        "before_read": true,
+        "guards": [
+          {
+            "branch": "body",
+            "test": "layer in c.kv_source_layers"
+          }
+        ],
+        "latent_states": [],
+        "line": 207
+      }
+    ],
+    "exists": true,
+    "first_read_line": 208,
+    "function": "__call__",
+    "incomplete_branch": false,
+    "ok": true,
+    "path": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py",
+    "publication_lines": [
+      207
+    ],
+    "reason": "ok",
+    "sha256": "702b8a1c872eee645e6633140787a5947dc4bb7aace16384475a90151a4c5276",
+    "unconditional": true
+  },
+  "schema": "ds41f.index-publication-1017.v1"
+}

@@ -1,0 +1,861 @@
+{
+  "candidate": {
+    "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+    "name": "candidate-7a0ecbc",
+    "wheel_sha256": "d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad"
+  },
+  "captured_deploy_dir": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc",
+  "conformance_receipt": {
+    "path": "docs/semantic-edition/receipts/candidate-7a0ecbc-conforms.json",
+    "sha256": "5be4e80c3a73cceebeb81638a9e642db89d5c174e35b61ea76750dbd436f2c40"
+  },
+  "edition_sha256": "95ab49f912d22de2d2213351f9dcdb53fb99c7c112623c09317e47f33a7d612c",
+  "files": [
+    {
+      "bundle": "input.captured.json",
+      "role": "conformance-input-captured",
+      "sha256": "89e417112b02b824eb478c23438b9439f4c3a98a6eb0b8594c0c3a05fa2680af",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/input.json"
+    },
+    {
+      "bundle": "admission.json",
+      "role": "admission",
+      "sha256": "d1f113b792be5f50d05dcf040a48cef03eaedea041bfbf668b9421a47ef74595",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/admission.json"
+    },
+    {
+      "bundle": "deployment-state.json",
+      "role": "deployment-state",
+      "sha256": "1029eaaed51bf635ea5cabd5aa9771d5e00e0e3f44e79e43b750dde121fa65b8",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/deployment-state.json"
+    },
+    {
+      "bundle": "candidate-inspect.json",
+      "role": "candidate-inspect",
+      "sha256": "c68c7fab8ceed68eec18f3a5f692e998bc7becdfe38e2c96dd280650537ef120",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/candidate-inspect.json"
+    },
+    {
+      "bundle": "seams/env-checkpoint-inventory.json",
+      "role": "seam-evidence",
+      "sha256": "e3a398ebf46aa4a377e41c42fe7016f8d8f304281010a0ff246140404b79377f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-checkpoint-inventory.json"
+    },
+    {
+      "bundle": "seams/env-dspark-verify-state.json",
+      "role": "seam-evidence",
+      "sha256": "58ce297b2db4802824c015652dfef3c6b6e7282690081f4aa3971339ec59d8d6",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-dspark-verify-state.json"
+    },
+    {
+      "bundle": "seams/env-exp1-sampling.json",
+      "role": "seam-evidence",
+      "sha256": "6f2ed09ddf739aaf9b1729e853c5efefc82314905330082f6e4f6e886411705a",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-exp1-sampling.json"
+    },
+    {
+      "bundle": "seams/env-fixture_attention-output-projection-1017.json",
+      "role": "seam-evidence",
+      "sha256": "90301cd29e255ff54392aa16f68d13e0917f7783c8c92087abadb5dd996b9ee1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_attention-output-projection-1017.json"
+    },
+    {
+      "bundle": "seams/env-fixture_attention-q-prelude.json",
+      "role": "seam-evidence",
+      "sha256": "0943509e0c4be26fd541aca02dbe7478a442ce2e5aef09f63a48eddfe570e891",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_attention-q-prelude.json"
+    },
+    {
+      "bundle": "seams/env-fixture_bf16-linear.json",
+      "role": "seam-evidence",
+      "sha256": "a40a5472f723166b9f4ab8ac87ba6db9bebbfc3ace46422cb120d76b95fa533a",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_bf16-linear.json"
+    },
+    {
+      "bundle": "seams/env-fixture_candidate-block.json",
+      "role": "seam-evidence",
+      "sha256": "fcba11ba486661c144341e5e77fdbb95fd58aa876fb4c57948ddad5146dd07a0",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_candidate-block.json"
+    },
+    {
+      "bundle": "seams/env-fixture_candidate-consumer.json",
+      "role": "seam-evidence",
+      "sha256": "c499f96a2eb9d50e1b9715fad0d0077c002760aa71a72cb8d730ed83e422222f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_candidate-consumer.json"
+    },
+    {
+      "bundle": "seams/env-fixture_compressed-kv.json",
+      "role": "seam-evidence",
+      "sha256": "2ac0c7bcbd4352d7f54ed52ae8280606625a7a57ffdcea5a485c9999bb6b85d6",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_compressed-kv.json"
+    },
+    {
+      "bundle": "seams/env-fixture_compressed-sparse-attn.json",
+      "role": "seam-evidence",
+      "sha256": "94e76c2a53e09e0cc9296611777a6fcc3949f95622b35ee3d9f4b31f79a71916",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_compressed-sparse-attn.json"
+    },
+    {
+      "bundle": "seams/env-fixture_fp8-linear.json",
+      "role": "seam-evidence",
+      "sha256": "4c3e3dc10c8935ffacb9f5dc6995defcd8f9cc1df245a83c4b3e558f7df7ebf4",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_fp8-linear.json"
+    },
+    {
+      "bundle": "seams/env-fixture_hyper-connections.json",
+      "role": "seam-evidence",
+      "sha256": "85d91a522f72a636b0bc2fce3b2c3a0b7ef182c739551e6edb94683715ae2fc2",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_hyper-connections.json"
+    },
+    {
+      "bundle": "seams/env-fixture_moe-gate-expert.json",
+      "role": "seam-evidence",
+      "sha256": "205bcacd0e1c1306de113b106f969544da8ce6e23d4d640e090b97ec8c41dace",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_moe-gate-expert.json"
+    },
+    {
+      "bundle": "seams/env-fixture_moe-routed-reduction.json",
+      "role": "seam-evidence",
+      "sha256": "79bf0cee59c22193e36e52deb5a0254446c70503645fabe76ed339f5ec717dbb",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_moe-routed-reduction.json"
+    },
+    {
+      "bundle": "seams/env-fixture_moe-shared-merge.json",
+      "role": "seam-evidence",
+      "sha256": "90e2dcc743d188c025bbe8b7674d0e5a1bcffbeee86be997b24e3f13e8094c6c",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_moe-shared-merge.json"
+    },
+    {
+      "bundle": "seams/env-fixture_parallel-embedding.json",
+      "role": "seam-evidence",
+      "sha256": "45516b46582ce3e893a51ce1e12778d841a3799a85ded8b1f4774de28cc671fe",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_parallel-embedding.json"
+    },
+    {
+      "bundle": "seams/env-fixture_parallel-head.json",
+      "role": "seam-evidence",
+      "sha256": "ad290befb2ed77be4fc19541fa31b90a7e52e4fe1583b315a018acc72d00e870",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_parallel-head.json"
+    },
+    {
+      "bundle": "seams/env-fixture_rmsnorm.json",
+      "role": "seam-evidence",
+      "sha256": "8b78de23645228754daf3aee617ca683f1e0e6361a9436db626427738eefec03",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_rmsnorm.json"
+    },
+    {
+      "bundle": "seams/env-fixture_rotary.json",
+      "role": "seam-evidence",
+      "sha256": "184771cc7d539d86ee244256e19b9434dc60dadb3f9720fc5316af5111ca3678",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_rotary.json"
+    },
+    {
+      "bundle": "seams/env-fixture_sparse-attn.json",
+      "role": "seam-evidence",
+      "sha256": "797872d926e38bc2b0a2d66fa8d06fbfe7dd4efcecacd8391274916db301773b",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_sparse-attn.json"
+    },
+    {
+      "bundle": "seams/env-fixture_window-kv-prelude.json",
+      "role": "seam-evidence",
+      "sha256": "be9fb803ece39f143d54a4038dc53eb42ddfed91bc58cde0026abef4c07f4fb4",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fixture_window-kv-prelude.json"
+    },
+    {
+      "bundle": "seams/env-fp8-finite-code-decoding.json",
+      "role": "seam-evidence",
+      "sha256": "a25a2f59dc9afd2f18e8e6eefd226ad6ce5f89c4105b3978829166b6fab49d01",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-fp8-finite-code-decoding.json"
+    },
+    {
+      "bundle": "seams/env-greedy-determinism.json",
+      "role": "seam-evidence",
+      "sha256": "8a6f669383b95239e436bd18c9194996d71dc4eeb338177590537f9b40017198",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-greedy-determinism.json"
+    },
+    {
+      "bundle": "seams/env-hc-ffn-moe-subblock-runtime.json",
+      "role": "seam-evidence",
+      "sha256": "85a15a0a2b95e3e394356a736e9d0bfa93525c24c88179001af58df28b235bf2",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-hc-ffn-moe-subblock-runtime.json"
+    },
+    {
+      "bundle": "seams/env-hc-sinkhorn-order.json",
+      "role": "seam-evidence",
+      "sha256": "3d51086fea28a55a0e2fa49ef74bf33accdf28a2696251d46ad7426be2b9d899",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-hc-sinkhorn-order.json"
+    },
+    {
+      "bundle": "seams/env-indexer-index-k-publication.json",
+      "role": "seam-evidence",
+      "sha256": "5b8b243d77e8a9e421e3c3f5e32e1c5c4c191438661385a3360d938c6051dcdb",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-indexer-index-k-publication.json"
+    },
+    {
+      "bundle": "seams/env-paired-cache-publication.json",
+      "role": "seam-evidence",
+      "sha256": "f634f62b7bb9bc1dc401a47569fdd56215dc518a1c4cac98f53313c0e86764f0",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-paired-cache-publication.json"
+    },
+    {
+      "bundle": "seams/env-pre-woa-act-quant.json",
+      "role": "seam-evidence",
+      "sha256": "930d89df6ff3dc3dd96c8c188284d8c2d69acd6d6ab2cb197d7f0434ddef0a31",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-pre-woa-act-quant.json"
+    },
+    {
+      "bundle": "seams/env-tokenizer-serialization.json",
+      "role": "seam-evidence",
+      "sha256": "db8f10de76298cea388b10976d78b878e953fd11c04111953fb773ff1c1deb83",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-tokenizer-serialization.json"
+    },
+    {
+      "bundle": "seams/env-vision-capacity-policy.json",
+      "role": "seam-evidence",
+      "sha256": "59947b23a37153a753e7f4316447b5e98f3ee8b8db3dd854d930eee9d9af691d",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/env-vision-capacity-policy.json"
+    },
+    {
+      "bundle": "seams/raw-checkpoint-inventory.json",
+      "role": "seam-evidence",
+      "sha256": "1ada5f10fff063dfef18712e9d8d64d2586b3983d88808e3a006a95820c2ae55",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-checkpoint-inventory.json"
+    },
+    {
+      "bundle": "seams/raw-checkpoint-inventory.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "e0e6da173c54811a39660d53dc9fc23c7a42e7744ebcd55d378607387b4cff8e",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-checkpoint-inventory.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-dspark-verify-state.json",
+      "role": "seam-evidence",
+      "sha256": "73ce47a10d32832d585b0dec9d671db7cc32865ed0eeecf7718ad0b9e7d3c985",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-dspark-verify-state.json"
+    },
+    {
+      "bundle": "seams/raw-dspark-verify-state.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "866814feef5517505445caeb9ddb136be34d5018639cbf209736561c74c81b81",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-dspark-verify-state.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-exp1-sampling.json",
+      "role": "seam-evidence",
+      "sha256": "2dde4faf8dcb3998aef1fc31435e4f551db2f14867fef21e804036ac90a376f1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-exp1-sampling.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_attention-output-projection-1017.json",
+      "role": "seam-evidence",
+      "sha256": "eb274ccef0ff557bdef509cf98df93ffd4dd10ebf79df65505b3230f2f55fafe",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_attention-output-projection-1017.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_attention-q-prelude.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "5146e25aeeff26200935529d233598b32512d6e3bc9959e9fdd9f23479ae289a",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_attention-q-prelude.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_attention-q-prelude.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_attention-q-prelude.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_attention-q-prelude.json",
+      "role": "seam-evidence",
+      "sha256": "1a165f895ecd44e2aac88802e93fd43edb4d03639c006ff2452b9c0533aaaf95",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_attention-q-prelude.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_bf16-linear.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "c8e0c91c44798bc28ad18fdf875aa9f8e1a067b5934b21a6a2aba151ff27661b",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_bf16-linear.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_bf16-linear.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_bf16-linear.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_bf16-linear.json",
+      "role": "seam-evidence",
+      "sha256": "85359b9c19ad580bcce875bf5348177c3de6db925ef2191a730437fd5fabd1bb",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_bf16-linear.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_candidate-block.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "20c211075776c621b153606fd467090f713547523863bb9d7db95934a4fee1c4",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_candidate-block.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_candidate-block.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_candidate-block.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_candidate-block.json",
+      "role": "seam-evidence",
+      "sha256": "d1c1f92697c64170208db6e56cd6150cb87503199a0dda0c2920dbe3604ff286",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_candidate-block.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_candidate-consumer.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "b781d8a9ca0c02058d77bdabee7b842193f37fbd3a3e1e4a4b2093464cfb7f21",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_candidate-consumer.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_candidate-consumer.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_candidate-consumer.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_candidate-consumer.json",
+      "role": "seam-evidence",
+      "sha256": "d2f3695d5f4291c0583fe355e930c41b21291766c31bdf91aaa38b54aee945e7",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_candidate-consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_compressed-kv.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "b20422d4f436476a434195a339c37701e105292e61e0d6ba1cad44399d8cbac6",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_compressed-kv.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_compressed-kv.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_compressed-kv.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_compressed-kv.json",
+      "role": "seam-evidence",
+      "sha256": "2851db68ea2efba3a929aa6b33f42d454142c5b858b4d0e1e2c24d2f5ae332a1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_compressed-kv.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_compressed-sparse-attn.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "294d2ff3ed3a0202abbf3d7eb19c74b1d8830f009b485b9199e7d2a822c76e00",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_compressed-sparse-attn.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_compressed-sparse-attn.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_compressed-sparse-attn.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_compressed-sparse-attn.json",
+      "role": "seam-evidence",
+      "sha256": "ae9f8f2a0dee8e8f2de7aaee8304f9c9f6054ad2b5647aa2be40239e43598510",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_compressed-sparse-attn.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_fp8-linear.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "ca5c5a8a501c60942068902057207a8322be31a1eacb812d2c81cb8131c5a031",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_fp8-linear.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_fp8-linear.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_fp8-linear.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_fp8-linear.json",
+      "role": "seam-evidence",
+      "sha256": "dd8cb22ed2b20722667d6b70440c8d5495dff293a211689467254d27284085dd",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_fp8-linear.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_hyper-connections.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "707b8ac7b69ff689edee6ac76b0db8c05701c68b0ca19457b11ef8bc2bbe2d6f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_hyper-connections.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_hyper-connections.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_hyper-connections.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_hyper-connections.json",
+      "role": "seam-evidence",
+      "sha256": "67f263ac4dfce6b6a7adb9b53b3949de60bc889bdccb521656dba86b2bacd131",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_hyper-connections.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-gate-expert.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "ab2893d64c8438e9b3cb05ea83f95bb19747f2d68b5340e3d2ec3a4ee1f089c3",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-gate-expert.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-gate-expert.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-gate-expert.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-gate-expert.json",
+      "role": "seam-evidence",
+      "sha256": "aeeeb34ebe5e98f5196b9b2747430f6e79212727079b81f1b0c1de76dcb9d922",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-gate-expert.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-routed-reduction.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "90a5f8c29feafee0788352c53f860e0200b9fb93948b04bfedc24c25c8a54567",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-routed-reduction.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-routed-reduction.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-routed-reduction.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-routed-reduction.json",
+      "role": "seam-evidence",
+      "sha256": "afaa477b5f76aef226a132ba2c13033d316884afb7d49d56d9258193f989917b",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-routed-reduction.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-shared-merge.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "79ce04562063afa13fdde3a7e0aecd4338f5267d76da60cdb625b8a82eb63f76",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-shared-merge.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-shared-merge.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-shared-merge.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_moe-shared-merge.json",
+      "role": "seam-evidence",
+      "sha256": "7f4dba6ece9e9b02273691ade09412cd17d5811aedd126a5bd53d0ff0f7782c1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_moe-shared-merge.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_parallel-embedding.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "00a93a68184b3925c485ab8f01e4b1433aadd3182a8721c7aba7a69f3d3e81bf",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_parallel-embedding.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_parallel-embedding.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_parallel-embedding.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_parallel-embedding.json",
+      "role": "seam-evidence",
+      "sha256": "ec390e7cd6a66239680f22adc44d5f9b329aee31a2b89ad4251d7259fa83d0d3",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_parallel-embedding.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_parallel-head.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "474faa315f4f43ccfa8009dc6afb24fcd9632c04826e96a2a3cfa9b988f73e98",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_parallel-head.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_parallel-head.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_parallel-head.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_parallel-head.json",
+      "role": "seam-evidence",
+      "sha256": "3469fb30379dbfa7e116f05113595f0a432c8a6773932a28b6d99286e24df517",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_parallel-head.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_rmsnorm.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "23c0cd4830a88bd8953139d6acf5096cf2496d38972090d3da8f883bd87256db",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_rmsnorm.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_rmsnorm.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_rmsnorm.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_rmsnorm.json",
+      "role": "seam-evidence",
+      "sha256": "23a75542cc15276f06f74393627ed5d44a461845a97482f15dfecb9290cf2d1f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_rmsnorm.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_rotary.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "bce324e38a3407fe58dac6c8556e64588d6d93b2054750f62c8e8db60019a8cb",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_rotary.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_rotary.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_rotary.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_rotary.json",
+      "role": "seam-evidence",
+      "sha256": "70ea44e07f2efbf46176bcf4cd8892862c76044220f18641f2a58ed7336cfd6b",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_rotary.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_sparse-attn.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "49986490a6095ca976fe4854b2e729d60c1958203609b02d8f608c7a3fbfd65e",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_sparse-attn.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_sparse-attn.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_sparse-attn.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_sparse-attn.json",
+      "role": "seam-evidence",
+      "sha256": "19847f8150b87125f589c00440247bad02e40a7d0dac5484a04c8971f6f99f55",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_sparse-attn.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_window-kv-prelude.consumer.json",
+      "role": "seam-evidence",
+      "sha256": "5f9bfa56d52af8008c1b7bff0138beef73f930aaabed3329691f5fdaed8f428f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_window-kv-prelude.consumer.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_window-kv-prelude.consumer.json.origin.json",
+      "role": "seam-evidence",
+      "sha256": "2c41d5f3fdbc7ae0b78621ae05b9d77c970c93ae8ecab843e16033ad9c59624f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_window-kv-prelude.consumer.json.origin.json"
+    },
+    {
+      "bundle": "seams/raw-fixture_window-kv-prelude.json",
+      "role": "seam-evidence",
+      "sha256": "253f96ffb14e748198f116c42395c5444f54668d8595b900bf168ffca555f5fe",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_window-kv-prelude.json"
+    },
+    {
+      "bundle": "seams/raw-fp8-finite-code-decoding.json",
+      "role": "seam-evidence",
+      "sha256": "22ca0cfe29617363df080fd0d1f438967667a44525155ae9ef471614c822839f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fp8-finite-code-decoding.json"
+    },
+    {
+      "bundle": "seams/raw-fp8-finite-code-decoding.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "1744ff9871e65753c9bbe1a2d935a0b4edd70e9c954f00acc3e36337a36f8bc1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fp8-finite-code-decoding.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-greedy-determinism.json",
+      "role": "seam-evidence",
+      "sha256": "5105b95b13da714115ae0f9da4ee87368b18ecd321162a34b6f05f2582bb9567",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-greedy-determinism.json"
+    },
+    {
+      "bundle": "seams/raw-greedy-determinism.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "2d2c61d6bd79ab90dc33061396ca3aadb859a22bfbf241fe46e07a60b074c388",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-greedy-determinism.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-hc-ffn-moe-subblock-runtime.json",
+      "role": "seam-evidence",
+      "sha256": "21e60f064a7c5243d430730fedf87fd74fa3d2cd5a7a3b67be22af2b19d6e7e8",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-hc-ffn-moe-subblock-runtime.json"
+    },
+    {
+      "bundle": "seams/raw-hc-sinkhorn-order.json",
+      "role": "seam-evidence",
+      "sha256": "d4276e80f259e48a1015f494b4fb3cd7de5c30de2b64f4b10fbb00399e896480",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-hc-sinkhorn-order.json"
+    },
+    {
+      "bundle": "seams/raw-hc-sinkhorn-order.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "6d49569003919ea485ce6469f66177c3d9dd54db45f742c1e6501487c4fdf346",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-hc-sinkhorn-order.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-indexer-index-k-publication.json",
+      "role": "seam-evidence",
+      "sha256": "b277fa20b4dba3f1e1be3c7927615cd17ed1d866ac399fc6b307d05db32a1237",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-indexer-index-k-publication.json"
+    },
+    {
+      "bundle": "seams/raw-paired-cache-publication.json",
+      "role": "seam-evidence",
+      "sha256": "7ec550552edb1dc6e2590b4e9117bdca116059c94b6ff466a7134cb40fd7414f",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-paired-cache-publication.json"
+    },
+    {
+      "bundle": "seams/raw-paired-cache-publication.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "286651f7f0a606ad8ab9268edfcff27adc814c02acaa74ebbe9bc66899eee385",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-paired-cache-publication.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-pre-woa-act-quant.json",
+      "role": "seam-evidence",
+      "sha256": "a5fad347218b93dab1adde5cd794ddb57d0598c93667ca2c8a28c942b9b21e43",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-pre-woa-act-quant.json"
+    },
+    {
+      "bundle": "seams/raw-pre-woa-act-quant.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "a665dc0dc45d51370c807e98902d5c35ed74d9ca2c66b37b27157746958bf7e4",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-pre-woa-act-quant.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-tokenizer-serialization.json",
+      "role": "seam-evidence",
+      "sha256": "0aa91cbb2b7a1311a597f4057822c40be5c9dca13702d3a7ef7ee89896ea5eb1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-tokenizer-serialization.json"
+    },
+    {
+      "bundle": "seams/raw-tokenizer-serialization.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "0073d8792fef24a9967ad1be062d4370471c4a098066ab5c906156d2fc78b247",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-tokenizer-serialization.junit.xml"
+    },
+    {
+      "bundle": "seams/raw-vision-capacity-policy.json",
+      "role": "seam-evidence",
+      "sha256": "7968da58b88bd0df59c215d871d2137aec30171bdb1ee352b02cfe00eb2876cd",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-vision-capacity-policy.json"
+    },
+    {
+      "bundle": "seams/raw-vision-capacity-policy.junit.xml",
+      "role": "seam-evidence",
+      "sha256": "99c7b99cd98c2520a5fe4d8228c3bffb543dd49d5498ff1547cea01ea77a0c00",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-vision-capacity-policy.junit.xml"
+    },
+    {
+      "bundle": "seams/receipt-checkpoint-inventory.json",
+      "role": "seam-evidence",
+      "sha256": "7a9ebc3a5af7dcdcb3f8b4d9ff8b2755b0c463fa0dd3024ee44c56c84081b0e7",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-checkpoint-inventory.json"
+    },
+    {
+      "bundle": "seams/receipt-dspark-verify-state.json",
+      "role": "seam-evidence",
+      "sha256": "536ff9079dff7d8700718f9a053415ce4c57a43d2d0c0dbde8681e8f4d4c63b8",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-dspark-verify-state.json"
+    },
+    {
+      "bundle": "seams/receipt-exp1-sampling.json",
+      "role": "seam-evidence",
+      "sha256": "833c7332b1a2279d71c7cba8b13b81b2516d7db71a920fbcd5bacc6c6f1050c5",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-exp1-sampling.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_attention-output-projection-1017.json",
+      "role": "seam-evidence",
+      "sha256": "99858fc2db897467e8d73a97ffce8d30a71bdbba1e9ee4ceeced7a1e1f5cb411",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_attention-output-projection-1017.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_attention-q-prelude.json",
+      "role": "seam-evidence",
+      "sha256": "85b5ecebcf4433cb9eabe8c0ff00c811f4d9a9d97d1941946c0f51dc71874da6",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_attention-q-prelude.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_bf16-linear.json",
+      "role": "seam-evidence",
+      "sha256": "39b94a8f3a16d2c8557422ea6c45c2e4e59781634f9254d3ae6b1a68c96d5555",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_bf16-linear.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_candidate-block.json",
+      "role": "seam-evidence",
+      "sha256": "26732f42293c1623666518903beba5cbb925e4f111437958a97127b73b9ddd11",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_candidate-block.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_candidate-consumer.json",
+      "role": "seam-evidence",
+      "sha256": "50ae8ba1c3e6db6888b7fa303016a5310072875a8a5789be05b34057d6544645",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_candidate-consumer.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_compressed-kv.json",
+      "role": "seam-evidence",
+      "sha256": "4cae6023944435cdfc86c09d284ce25877b8fd6d204bff50a5563ff7f4d3b1ca",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_compressed-kv.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_compressed-sparse-attn.json",
+      "role": "seam-evidence",
+      "sha256": "317f9108fd65464ee997fee3723fca88395ef307dd134f103b764c20a3aa5be2",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_compressed-sparse-attn.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_fp8-linear.json",
+      "role": "seam-evidence",
+      "sha256": "dd8341239eb221bf072ec9db6ed14fae1ee30dd6b4669c8025f57c62fa4debc1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_fp8-linear.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_hyper-connections.json",
+      "role": "seam-evidence",
+      "sha256": "f3924af2c97cc310f8256deb369623c347ffca3e5acb02e036f6c254862a00b2",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_hyper-connections.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_moe-gate-expert.json",
+      "role": "seam-evidence",
+      "sha256": "a02b6a8b7da8f4dc7af365c441f268f3bf3c856c0b3346d0bc9fdc3713f6fdc3",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_moe-gate-expert.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_moe-routed-reduction.json",
+      "role": "seam-evidence",
+      "sha256": "b92cdb9c140344e2c150c8cf87afd30b5b6a1da37bac50ce78a8b4e21581cc48",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_moe-routed-reduction.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_moe-shared-merge.json",
+      "role": "seam-evidence",
+      "sha256": "9ac732c3d377c110888865d54449aabdd214bde91155b3acadbd5546c9ed7f64",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_moe-shared-merge.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_parallel-embedding.json",
+      "role": "seam-evidence",
+      "sha256": "6fdb117f3ca919116bdb87d320b973b25cde02b774a9f1e67d69f9fd29aae795",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_parallel-embedding.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_parallel-head.json",
+      "role": "seam-evidence",
+      "sha256": "4259747eced44f088288b9a3488a5f43c50d9edd1d1de7176075bbe9dac16627",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_parallel-head.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_rmsnorm.json",
+      "role": "seam-evidence",
+      "sha256": "ae5a8343a91d7d8b95dc9b084cac84580a7e0c057fa7e7fdd3c546fcf4714c29",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_rmsnorm.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_rotary.json",
+      "role": "seam-evidence",
+      "sha256": "a84f284c7c2bdbbb1d533e7edbeaddb7e4bca9caef324dd2a16debc29752495e",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_rotary.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_sparse-attn.json",
+      "role": "seam-evidence",
+      "sha256": "b4358b80c87bd829cee97cefa4c165d5ed2027be8c7602f7e01a16cb0f8c8dd1",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_sparse-attn.json"
+    },
+    {
+      "bundle": "seams/receipt-fixture_window-kv-prelude.json",
+      "role": "seam-evidence",
+      "sha256": "b8e932f150e6685590b3500bb5bae6f9731eb675a9b645ba90e73e5b05895a23",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fixture_window-kv-prelude.json"
+    },
+    {
+      "bundle": "seams/receipt-fp8-finite-code-decoding.json",
+      "role": "seam-evidence",
+      "sha256": "11442a9f8311ba3125365ec80517795d2a49c5caa642c21acc92ad85bde0d979",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-fp8-finite-code-decoding.json"
+    },
+    {
+      "bundle": "seams/receipt-greedy-determinism.json",
+      "role": "seam-evidence",
+      "sha256": "d6f4b239af6f9f6fd35cb9a93da39f433bce069b2de33035dba8f3eb2e3a6689",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-greedy-determinism.json"
+    },
+    {
+      "bundle": "seams/receipt-hc-ffn-moe-subblock-runtime.json",
+      "role": "seam-evidence",
+      "sha256": "e37164e1512254f8a9fd3fbbbbb43fda836de6ff586c586c1bb961a2ed9a562d",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-hc-ffn-moe-subblock-runtime.json"
+    },
+    {
+      "bundle": "seams/receipt-hc-sinkhorn-order.json",
+      "role": "seam-evidence",
+      "sha256": "8e3339fb67e0041ff1cb716ee91f48295a2cc7d8d73936a717838b89de47c4e6",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-hc-sinkhorn-order.json"
+    },
+    {
+      "bundle": "seams/receipt-indexer-index-k-publication.json",
+      "role": "seam-evidence",
+      "sha256": "107d520d9856c584635db9890da2640aba2c3530f024c071c0c99506d648078b",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-indexer-index-k-publication.json"
+    },
+    {
+      "bundle": "seams/receipt-paired-cache-publication.json",
+      "role": "seam-evidence",
+      "sha256": "e4c9a4e8449e50284b87038ea5a224fa2fccb15b37f061bf97ad8c57dbc9e54d",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-paired-cache-publication.json"
+    },
+    {
+      "bundle": "seams/receipt-pre-woa-act-quant.json",
+      "role": "seam-evidence",
+      "sha256": "fb49a5811a8ba98f48b6e73b5a07ed89885ed5a8602952498b89b55b5c0e298c",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-pre-woa-act-quant.json"
+    },
+    {
+      "bundle": "seams/receipt-tokenizer-serialization.json",
+      "role": "seam-evidence",
+      "sha256": "c03a2c3c7773c7e4e5d7afd54f32f36b7968f47d427cb6da88b3bb7621a89499",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-tokenizer-serialization.json"
+    },
+    {
+      "bundle": "seams/receipt-vision-capacity-policy.json",
+      "role": "seam-evidence",
+      "sha256": "bde6f8575093ec0da81f3d92faa60453caac9cfceec4b0e2682c8adc3634475b",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/receipt-vision-capacity-policy.json"
+    },
+    {
+      "bundle": "input.json",
+      "role": "conformance-input-rebased",
+      "sha256": "526bc503ced9648f8ec42d2fa56b995f07d31a8663f4a70aacf3ab6cf44e4476",
+      "source": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/input.json"
+    }
+  ],
+  "limitations": "The individual seam receipts keep the captured absolute evidence paths; the bundle copies and this manifest preserve them for tracing. Re-running the conformance from a different checkout additionally needs those captured evidence paths (or a rebased copy of the individual evidence files).",
+  "rebased_input": {
+    "bundle": "input.json",
+    "captured": "input.captured.json",
+    "rewrites": [
+      "seam_receipts -> bundle seams/",
+      "admission_evidence[].path -> bundle admission.json"
+    ]
+  },
+  "schema": "ds41f.candidate-evidence-bundle.v1",
+  "verification": {
+    "command": "python tools/check_semantic_conformance.py --edition docs/semantic-edition/flash-1017-sem-v1.json --input docs/semantic-edition/receipts/candidate-7a0ecbc/input.json --receipt-root . --evidence-root . --out /tmp/conformance.json",
+    "expected": {
+      "adoption_eligible": true,
+      "verdict": "conforms"
+    },
+    "manifest_check": "every files[].bundle SHA-256 equals files[].sha256"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "detail": {
+    "candidate_identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+    "candidate_inspect": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/candidate-inspect.json",
+    "candidate_inspect_sha256": "c68c7fab8ceed68eec18f3a5f692e998bc7becdfe38e2c96dd280650537ef120",
+    "candidate_manifest_sha256": "30659e891c8f1a82b92079a09dc97f4f3db8cef0b7066484749b8b5fccd84019",
+    "candidate_origin": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/ds41f_mlx/__init__.py",
+    "candidate_python": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/bin/python",
+    "candidate_site": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages",
+    "candidate_source_commit": "7a0ecbcfcadab5d89e4025e8a08ce177071b9ff1",
+    "exit_code": 0,
+    "gate_consumer": null,
+    "gate_consumer_sha256": null,
+    "result": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-hc-ffn-moe-subblock-runtime.json",
+    "result_sha256": "21e60f064a7c5243d430730fedf87fd74fa3d2cd5a7a3b67be22af2b19d6e7e8",
+    "stderr_tail": "",
+    "stdout_tail": "ial-reference-fixture-flash-1017.json\",\n  \"fixture_sha256\": \"2cf3bade96634b801e661136968993e30d82b488d13e9e3d2b4113355c0c46f5\",\n  \"gating_stages\": [\n    \"routing\",\n    \"full_moe_output\"\n  ],\n  \"grouped_capture_records\": 1,\n  \"loader\": \"omlx.patches.deepseek_v41.loading.load(preserve_mtp=True)\",\n  \"model_load_seconds\": 71.4,\n  \"non_claims\": [\n    \"layer 24 MoE only, fixed ffn_norm input; not full-model or full-block semantics\",\n    \"hc_post is verified by a separate stage check; this gate ends at the shared merge\",\n    \"gating is the routing and the actual production MoE output; the intermediate/w2/shared stages are triage\",\n    \"the native grouped expert may donate the captured intermediate buffer\"\n  ],\n  \"ok\": true,\n  \"runtime_module\": \"/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/omlx/patches/deepseek_v41/language.py\",\n  \"schema\": \"ds41f.runtime-hc-ffn-expert-path-mtp.v1\",\n  \"stages\": [\n    {\n      \"indices_exact\": true,\n      \"ok\": true,\n      \"stage\": \"routing\",\n      \"weights_max_abs_diff\": 1.1920928955078125e-07\n    },\n    {\n      \"available\": true,\n      \"invocations\": 12,\n      \"max_bf16_ulp\": 13589,\n      \"ok\": false,\n      \"stage\": \"weighted_intermediate\"\n    },\n    {\n      \"available\": true,\n      \"invocations\": 12,\n      \"max_bf16_ulp\": 1,\n      \"ok\": true,\n      \"stage\": \"w2_contribution\"\n    },\n    {\n      \"kind\": \"f32\",\n      \"max_abs_diff\": 5.960464477539063e-08,\n      \"ok\": true,\n      \"shape_matches\": true,\n      \"stage\": \"routed_sum\"\n    },\n    {\n      \"kind\": \"bf16\",\n      \"max_bf16_ulp\": 1,\n      \"ok\": true,\n      \"shape_matches\": true,\n      \"stage\": \"shared_expert\"\n    },\n    {\n      \"kind\": \"f32\",\n      \"max_abs_diff\": 3.0517578125e-05,\n      \"ok\": true,\n      \"shape_matches\": true,\n      \"stage\": \"shared_merge\"\n    },\n    {\n      \"kind\": \"bf16\",\n      \"max_bf16_ulp\": 0,\n      \"ok\": true,\n      \"shape_matches\": true,\n      \"stage\": \"full_moe_output\"\n    }\n  ],\n  \"triage_failures\": [\n    \"weighted_intermediate\"\n  ]\n}\n"
+  },
+  "execution_identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+  "execution_wheel_sha256": "d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad",
+  "gate": "tools/check_runtime_hc_ffn_expert_path_mtp.py",
+  "ok": true,
+  "schema": "ds41f.gate-result.v1",
+  "seam": "hc-ffn-moe-subblock-runtime",
+  "semantic_edition": "flash-1017-sem-v1",
+  "semantic_edition_sha256": "95ab49f912d22de2d2213351f9dcdb53fb99c7c112623c09317e47f33a7d612c",
+  "status": "pass",
+  "tool": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/bin/python tools/check_runtime_hc_ffn_expert_path_mtp.py --fixture docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json --out /Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-hc-ffn-moe-subblock-runtime.json"
+}

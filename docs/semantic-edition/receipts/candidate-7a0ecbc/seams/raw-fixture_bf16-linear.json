@@ -1,0 +1,23 @@
+{
+  "detail": {
+    "consumer": "/Volumes/SDXC-512/ds41f-mlx/tools/run_native_linear_against_official_reference.py",
+    "consumer_exit_code": 0,
+    "consumer_ok": true,
+    "consumer_origin": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages/ds41f_mlx/__init__.py",
+    "consumer_result": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-fixture_bf16-linear.consumer.json",
+    "consumer_result_sha256": "c8e0c91c44798bc28ad18fdf875aa9f8e1a067b5934b21a6a2aba151ff27661b",
+    "consumer_schema": "ds41f.native-linear-official-reference-validation.v1",
+    "consumer_sha256": "3da45b542044f5d134fbafda327ea39865ddf6b2e7ad118390ee18f031921245",
+    "consumer_site": "/Volumes/SDXC-512/ds41f-candidate-a9bc961/lib/python3.13/site-packages",
+    "fixture": "/Volumes/SDXC-512/ds41f-mlx/artifacts/bf16-linear-official-reference-fixture.json",
+    "fixture_checkpoint": "/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-Flash",
+    "fixture_sha256": "d6421083f9f26a43a0dadf814fe1866a5a401642a3491173787ec003531747d1"
+  },
+  "execution_source": "installed_wheel",
+  "kind": "fixture",
+  "ok": true,
+  "schema": "ds41f.common-gate.v1",
+  "seam": "fixture:bf16-linear",
+  "status": "pass",
+  "tool": "python fixture:bf16-linear common gate"
+}

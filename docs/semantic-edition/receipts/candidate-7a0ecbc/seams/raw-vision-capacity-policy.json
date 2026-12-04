@@ -1,0 +1,31 @@
+{
+  "detail": {
+    "counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 11
+    },
+    "exit_code": 0,
+    "junit": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-7a0ecbc/seams/raw-vision-capacity-policy.junit.xml",
+    "junit_sha256": "99c7b99cd98c2520a5fe4d8228c3bffb543dd49d5498ff1547cea01ea77a0c00",
+    "node": "tests/test_fresh_vision_patch_admission.py",
+    "source_dirty": false,
+    "source_head": "7a0ecbcfcadab5d89e4025e8a08ce177071b9ff1",
+    "stderr_tail": "",
+    "stdout_tail": "         Read more about it in the\n          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).\n          \n    @app.on_event('shutdown')\n\ntests/test_fresh_vision_patch_admission.py::test_incident_messages_refusal_is_actionable_4xx_with_bounded_evidence\ntests/test_fresh_vision_patch_admission.py::test_chat_completions_without_restoration_is_a_coverage_refusal\ntests/test_fresh_vision_patch_admission.py::test_streaming_messages_emits_error_event_instead_of_silent_close\ntests/test_fresh_vision_patch_admission.py::test_streaming_chat_completions_emits_error_frame\ntests/test_fresh_vision_patch_admission.py::test_production_session_survives_a_pre_native_capacity_refusal\n  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:350: DeprecationWarning: \n          on_event is deprecated, use lifespan event handlers instead.\n  \n          Read more about it in the\n          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).\n          \n    @app.on_event('startup')\n\ntests/test_fresh_vision_patch_admission.py::test_incident_messages_refusal_is_actionable_4xx_with_bounded_evidence\ntests/test_fresh_vision_patch_admission.py::test_chat_completions_without_restoration_is_a_coverage_refusal\ntests/test_fresh_vision_patch_admission.py::test_streaming_messages_emits_error_event_instead_of_silent_close\ntests/test_fresh_vision_patch_admission.py::test_streaming_chat_completions_emits_error_frame\ntests/test_fresh_vision_patch_admission.py::test_production_session_survives_a_pre_native_capacity_refusal\n  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:354: DeprecationWarning: \n          on_event is deprecated, use lifespan event handlers instead.\n  \n          Read more about it in the\n          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).\n          \n    @app.on_event('shutdown')\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n11 passed, 41 warnings in 42.03s\n",
+    "suite_counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 11
+    }
+  },
+  "execution_source": "source_test",
+  "kind": "pytest",
+  "ok": true,
+  "schema": "ds41f.common-gate.v1",
+  "seam": "vision-capacity-policy",
+  "status": "pass",
+  "tool": "python vision-capacity-policy common gate"
+}
