@@ -718,6 +718,8 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                 problems.append('adopted arm differs from ledger current_arm')
             if candidate and arm.get('wheel_sha256') != candidate.get('wheel_sha256'):
                 problems.append('adopted arm wheel differs from the candidate')
+        if edition_sha256 and measured_edition_sha and measured_edition_sha != edition_sha256:
+            problems.append('an adopted bridge must be bound to the current edition')
         if measured.get('performance_pass') is not True:
             reason = str(measured.get('independent_reason', '')).strip()
             if len(reason) < 20:

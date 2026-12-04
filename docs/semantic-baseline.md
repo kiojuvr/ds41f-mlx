@@ -376,6 +376,10 @@ bridge pinned to the current edition is checked against the current edition. An
 oracle revision therefore preserves the historical bridge and does not block a
 new candidate receipt on the revised edition.
 
+A new adoption that moves `current_arm` is different: it requires a bridge and a
+candidate conformance receipt bound to the **current** edition. A historical
+record cannot be promoted to an adoption after the edition moves.
+
 ## Updating the performance baseline
 
 A new adopted arm gets a **new** performance series in the execution ledger. Every

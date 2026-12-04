@@ -804,6 +804,50 @@ def test_ledger_bridge_historical_edition_uses_the_preserved_edition(tmp_path, e
         bad, next_edition, root=tmp_path, edition_sha256='f' * 64) == []
 
 
+def _adopted_ledger(ledger):
+    bad = copy.deepcopy(ledger)
+    candidate = bad['bridge']['measured']['candidate']
+    for arm in bad['arms']:
+        if arm.get('status') == 'current':
+            arm['status'] = 'retired'
+    arm = copy.deepcopy(bad['arms'][0])
+    arm.update({'id': 'candidate-7a0ecbc', 'status': 'current',
+                'wheel_sha256': candidate['wheel_sha256'],
+                'identity_sha256': candidate['identity_sha256'],
+                'evidence': 'docs/performance-bridge-20261204/README.md'})
+    bad['arms'].append(arm)
+    bad['current_arm'] = 'candidate-7a0ecbc'
+    measured = bad['bridge']['measured']
+    measured['decision'] = 'adopted'
+    measured['adopted_arm'] = 'candidate-7a0ecbc'
+    measured['independent_reason'] = ('Required platform security support; the measured cost is '
+                                      'recorded in the bridge receipt.')
+    measured['receipt'] = str(ROOT / measured['receipt'])
+    measured['report'] = str(ROOT / measured['report'])
+    measured['conformance_receipt'] = str(ROOT / measured['conformance_receipt'])
+    return bad
+
+
+def test_adopted_bridge_must_use_the_current_edition(edition, ledger):
+    bad = _adopted_ledger(ledger)
+    assert checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION)) == []
+
+
+def test_adopted_historical_bridge_is_rejected(tmp_path, edition, ledger):
+    current_sha = checker.sha256_file(EDITION)
+    editions = tmp_path / 'docs/semantic-edition/editions'
+    editions.mkdir(parents=True)
+    (editions / f'flash-1017-sem-v1-{current_sha}.json').write_bytes(EDITION.read_bytes())
+    bad = _adopted_ledger(ledger)
+    next_edition = copy.deepcopy(edition)
+    next_edition['recorded'] = '2026-12-05'
+    problems = checker.validate_ledger(
+        bad, next_edition, root=tmp_path, edition_sha256='f' * 64)
+    assert any('an adopted bridge must be bound to the current edition' in problem
+               for problem in problems)
+
+
 class Workspace:
     def __init__(self, tmp_path: Path):
         self.root = tmp_path
