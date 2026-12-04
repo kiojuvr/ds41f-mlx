@@ -65,7 +65,7 @@ def load(path: Path, arm: str, venv: str, installation: dict) -> dict:
 def value(run: dict, label: str, key: str):
     case = next(case for case in run['cases'] if case['label'] == label)
     if key == 'rate':
-        return case['derived']['decode_tokens_per_s']
+        return len(case['trace']['canonical_generated']) / case['trace']['decode_s']
     if key == 'ttft':
         return case['trace']['total_ttft_s']
     if key == 'peak':

@@ -821,11 +821,20 @@ def test_ledger_bridge_guardrail_pass_is_recomputed(tmp_path, edition, ledger):
                for problem in problems)
 
 
+def _copy_bridge_evidence(root):
+    target = root / 'docs/performance-bridge-20261204'
+    target.mkdir(parents=True)
+    shutil.copy2(ROOT / 'docs/performance-bridge-20261204/installation-wheels.json',
+                 target / 'installation-wheels.json')
+    shutil.copytree(ROOT / 'docs/performance-bridge-20261204/raw', target / 'raw')
+
+
 def test_ledger_bridge_historical_edition_uses_the_preserved_edition(tmp_path, edition, ledger):
     current_sha = checker.sha256_file(EDITION)
     editions = tmp_path / 'docs/semantic-edition/editions'
     editions.mkdir(parents=True)
     (editions / f'flash-1017-sem-v1-{current_sha}.json').write_bytes(EDITION.read_bytes())
+    _copy_bridge_evidence(tmp_path)
     bad = copy.deepcopy(ledger)
     measured = bad['bridge']['measured']
     measured['receipt'] = str(ROOT / measured['receipt'])
@@ -1010,7 +1019,7 @@ def test_bridge_validator_requires_the_run_installation_to_match():
                          'installation-wheels.json').read_text())
     raw['installation'] = {'status': 'PASS', 'wheel_sha256': '0' * 64,
                            'direct_url_sha256': record['arms']['a']['direct_url_sha256']}
-    with pytest.raises(ValueError, match='wheel differs'):
+    with pytest.raises(ValueError, match='wheel_sha256 differs'):
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'], record['arms']['a'])
 
 
@@ -1047,6 +1056,55 @@ def test_bridge_validator_rejects_a_cached_cold_case():
     with pytest.raises(ValueError, match='state is not'):
         bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'],
                                      record['arms']['a'], record['arms']['a']['run_sha256'][0])
+
+
+def test_bridge_validator_recomputes_the_rate_from_the_trace():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    case = next(item for item in raw['cases'] if item['label'] == '8192-cold')
+    case['derived']['decode_tokens_per_s'] = 500.0
+    with pytest.raises(ValueError, match='rate differs from the trace'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+
+
+def test_bridge_validator_checks_the_prompt_length():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    case = next(item for item in raw['cases'] if item['label'] == '8192-cold')
+    case['derived']['prompt_tokens'] = 128
+    with pytest.raises(ValueError, match='prompt length is outside'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+
+
+def test_bridge_validator_requires_the_installation_hashes():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    entry = dict(record['arms']['a'])
+    entry.pop('direct_url_sha256')
+    raw['installation'] = {'status': 'PASS', 'wheel_sha256': entry['wheel_sha256'],
+                           'installed_record_sha256': entry['installed_record_sha256']}
+    with pytest.raises(ValueError, match='installation record direct_url_sha256 is missing'):
+        bridge_evidence.validate_run(raw, 'A', entry['venv'], entry, entry['run_sha256'][0])
+
+
+def test_bridge_validator_requires_the_wheel_payload_match():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    entry = record['arms']['a']
+    raw['installation'] = {'status': 'PASS', 'wheel_sha256': entry['wheel_sha256'],
+                           'direct_url_sha256': entry['direct_url_sha256'],
+                           'installed_record_sha256': entry['installed_record_sha256'],
+                           'wheel_record_matches': False}
+    with pytest.raises(ValueError, match='wheel payload does not match'):
+        bridge_evidence.validate_run(raw, 'A', entry['venv'], entry, '0' * 64)
 
 
 def test_bridge_set_validation_requires_metadata():
@@ -1145,12 +1203,28 @@ def test_historical_adopted_bridge_survives_an_edition_revision(tmp_path, editio
     editions = tmp_path / 'docs/semantic-edition/editions'
     editions.mkdir(parents=True)
     (editions / f'flash-1017-sem-v1-{current_sha}.json').write_bytes(EDITION.read_bytes())
+    _copy_bridge_evidence(tmp_path)
     adopted = _adopted_ledger(ledger)
     next_edition = copy.deepcopy(edition)
     next_edition['recorded'] = '2026-12-05'
     assert checker.validate_ledger(
         adopted, next_edition, root=tmp_path, edition_sha256='f' * 64,
         previous_ledger=copy.deepcopy(adopted)) == []
+
+
+def test_bridge_evidence_is_read_from_the_validation_root(tmp_path, edition, ledger):
+    target = tmp_path / 'docs/performance-bridge-20261204'
+    target.mkdir(parents=True)
+    shutil.copy2(ROOT / 'docs/performance-bridge-20261204/bridge.json', target / 'bridge.json')
+    shutil.copy2(ROOT / 'docs/performance-bridge-20261204/installation-wheels.json',
+                 target / 'installation-wheels.json')
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['report'] = str(ROOT / bad['bridge']['measured']['report'])
+    bad['bridge']['measured']['conformance_receipt'] = str(
+        ROOT / bad['bridge']['measured']['conformance_receipt'])
+    problems = checker.validate_ledger(
+        bad, edition, root=tmp_path, edition_sha256=checker.sha256_file(EDITION))
+    assert any('raw manifest is missing' in problem for problem in problems)
 
 
 def test_existing_arm_payload_is_immutable(edition, ledger):

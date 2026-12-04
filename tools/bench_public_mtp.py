@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import subprocess
 import time
+import zipfile
 
 
 def main():
@@ -37,6 +38,7 @@ def main():
             distribution = metadata.distribution('ds41f-mlx')
             dist_info = Path(distribution._path)
             direct = dist_info / 'direct_url.json'
+            installed_record = (dist_info / 'RECORD').read_bytes()
             document = json.loads(direct.read_text())
         except Exception:  # missing/unknown installation record
             return {'status': 'unavailable'}
@@ -45,11 +47,36 @@ def main():
         result = {'status': 'PASS', 'version': distribution.version,
                   'dist_info': str(dist_info), 'direct_url': str(direct),
                   'direct_url_sha256': hashlib.sha256(direct.read_bytes()).hexdigest(),
-                  'wheel': wheel, 'wheel_sha256': None}
-        if wheel and Path(wheel).exists():
-            result['wheel_sha256'] = hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
-        else:
+                  'installed_record_sha256': hashlib.sha256(installed_record).hexdigest(),
+                  'wheel': wheel, 'wheel_sha256': None,
+                  'wheel_record_matches': False}
+        if not wheel or not Path(wheel).exists():
             result['status'] = 'wheel_missing'
+            return result
+        result['wheel_sha256'] = hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
+        try:
+            with zipfile.ZipFile(wheel) as archive:
+                entry = next(name for name in archive.namelist()
+                             if name.endswith('/RECORD') and 'ds41f_mlx-0.23.0.dist-info' in name)
+                wheel_record = archive.read(entry)
+        except (OSError, StopIteration, zipfile.BadZipFile):
+            result['status'] = 'wheel_mismatch'
+            return result
+
+        def parse(blob):
+            entries = {}
+            for line in blob.decode().splitlines():
+                parts = line.split(',')
+                if len(parts) >= 2 and parts[1]:
+                    entries[parts[0]] = parts[1]
+            return entries
+
+        installed = parse(installed_record)
+        built = parse(wheel_record)
+        result['wheel_record_matches'] = all(installed.get(name) == digest
+                                             for name, digest in built.items() if digest)
+        if not result['wheel_record_matches']:
+            result['status'] = 'wheel_mismatch'
         return result
 
     receipt = dict(schema='ds41f.public-mtp-benchmark.v1', identity=identity,

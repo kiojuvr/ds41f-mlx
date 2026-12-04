@@ -26,6 +26,9 @@ CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
                '262144-continuation-1', '262144-continuation-2', '262144-continuation-3']
 RUN_LABELS = ['A1', 'C1', 'C2', 'A2', 'A3', 'C3']
 PAIR_ORDER = [('A', 1), ('C', 1), ('C', 2), ('A', 2), ('A', 3), ('C', 3)]
+PROMPT_TARGETS = {'8192-cold': 8192, '32768-cold': 32768, '131072-cold': 131072,
+                  '262144-cold': 262144, '262144-continuation-1': 262144,
+                  '262144-continuation-2': 262144, '262144-continuation-3': 262144}
 
 
 def validate_run(document: Any, arm: str, venv: str,
@@ -54,9 +57,22 @@ def validate_run(document: Any, arm: str, venv: str,
         derived, trace = case.get('derived') or {}, case.get('trace') or {}
         if derived.get('generated_tokens') != 256:
             raise ValueError(f'{label}: run did not generate 256 tokens')
+        target = PROMPT_TARGETS[label]
+        prompt = derived.get('prompt_tokens')
+        if not isinstance(prompt, int) or not (0.98 * target <= prompt <= 1.02 * target):
+            raise ValueError(f'{label}: measured prompt length is outside the case range')
+        generated = len(trace.get('canonical_generated') or [])
+        if derived.get('generated_tokens') != generated:
+            raise ValueError(f'{label}: generated-token count differs from the trace')
+        decode_s = trace.get('decode_s')
+        if not isinstance(decode_s, (int, float)) or not math.isfinite(decode_s) or decode_s <= 0:
+            raise ValueError(f'{label}: decode seconds are missing')
+        computed_rate = generated / decode_s
         rate = derived.get('decode_tokens_per_s')
         if not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
             raise ValueError(f'{label}: run generation rate is not finite and positive')
+        if abs(rate - computed_rate) > max(1e-9, 1e-6 * abs(computed_rate)):
+            raise ValueError(f'{label}: run generation rate differs from the trace')
         ttft = trace.get('total_ttft_s')
         if not isinstance(ttft, (int, float)) or not math.isfinite(ttft) or ttft <= 0:
             raise ValueError(f'{label}: run TTFT is not finite and positive')
@@ -72,6 +88,9 @@ def validate_run(document: Any, arm: str, venv: str,
             if trace.get('remaining_suffix_tokens', 1024) >= 1024:
                 raise ValueError(f'{label}: continuation retained too much suffix')
     if installation is not None:
+        for key in ('wheel_sha256', 'direct_url_sha256', 'installed_record_sha256'):
+            if not isinstance(installation.get(key), str) or not SHA.fullmatch(installation[key]):
+                raise ValueError(f'installation record {key} is missing or malformed')
         recorded = document.get('installation')
         if recorded is None:
             legacy = LEGACY_RUNS.get(str(run_sha256))
@@ -83,10 +102,13 @@ def validate_run(document: Any, arm: str, venv: str,
             raise ValueError('a run with an installation record cannot be a fixed legacy capture')
         if not isinstance(recorded, dict) or recorded.get('status') != 'PASS':
             raise ValueError('run installation status is not PASS')
-        if recorded.get('wheel_sha256') != installation.get('wheel_sha256'):
-            raise ValueError('run installation wheel differs from the installation record')
-        if recorded.get('direct_url_sha256') != installation.get('direct_url_sha256'):
-            raise ValueError('run installation direct_url differs from the installation record')
+        for key in ('wheel_sha256', 'direct_url_sha256', 'installed_record_sha256'):
+            if not isinstance(recorded.get(key), str) or not SHA.fullmatch(recorded[key]):
+                raise ValueError(f'run installation {key} is missing or malformed')
+            if recorded[key] != installation.get(key):
+                raise ValueError(f'run installation {key} differs from the installation record')
+        if recorded.get('wheel_record_matches') is not True:
+            raise ValueError('run wheel payload does not match the installed payload')
 
 
 def validate_order(end_utc_by_label: dict[str, str]) -> None:

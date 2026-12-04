@@ -773,7 +773,7 @@ def _raw_value(document: dict[str, Any], label: str, key: str) -> float:
     for case in document['cases']:
         if case.get('label') == label:
             if key == 'rate':
-                return float(case['derived']['decode_tokens_per_s'])
+                return len(case['trace']['canonical_generated']) / float(case['trace']['decode_s'])
             if key == 'ttft':
                 return float(case['trace']['total_ttft_s'])
             if key == 'peak':
@@ -1185,7 +1185,7 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                     problems.append('measured bridge conformance identity differs from the candidate')
 
     if receipt is not None:
-        _raw_bridge_evidence(problems, receipt, receipt_path, measured, ROOT)
+        _raw_bridge_evidence(problems, receipt, receipt_path, measured, root)
 
     if measured.get('decision') == 'adopted':
         adopted_value = measured.get('adopted_arm')
