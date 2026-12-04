@@ -210,19 +210,21 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
                 invocation['weighted_intermediate_bf16_uint16'], np.uint16).reshape(-1)))
             down_pairs.append((drows[flat], np.asarray(
                 invocation['weighted_expert_contribution_bf16_uint16'], np.uint16).reshape(-1)))
-        intermediates_ok = bool(intermediate_pairs) and all(
-            _bf16_ulp(got, want) is not None and _bf16_ulp(got, want) <= tolerance['bf16_max_ulp_lte']
-            for got, want in intermediate_pairs)
-        down_ok = bool(down_pairs) and all(
-            _bf16_ulp(got, want) is not None and _bf16_ulp(got, want) <= tolerance['bf16_max_ulp_lte']
-            for got, want in down_pairs)
+        intermediate_ulps = [_bf16_ulp(got, want) for got, want in intermediate_pairs]
+        down_ulps = [_bf16_ulp(got, want) for got, want in down_pairs]
+        if not intermediate_ulps or any(ulp is None for ulp in intermediate_ulps):
+            raise RuntimeError('weighted intermediate shape mismatch')
+        if not down_ulps or any(ulp is None for ulp in down_ulps):
+            raise RuntimeError('w2 contribution shape mismatch')
+        intermediates_ok = all(ulp <= tolerance['bf16_max_ulp_lte'] for ulp in intermediate_ulps)
+        down_ok = all(ulp <= tolerance['bf16_max_ulp_lte'] for ulp in down_ulps)
         stages.append({'stage': 'weighted_intermediate', 'available': True,
                        'invocations': len(intermediate_pairs),
-                       'max_bf16_ulp': max((_bf16_ulp(got, want) or 0) for got, want in intermediate_pairs) if intermediate_pairs else None,
+                       'max_bf16_ulp': max(intermediate_ulps),
                        'ok': intermediates_ok})
         stages.append({'stage': 'w2_contribution', 'available': True,
                        'invocations': len(down_pairs),
-                       'max_bf16_ulp': max((_bf16_ulp(got, want) or 0) for got, want in down_pairs) if down_pairs else None,
+                       'max_bf16_ulp': max(down_ulps),
                        'ok': down_ok})
         routed_sum = _f32_np(routed.astype(mx.float32).sum(-2))
         shared_np = _bf16_np(shared)
@@ -234,11 +236,15 @@ def run(fixture_path: Path, checkpoint: Path | None) -> dict:
             shared_np = shared_np.reshape(np.asarray(expected['shared_expert_output_bf16_uint16']).shape)
         if merge.size == np.asarray(expected['merge_before_final_cast_f32']).size:
             merge = merge.reshape(np.asarray(expected['merge_before_final_cast_f32']).shape)
-        stages.append(_compare('routed_sum', routed_sum, want_routed, kind='f32', tolerance=tolerance))
-        stages.append(_compare('shared_expert', shared_np, np.asarray(
-            expected['shared_expert_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance))
-        stages.append(_compare('shared_merge', merge, np.asarray(
-            expected['merge_before_final_cast_f32'], np.float32), kind='f32', tolerance=tolerance))
+        for candidate in (
+                _compare('routed_sum', routed_sum, want_routed, kind='f32', tolerance=tolerance),
+                _compare('shared_expert', shared_np, np.asarray(
+                    expected['shared_expert_output_bf16_uint16'], np.uint16), kind='bf16', tolerance=tolerance),
+                _compare('shared_merge', merge, np.asarray(
+                    expected['merge_before_final_cast_f32'], np.float32), kind='f32', tolerance=tolerance)):
+            if not candidate.get('shape_matches', True):
+                raise RuntimeError(f"{candidate['stage']} shape mismatch")
+            stages.append(candidate)
     except Exception as exc:  # noqa: BLE001 - diagnostics must not block the gating output
         stages = stages[:base_len]
         diagnostic_available = False
