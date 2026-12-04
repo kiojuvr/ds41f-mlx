@@ -1017,10 +1017,13 @@ def test_bridge_validator_requires_the_run_installation_to_match():
                                       'arm-a-pair1b.json.gz').read_bytes()))
     record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
                          'installation-wheels.json').read_text())
+    entry = dict(record['arms']['a'], wheel_digest_source='direct_url')
     raw['installation'] = {'status': 'PASS', 'wheel_sha256': '0' * 64,
-                           'direct_url_sha256': record['arms']['a']['direct_url_sha256']}
+                           'direct_url_sha256': entry['direct_url_sha256'],
+                           'installed_record_sha256': entry['installed_record_sha256'],
+                           'wheel_digest_source': 'direct_url', 'wheel_record_matches': True}
     with pytest.raises(ValueError, match='wheel_sha256 differs'):
-        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'], record['arms']['a'])
+        bridge_evidence.validate_run(raw, 'A', entry['venv'], entry)
 
 
 def test_bridge_validator_requires_installation_for_new_runs():
@@ -1098,12 +1101,56 @@ def test_bridge_validator_requires_the_wheel_payload_match():
                                       'arm-a-pair1b.json.gz').read_bytes()))
     record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
                          'installation-wheels.json').read_text())
+    entry = dict(record['arms']['a'], wheel_digest_source='direct_url')
+    raw['installation'] = {'status': 'PASS', 'wheel_sha256': entry['wheel_sha256'],
+                           'direct_url_sha256': entry['direct_url_sha256'],
+                           'installed_record_sha256': entry['installed_record_sha256'],
+                           'wheel_digest_source': 'direct_url', 'wheel_record_matches': False}
+    with pytest.raises(ValueError, match='wheel payload does not match'):
+        bridge_evidence.validate_run(raw, 'A', entry['venv'], entry, '0' * 64)
+
+
+def test_bridge_validator_requires_the_response_usage():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    case = next(item for item in raw['cases'] if item['label'] == '8192-cold')
+    case['response']['usage']['prompt_tokens'] = 128
+    with pytest.raises(ValueError, match='prompt tokens differ from the response usage'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+
+
+def test_bridge_validator_requires_published_stochastic_runs():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
+    case = next(item for item in raw['cases'] if item['label'] == '8192-cold')
+    case['trace']['cache_published'] = False
+    with pytest.raises(ValueError, match='cache was not published'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+    case['trace']['cache_published'] = True
+    case['trace']['cancelled'] = True
+    with pytest.raises(ValueError, match='run was cancelled'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+    case['trace']['cancelled'] = False
+    case['trace']['execution_sampling'] = 'greedy'
+    with pytest.raises(ValueError, match='stochastically sampled'):
+        bridge_evidence.validate_run(raw, 'A', record['arms']['a']['venv'])
+
+
+def test_bridge_validator_requires_the_install_time_wheel_digest():
+    raw = json.loads(gzip.decompress((ROOT / 'docs/performance-bridge-20261204/raw/'
+                                      'arm-a-pair1b.json.gz').read_bytes()))
+    record = json.loads((ROOT / 'docs/performance-bridge-20261204/'
+                         'installation-wheels.json').read_text())
     entry = record['arms']['a']
     raw['installation'] = {'status': 'PASS', 'wheel_sha256': entry['wheel_sha256'],
                            'direct_url_sha256': entry['direct_url_sha256'],
                            'installed_record_sha256': entry['installed_record_sha256'],
-                           'wheel_record_matches': False}
-    with pytest.raises(ValueError, match='wheel payload does not match'):
+                           'wheel_digest_source': 'direct_url', 'wheel_record_matches': True}
+    with pytest.raises(ValueError, match='install-time direct_url digest'):
         bridge_evidence.validate_run(raw, 'A', entry['venv'], entry, '0' * 64)
 
 

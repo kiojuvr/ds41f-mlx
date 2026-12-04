@@ -44,16 +44,33 @@ def main():
             return {'status': 'unavailable'}
         url = str(document.get('url', ''))
         wheel = url[7:] if url.startswith('file://') else None
-        result = {'status': 'PASS', 'version': distribution.version,
+        archive = document.get('archive_info') if isinstance(document.get('archive_info'), dict) else {}
+        install_hash = archive.get('hash')
+        if isinstance(install_hash, str) and install_hash.startswith('sha256='):
+            install_hash = install_hash.split('=', 1)[1]
+        elif isinstance(archive.get('hashes'), dict):
+            install_hash = archive['hashes'].get('sha256')
+        if not isinstance(install_hash, str) or len(install_hash) != 64 or any(
+                char not in '0123456789abcdef' for char in install_hash):
+            install_hash = None
+        result = {'status': 'wheel_unverifiable', 'version': distribution.version,
                   'dist_info': str(dist_info), 'direct_url': str(direct),
                   'direct_url_sha256': hashlib.sha256(direct.read_bytes()).hexdigest(),
                   'installed_record_sha256': hashlib.sha256(installed_record).hexdigest(),
-                  'wheel': wheel, 'wheel_sha256': None,
-                  'wheel_record_matches': False}
+                  'wheel': wheel, 'wheel_sha256': install_hash,
+                  'wheel_digest_source': 'direct_url' if install_hash else 'unavailable',
+                  'current_file_sha256': None, 'wheel_record_matches': False}
         if not wheel or not Path(wheel).exists():
             result['status'] = 'wheel_missing'
             return result
-        result['wheel_sha256'] = hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
+        current = hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
+        result['current_file_sha256'] = current
+        if install_hash is None:
+            return result
+        if current != install_hash:
+            result['status'] = 'wheel_mismatch'
+            return result
+        result['status'] = 'PASS'
         try:
             with zipfile.ZipFile(wheel) as archive:
                 entry = next(name for name in archive.namelist()
@@ -73,10 +90,9 @@ def main():
 
         installed = parse(installed_record)
         built = parse(wheel_record)
+        # Supplementary payload check: the install-time wheel SHA is primary.
         result['wheel_record_matches'] = all(installed.get(name) == digest
                                              for name, digest in built.items() if digest)
-        if not result['wheel_record_matches']:
-            result['status'] = 'wheel_mismatch'
         return result
 
     receipt = dict(schema='ds41f.public-mtp-benchmark.v1', identity=identity,

@@ -87,6 +87,27 @@ def validate_run(document: Any, arm: str, venv: str,
                 raise ValueError(f'{label}: continuation did not reuse the prefix')
             if trace.get('remaining_suffix_tokens', 1024) >= 1024:
                 raise ValueError(f'{label}: continuation retained too much suffix')
+        response = case.get('response')
+        if not isinstance(response, dict) or not isinstance(response.get('usage'), dict):
+            raise ValueError(f'{label}: response usage is missing')
+        usage = response['usage']
+        if usage.get('prompt_tokens') != prompt:
+            raise ValueError(f'{label}: prompt tokens differ from the response usage')
+        if usage.get('completion_tokens') != generated:
+            raise ValueError(f'{label}: completion tokens differ from the response usage')
+        if (usage.get('prompt_tokens_details') or {}).get('cached_tokens') != trace.get('cached_tokens'):
+            raise ValueError(f'{label}: cached tokens differ from the response usage')
+        if trace.get('cache_published') is not True:
+            raise ValueError(f'{label}: cache was not published')
+        if trace.get('cancelled') is not False:
+            raise ValueError(f'{label}: run was cancelled')
+        if trace.get('execution_sampling') != 'stochastic':
+            raise ValueError(f'{label}: run was not stochastically sampled')
+        if trace.get('prompt_replay') != 0 or trace.get('full_cache_repack') != 0:
+            raise ValueError(f'{label}: run replayed or repacked the prompt cache')
+        offsets = set(trace.get('target_offsets') or []) | set(trace.get('dspark_offsets') or [])
+        if offsets != {trace.get('canonical_frontier')}:
+            raise ValueError(f'{label}: target/dspark offsets do not meet at the canonical frontier')
     if installation is not None:
         for key in ('wheel_sha256', 'direct_url_sha256', 'installed_record_sha256'):
             if not isinstance(installation.get(key), str) or not SHA.fullmatch(installation[key]):
@@ -100,8 +121,12 @@ def validate_run(document: Any, arm: str, venv: str,
             return
         if run_sha256 in LEGACY_RUNS:
             raise ValueError('a run with an installation record cannot be a fixed legacy capture')
+        if installation.get('wheel_digest_source') != 'direct_url':
+            raise ValueError('installation wheel digest is not the install-time direct_url digest')
         if not isinstance(recorded, dict) or recorded.get('status') != 'PASS':
             raise ValueError('run installation status is not PASS')
+        if recorded.get('wheel_digest_source') != 'direct_url':
+            raise ValueError('run wheel digest is not the install-time direct_url digest')
         for key in ('wheel_sha256', 'direct_url_sha256', 'installed_record_sha256'):
             if not isinstance(recorded.get(key), str) or not SHA.fullmatch(recorded[key]):
                 raise ValueError(f'run installation {key} is missing or malformed')
