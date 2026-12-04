@@ -370,6 +370,12 @@ protocol. Record the identity of both arms. A fresh process or a concurrent
 measurement instance contaminates the comparison; do not compare a candidate arm
 to an old benchmark campaign as if it were a controlled A/B.
 
+A recorded bridge stays bound to the edition it measured. The edition checker
+validates that record against the edition preserved for its pinned hash; only a
+bridge pinned to the current edition is checked against the current edition. An
+oracle revision therefore preserves the historical bridge and does not block a
+new candidate receipt on the revised edition.
+
 ## Updating the performance baseline
 
 A new adopted arm gets a **new** performance series in the execution ledger. Every

@@ -538,6 +538,23 @@ def _close(problems: list[str], label: str, actual: Any, expected: Any, toleranc
     problems.append(f'{label} differs from the bridge receipt ({actual!r} vs {expected!r})')
 
 
+def _preserved_edition(root: Path, digest: str) -> dict[str, Any] | None:
+    """Return the archived edition whose file bytes hash to ``digest``."""
+    directory = root / 'docs/semantic-edition/editions'
+    if not directory.is_dir():
+        return None
+    for path in sorted(directory.glob('*.json')):
+        try:
+            if sha256_file(path) != digest:
+                continue
+            document = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(document, dict):
+            return document
+    return None
+
+
 def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                               edition: dict[str, Any], edition_sha256: str | None = None) -> list[str]:
     """Cross-check a measured bridge summary against its receipt and candidate receipt."""
@@ -572,12 +589,26 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
     edition_id = str(edition.get('edition', '')).strip()
     measured_edition = str(measured.get('semantic_edition', '')).strip()
     measured_edition_sha = str(measured.get('semantic_edition_sha256', '')).strip()
-    if measured_edition and edition_id and measured_edition != edition_id:
-        problems.append('measured bridge semantic_edition differs from the edition')
+    preserved_edition = None
     if measured_edition_sha:
         _require_sha(problems, measured_edition_sha, 'measured bridge semantic_edition_sha256')
-        if edition_sha256 and measured_edition_sha != edition_sha256:
-            problems.append('measured bridge semantic_edition_sha256 differs from the edition')
+        if edition_sha256 and measured_edition_sha == edition_sha256:
+            if measured_edition and edition_id and measured_edition != edition_id:
+                problems.append('measured bridge semantic_edition differs from the edition')
+        elif edition_sha256:
+            # A recorded bridge is historical once the edition moves: validate it
+            # against the edition preserved at measurement time, never by rewriting
+            # the record. Only a bridge pinned to the current edition is checked
+            # against the current edition hash.
+            preserved_edition = _preserved_edition(root, measured_edition_sha)
+            if preserved_edition is None:
+                problems.append('measured bridge semantic_edition_sha256 is neither the current '
+                                'edition nor a preserved edition')
+            elif measured_edition and preserved_edition.get('edition') \
+                    and measured_edition != preserved_edition.get('edition'):
+                problems.append('measured bridge semantic_edition differs from the preserved edition')
+        elif measured_edition and edition_id and measured_edition != edition_id:
+            problems.append('measured bridge semantic_edition differs from the edition')
 
     receipt_rel = str(measured.get('receipt', '')).strip()
     receipt_digest = str(measured.get('receipt_sha256', '')).strip()
@@ -657,8 +688,6 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                 problems.append('conformance receipt semantic_edition differs from the bridge edition')
             if conformance.get('semantic_edition_sha256') != measured_edition_sha:
                 problems.append('conformance receipt semantic_edition_sha256 differs from the bridge edition')
-            if edition_sha256 and conformance.get('semantic_edition_sha256') != edition_sha256:
-                problems.append('conformance receipt semantic_edition_sha256 differs from the edition')
             if conformance.get('verdict') != 'conforms':
                 problems.append('measured bridge conformance receipt is not conforms')
             for key in ('adoption_eligible', 'evidence_verified', 'coverage_complete'):

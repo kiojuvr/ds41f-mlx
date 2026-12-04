@@ -775,7 +775,8 @@ def test_ledger_bridge_conformance_receipt_edition_is_pinned(tmp_path, edition, 
     problems = checker.validate_ledger(
         bad, edition, edition_sha256=checker.sha256_file(EDITION))
     assert any('conformance receipt semantic_edition differs' in problem for problem in problems)
-    assert any('semantic_edition_sha256 differs from the edition' in problem for problem in problems)
+    assert any('conformance receipt semantic_edition_sha256 differs from the bridge edition'
+               in problem for problem in problems)
 
 
 def test_ledger_bridge_measured_edition_must_match(edition, ledger):
@@ -783,8 +784,24 @@ def test_ledger_bridge_measured_edition_must_match(edition, ledger):
     bad['bridge']['measured']['semantic_edition_sha256'] = '0' * 64
     problems = checker.validate_ledger(
         bad, edition, edition_sha256=checker.sha256_file(EDITION))
-    assert any('measured bridge semantic_edition_sha256 differs from the edition' in problem
+    assert any('neither the current edition nor a preserved edition' in problem
                for problem in problems)
+
+
+def test_ledger_bridge_historical_edition_uses_the_preserved_edition(tmp_path, edition, ledger):
+    current_sha = checker.sha256_file(EDITION)
+    editions = tmp_path / 'docs/semantic-edition/editions'
+    editions.mkdir(parents=True)
+    (editions / f'flash-1017-sem-v1-{current_sha}.json').write_bytes(EDITION.read_bytes())
+    bad = copy.deepcopy(ledger)
+    measured = bad['bridge']['measured']
+    measured['receipt'] = str(ROOT / measured['receipt'])
+    measured['report'] = str(ROOT / measured['report'])
+    measured['conformance_receipt'] = str(ROOT / measured['conformance_receipt'])
+    next_edition = copy.deepcopy(edition)
+    next_edition['recorded'] = '2026-12-05'
+    assert checker.validate_ledger(
+        bad, next_edition, root=tmp_path, edition_sha256='f' * 64) == []
 
 
 class Workspace:
