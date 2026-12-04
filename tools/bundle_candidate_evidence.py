@@ -109,6 +109,36 @@ def verify(bundle_dir: Path, manifest: dict) -> None:
             raise ValueError(f"bundle copy {entry['bundle']} does not match its recorded SHA-256")
 
 
+BUNDLE_SCHEMA = 'ds41f.candidate-evidence-bundle.v1'
+
+
+def verify_existing_bundle(target: Path) -> None:
+    """Allow --force only over a complete, hash-verified candidate evidence bundle."""
+    document = json.loads((target / 'manifest.json').read_text())
+    if document.get('schema') != BUNDLE_SCHEMA:
+        raise ValueError('existing manifest is not a candidate evidence bundle')
+    files = document.get('files')
+    if not isinstance(files, list) or not files:
+        raise ValueError('existing bundle has no verified file list')
+    target = target.resolve()
+    listed: set[Path] = set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise ValueError('existing bundle has a malformed file entry')
+        bundle, digest = entry.get('bundle'), entry.get('sha256')
+        if not isinstance(bundle, str) or not isinstance(digest, str):
+            raise ValueError('existing bundle has a malformed file entry')
+        path = (target / bundle).resolve()
+        if not path.is_relative_to(target):
+            raise ValueError(f'existing bundle file escapes the target: {bundle}')
+        if not path.is_file() or sha256_file(path) != digest:
+            raise ValueError(f'existing bundle file does not match its hash: {bundle}')
+        listed.add(path)
+    for path in target.rglob('*'):
+        if path.is_file() and path.name != 'manifest.json' and path.resolve() not in listed:
+            raise ValueError(f'existing bundle contains an unlisted file: {path.relative_to(target)}')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deploy-dir', default=str(ROOT / '.deploy/candidate-7a0ecbc'))
@@ -123,11 +153,9 @@ def main() -> int:
         if not args.force:
             raise SystemExit(f'refusing to replace existing bundle {target}; pass --force explicitly')
         try:
-            existing = json.loads((target / 'manifest.json').read_text())
-        except (OSError, json.JSONDecodeError):
-            raise SystemExit(f'refusing --force on {target}: no readable candidate evidence manifest')
-        if existing.get('schema') != 'ds41f.candidate-evidence-bundle.v1':
-            raise SystemExit(f'refusing --force on {target}: not a candidate evidence bundle')
+            verify_existing_bundle(target)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise SystemExit(f'refusing --force on {target}: {exc}')
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='candidate-evidence-', dir=target.parent) as tmp:
         staging = Path(tmp) / 'bundle'

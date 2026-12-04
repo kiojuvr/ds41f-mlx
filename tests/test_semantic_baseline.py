@@ -335,57 +335,72 @@ def test_candidate_evidence_bundle_is_verifiable_without_original_deploy(tmp_pat
             hidden.rename(original)
 
 
+def _tracked_deploy_source(tmp_path: Path) -> Path:
+    bundle = ROOT / 'docs/semantic-edition/receipts/candidate-7a0ecbc'
+    source = tmp_path / 'deploy-source'
+    source.mkdir()
+    for name in ('admission.json', 'deployment-state.json', 'candidate-inspect.json'):
+        shutil.copy2(bundle / name, source / name)
+    shutil.copytree(bundle / 'seams', source / 'seams')
+    shutil.copy2(bundle / 'input.captured.json', source / 'input.json')
+    return source
+
+
+def _run_bundler(source: Path, target: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
+         '--deploy-dir', str(source), '--bundle-dir', str(target), *extra],
+        cwd=ROOT, capture_output=True, text=True, timeout=300)
+
+
 def test_bundler_refuses_an_existing_bundle(tmp_path):
+    source = _tracked_deploy_source(tmp_path)
     target = tmp_path / 'bundle'
     target.mkdir()
     sentinel = target / 'keep.txt'
     sentinel.write_text('keep')
-    completed = subprocess.run(
-        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
-         '--deploy-dir', str(ROOT / '.deploy/candidate-7a0ecbc'),
-         '--bundle-dir', str(target)],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    completed = _run_bundler(source, target)
     assert completed.returncode != 0
     assert sentinel.read_text() == 'keep'
 
 
 def test_bundler_builds_in_a_temporary_directory(tmp_path):
+    source = _tracked_deploy_source(tmp_path)
     target = tmp_path / 'new-bundle'
-    completed = subprocess.run(
-        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
-         '--deploy-dir', str(ROOT / '.deploy/candidate-7a0ecbc'),
-         '--bundle-dir', str(target)],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    completed = _run_bundler(source, target)
     assert completed.returncode == 0, (completed.stdout[-3000:], completed.stderr[-3000:])
     manifest = json.loads((target / 'manifest.json').read_text())
     assert manifest['path_map']['rule']
+    assert manifest['captured_deploy_dir'] == str(source.resolve())
     for entry in manifest['files']:
         assert _sha(target / entry['bundle']) == entry['sha256'], entry['bundle']
 
 
-def test_bundler_force_only_replaces_a_valid_bundle(tmp_path):
-    deploy = ROOT / '.deploy/candidate-7a0ecbc'
+def test_bundler_force_only_replaces_a_verified_bundle(tmp_path):
+    source = _tracked_deploy_source(tmp_path)
     fake = tmp_path / 'fake'
     fake.mkdir()
     sentinel = fake / 'keep.txt'
     sentinel.write_text('keep')
-    refused = subprocess.run(
-        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
-         '--deploy-dir', str(deploy), '--bundle-dir', str(fake), '--force'],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
-    assert refused.returncode != 0
+    assert _run_bundler(source, fake, '--force').returncode != 0
     assert sentinel.read_text() == 'keep'
+    schema_only = tmp_path / 'schema-only'
+    schema_only.mkdir()
+    (schema_only / 'manifest.json').write_text(json.dumps(
+        {'schema': 'ds41f.candidate-evidence-bundle.v1', 'files': []}))
+    (schema_only / 'extra.txt').write_text('extra')
+    assert _run_bundler(source, schema_only, '--force').returncode != 0
+    assert (schema_only / 'extra.txt').read_text() == 'extra'
+    tampered = tmp_path / 'tampered'
+    tampered.mkdir()
+    (tampered / 'keep.txt').write_text('keep')
+    (tampered / 'manifest.json').write_text(json.dumps({
+        'schema': 'ds41f.candidate-evidence-bundle.v1',
+        'files': [{'bundle': 'keep.txt', 'sha256': '0' * 64}]}))
+    assert _run_bundler(source, tampered, '--force').returncode != 0
     valid = tmp_path / 'valid'
-    first = subprocess.run(
-        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
-         '--deploy-dir', str(deploy), '--bundle-dir', str(valid)],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
-    assert first.returncode == 0, (first.stdout[-2000:], first.stderr[-2000:])
-    second = subprocess.run(
-        [sys.executable, str(ROOT / 'tools/bundle_candidate_evidence.py'),
-         '--deploy-dir', str(deploy), '--bundle-dir', str(valid), '--force'],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
-    assert second.returncode == 0, (second.stdout[-2000:], second.stderr[-2000:])
+    assert _run_bundler(source, valid).returncode == 0
+    assert _run_bundler(source, valid, '--force').returncode == 0
 
 
 def test_candidate_evidence_bundle_verifies_from_a_relocated_checkout(tmp_path):
