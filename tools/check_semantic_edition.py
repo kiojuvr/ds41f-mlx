@@ -508,6 +508,184 @@ def validate_edition(edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     return problems
 
 
+BRIDGE_SCHEMA = 'ds41f.performance-bridge.v1'
+BRIDGE_RUN_LABELS = ['A1', 'C1', 'C2', 'A2', 'A3', 'C3']
+CONFORMANCE_SCHEMA = 'ds41f.semantic-conformance.v1'
+
+
+def _bridge_json(problems: list[str], path: Path, label: str) -> dict[str, Any] | None:
+    if not path.exists():
+        problems.append(f'{label} is missing: {path}')
+        return None
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        problems.append(f'{label} is not readable JSON: {exc}')
+        return None
+    if not isinstance(document, dict):
+        problems.append(f'{label} is not an object')
+        return None
+    return document
+
+
+def _close(problems: list[str], label: str, actual: Any, expected: Any, tolerance: float = 0.001) -> None:
+    try:
+        matches = abs(float(actual) - float(expected)) <= tolerance
+    except (TypeError, ValueError):
+        matches = False
+    if matches:
+        return
+    problems.append(f'{label} differs from the bridge receipt ({actual!r} vs {expected!r})')
+
+
+def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path) -> list[str]:
+    """Cross-check a measured bridge summary against its receipt and candidate receipt."""
+    problems: list[str] = []
+    if not isinstance(measured, dict):
+        return ['a measured bridge needs a measured record']
+    for key in ('receipt', 'receipt_sha256', 'report', 'conformance_receipt',
+                'conformance_receipt_sha256', 'candidate', 'decision',
+                'performance_pass', 'primary_8k', 'long_context_paired_median_pct',
+                'guardrails_pass', 'reason'):
+        if measured.get(key) in (None, ''):
+            problems.append(f'measured bridge {key} is missing')
+    if measured.get('decision') not in {'adopted', 'not_adopted'}:
+        problems.append('measured bridge decision must be adopted or not_adopted')
+    if not isinstance(measured.get('performance_pass'), bool):
+        problems.append('measured bridge performance_pass must be a boolean')
+    if not isinstance(measured.get('guardrails_pass'), bool):
+        problems.append('measured bridge guardrails_pass must be a boolean')
+
+    candidate = measured.get('candidate')
+    if not isinstance(candidate, dict):
+        problems.append('measured bridge candidate is missing')
+        candidate = {}
+    else:
+        for key in ('name', 'wheel_sha256', 'identity_sha256'):
+            if not str(candidate.get(key, '')).strip():
+                problems.append(f'measured bridge candidate {key} is missing')
+        for key in ('wheel_sha256', 'identity_sha256'):
+            if str(candidate.get(key, '')).strip():
+                _require_sha(problems, candidate.get(key), f'measured bridge candidate.{key}')
+
+    receipt_rel = str(measured.get('receipt', '')).strip()
+    receipt_digest = str(measured.get('receipt_sha256', '')).strip()
+    if receipt_rel and receipt_digest:
+        _require_sha(problems, receipt_digest, 'measured bridge receipt_sha256')
+        receipt_path = Path(receipt_rel)
+        if not receipt_path.is_absolute():
+            receipt_path = root / receipt_path
+        receipt = _bridge_json(problems, receipt_path, 'measured bridge receipt')
+        if receipt is not None:
+            if sha256_file(receipt_path) != receipt_digest:
+                problems.append('measured bridge receipt hash differs')
+            if receipt.get('schema') != BRIDGE_SCHEMA:
+                problems.append('measured bridge receipt has an unexpected schema')
+            if candidate and receipt.get('identity_sha256') != candidate.get('identity_sha256'):
+                problems.append('measured bridge receipt identity differs from the candidate')
+            if isinstance(measured.get('performance_pass'), bool) and                     receipt.get('performance_pass') != measured.get('performance_pass'):
+                problems.append('measured bridge performance_pass differs from the receipt')
+            guardrails = receipt.get('guardrails')
+            if not isinstance(guardrails, dict) or not guardrails:
+                problems.append('measured bridge receipt has no guardrails')
+            else:
+                computed = all(isinstance(row, dict)
+                               and (row.get('ttft') or {}).get('pass') is True
+                               and (row.get('peak_memory') or {}).get('pass') is True
+                               for row in guardrails.values())
+                if isinstance(measured.get('guardrails_pass'), bool) and                         computed != measured.get('guardrails_pass'):
+                    problems.append('measured bridge guardrails_pass differs from the receipt')
+            cases = receipt.get('cases') or {}
+            primary = cases.get('8192-cold') or {}
+            summary = measured.get('primary_8k') or {}
+            for key in ('paired_median_delta_pct', 'control_spread_pct', 'minimum_effect_pct'):
+                _close(problems, f'measured bridge primary_8k.{key}', summary.get(key), primary.get(key))
+            long_context = receipt.get('long_context') or {}
+            long_summary = measured.get('long_context_paired_median_pct') or {}
+            for ledger_key, case_label in (('32768', '32768-cold'), ('131072', '131072-cold')):
+                _close(problems, f'measured bridge long_context.{ledger_key}',
+                       long_summary.get(ledger_key),
+                       (long_context.get(case_label) or {}).get('paired_median_delta_pct'))
+            runs = receipt.get('runs')
+            if not isinstance(runs, list) or len(runs) != 6:
+                problems.append('measured bridge receipt must contain six runs')
+            else:
+                labels = [run.get('label') for run in runs if isinstance(run, dict)]
+                if labels != BRIDGE_RUN_LABELS:
+                    problems.append('measured bridge receipt run labels are not A1,C1,C2,A2,A3,C3')
+                arms = [run.get('arm') for run in runs if isinstance(run, dict)]
+                if arms.count('A') != 3 or arms.count('C') != 3:
+                    problems.append('measured bridge receipt must contain three runs per arm')
+                digests = [run.get('sha256') for run in runs if isinstance(run, dict)]
+                if len(set(digests)) != 6:
+                    problems.append('measured bridge receipt reuses run bytes')
+                for digest in digests:
+                    _require_sha(problems, digest, 'measured bridge receipt run sha256')
+    report_rel = str(measured.get('report', '')).strip()
+    if report_rel:
+        report_path = Path(report_rel)
+        if not report_path.is_absolute():
+            report_path = root / report_path
+        if not report_path.exists():
+            problems.append(f'measured bridge report is missing: {report_rel}')
+
+    conformance_rel = str(measured.get('conformance_receipt', '')).strip()
+    conformance_digest = str(measured.get('conformance_receipt_sha256', '')).strip()
+    if conformance_rel and conformance_digest:
+        _require_sha(problems, conformance_digest, 'measured bridge conformance_receipt_sha256')
+        conformance_path = Path(conformance_rel)
+        if not conformance_path.is_absolute():
+            conformance_path = root / conformance_path
+        conformance = _bridge_json(problems, conformance_path, 'measured bridge conformance receipt')
+        if conformance is not None:
+            if sha256_file(conformance_path) != conformance_digest:
+                problems.append('measured bridge conformance receipt hash differs')
+            if conformance.get('schema') != CONFORMANCE_SCHEMA:
+                problems.append('measured bridge conformance receipt has an unexpected schema')
+            if conformance.get('verdict') != 'conforms':
+                problems.append('measured bridge conformance receipt is not conforms')
+            for key in ('adoption_eligible', 'evidence_verified', 'coverage_complete'):
+                if conformance.get(key) is not True:
+                    problems.append(f'measured bridge conformance receipt {key} is not true')
+            execution = conformance.get('execution') or {}
+            if candidate:
+                if execution.get('name') != candidate.get('name'):
+                    problems.append('measured bridge conformance execution name differs from the candidate')
+                if execution.get('wheel_sha256') != candidate.get('wheel_sha256'):
+                    problems.append('measured bridge conformance wheel differs from the candidate')
+                if execution.get('identity_sha256') != candidate.get('identity_sha256'):
+                    problems.append('measured bridge conformance identity differs from the candidate')
+
+    if measured.get('decision') == 'adopted':
+        adopted_value = measured.get('adopted_arm')
+        adopted = adopted_value.strip() if isinstance(adopted_value, str) else ''
+        arms = ledger.get('arms') or []
+        arm = next((item for item in arms if isinstance(item, dict) and item.get('id') == adopted), None)
+        if not adopted:
+            problems.append('an adopted bridge must name adopted_arm')
+        elif arm is None:
+            problems.append(f'adopted arm {adopted!r} is not in the ledger')
+        else:
+            if arm.get('status') != 'current':
+                problems.append('adopted arm is not the current arm')
+            if ledger.get('current_arm') != adopted:
+                problems.append('adopted arm differs from ledger current_arm')
+            if candidate and arm.get('wheel_sha256') != candidate.get('wheel_sha256'):
+                problems.append('adopted arm wheel differs from the candidate')
+        if measured.get('performance_pass') is not True:
+            reason = str(measured.get('independent_reason', '')).strip()
+            if len(reason) < 20:
+                problems.append('a non-performance adoption needs an independent_reason')
+    elif measured.get('decision') == 'not_adopted':
+        if str(measured.get('adopted_arm', '') or '').strip():
+            problems.append('a not-adopted bridge must not name an adopted arm')
+        current = next((item for item in (ledger.get('arms') or [])
+                        if isinstance(item, dict) and item.get('status') == 'current'), None)
+        if candidate and current and current.get('wheel_sha256') == candidate.get('wheel_sha256'):
+            problems.append('a not-adopted bridge leaves the candidate wheel current')
+    return problems
+
+
 def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path = ROOT) -> list[str]:
     problems: list[str] = []
     if ledger.get('schema') != 'ds41f.execution-ledger.v1':
@@ -573,37 +751,7 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
         if bridge.get('status') not in {'not_measured', 'measured'}:
             problems.append('ledger bridge.status must be not_measured or measured')
         if bridge.get('status') == 'measured':
-            measured = bridge.get('measured')
-            if not isinstance(measured, dict):
-                problems.append('a measured bridge needs a measured record')
-            else:
-                for key in ('receipt', 'report', 'decision'):
-                    if not str(measured.get(key, '')).strip():
-                        problems.append(f'measured bridge {key} is missing')
-                if measured.get('decision') not in {'adopted', 'not_adopted'}:
-                    problems.append('measured bridge decision must be adopted or not_adopted')
-                receipt = str(measured.get('receipt', '')).strip()
-                digest = str(measured.get('receipt_sha256', '')).strip()
-                if not receipt:
-                    problems.append('measured bridge receipt is missing')
-                elif not digest:
-                    problems.append('measured bridge receipt_sha256 is missing')
-                else:
-                    _require_sha(problems, digest, 'measured bridge receipt_sha256')
-                    receipt_path = Path(receipt)
-                    if not receipt_path.is_absolute():
-                        receipt_path = root / receipt_path
-                    if not receipt_path.exists():
-                        problems.append(f'measured bridge receipt is missing: {receipt}')
-                    elif sha256_file(receipt_path) != digest:
-                        problems.append('measured bridge receipt hash differs')
-                report = str(measured.get('report', '')).strip()
-                if report:
-                    report_path = Path(report)
-                    if not report_path.is_absolute():
-                        report_path = root / report_path
-                    if not report_path.exists():
-                        problems.append(f'measured bridge report is missing: {report}')
+            problems.extend(_measured_bridge_problems(bridge.get('measured'), ledger, root))
         if not str(bridge.get('policy', '')).strip():
             problems.append('ledger bridge.policy is missing')
     return problems

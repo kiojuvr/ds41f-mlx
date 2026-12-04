@@ -10,6 +10,11 @@ and never widens a threshold.
 Pairing (fixed before measurement): A1/C1, C2/A2, A3/C3.  The expected
 chronological order is A1 < C1 < C2 < A2 < A3 < C3: AB / BA / AB, which is the
 three alternating paired repetitions the policy asks for.
+
+The six runs must be distinct byte streams: the same run cannot stand in for
+another repetition.  `--raw-manifest` binds a replay to the tracked gzip copies
+(label, gzip hash, JSON hash, capture time and capture path), so extracting the
+bundle does not need the capture-time mtimes.
 """
 from __future__ import annotations
 
@@ -101,9 +106,12 @@ def main() -> int:
     parser.add_argument('--arm-a-venv', required=True)
     parser.add_argument('--arm-c-venv', required=True)
     parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--raw-manifest', type=Path,
+                        help='tracked raw/manifest.json; verifies label, gzip and JSON hashes, '
+                             'and takes capture times/paths from it')
     parser.add_argument('--skip-order-check', action='store_true',
-                        help='skip the capture-mtime order check when replaying tracked copies '
-                             '(the committed receipt records the capture order)')
+                        help='skip the capture-mtime order check when replaying copies without '
+                             'a raw manifest (a manifest replay checks its own capture order)')
     args = parser.parse_args()
 
     runs = {('A', 1): args.arm_a[0], ('A', 2): args.arm_a[1], ('A', 3): args.arm_a[2],
@@ -130,18 +138,50 @@ def main() -> int:
                     for d in all_documents}
         require(len(requests) == 1, f'{label}: request bytes differ between runs')
 
-    mtimes = {key: runs[key].stat().st_mtime for key in runs}
-    if not args.skip_order_check:
-        order = sorted(PAIR_ORDER, key=lambda key: mtimes[key])
-        require(order == PAIR_ORDER,
-                f'not the expected AB/BA/AB order: measured {order}, expected {PAIR_ORDER}')
+    digests = {key: sha256(runs[key]) for key in runs}
+    require(len(set(digests.values())) == len(digests),
+            'duplicate run bytes: the six paired runs must be distinct')
+
+    if args.raw_manifest:
+        manifest_path = args.raw_manifest
+        manifest = json.loads(manifest_path.read_text())
+        require(manifest.get('schema') == 'ds41f.performance-bridge-raw.v1',
+                f'{manifest_path}: unexpected raw-bundle schema')
+        entries = {entry.get('label'): entry for entry in manifest.get('runs', [])}
+        require(set(entries) == {f'{arm}{index}' for arm, index in PAIR_ORDER},
+                f'{manifest_path}: run labels are not A1,C1,C2,A2,A3,C3')
+        for key in PAIR_ORDER:
+            label = f'{key[0]}{key[1]}'
+            entry = entries[label]
+            gzip_path = manifest_path.parent / str(entry.get('file', ''))
+            require(gzip_path.exists(), f'{label}: tracked raw {gzip_path} is missing')
+            require(sha256(gzip_path) == entry.get('gzip_sha256'),
+                    f'{label}: tracked gzip hash differs')
+            require(digests[key] == entry.get('json_sha256'),
+                    f'{label}: run bytes differ from the tracked manifest')
+            require(str(entry.get('capture_path', '')).strip(),
+                    f'{label}: manifest capture_path is missing')
+            require(str(entry.get('end_utc', '')).strip(),
+                    f'{label}: manifest end_utc is missing')
+        ends = {key: entries[f'{key[0]}{key[1]}']['end_utc'] for key in PAIR_ORDER}
+        require(sorted(PAIR_ORDER, key=lambda key: ends[key]) == PAIR_ORDER,
+                'the tracked manifest does not record the AB/BA/AB capture order')
+        recorded_utc = max(ends.values())
+        paths = {key: entries[f'{key[0]}{key[1]}']['capture_path'] for key in PAIR_ORDER}
     else:
-        mtimes = {key: mtimes[key] for key in PAIR_ORDER}
+        mtimes = {key: runs[key].stat().st_mtime for key in runs}
+        if not args.skip_order_check:
+            order = sorted(PAIR_ORDER, key=lambda key: mtimes[key])
+            require(order == PAIR_ORDER,
+                    f'not the expected AB/BA/AB order: measured {order}, expected {PAIR_ORDER}')
+        ends = {key: datetime.datetime.fromtimestamp(mtimes[key], datetime.timezone.utc)
+                .strftime('%Y-%m-%dT%H:%M:%SZ') for key in PAIR_ORDER}
+        recorded_utc = max(ends.values())
+        paths = {key: str(runs[key].resolve()) for key in PAIR_ORDER}
 
     receipt = {
         'schema': 'ds41f.performance-bridge.v1',
-        'recorded_utc': datetime.datetime.fromtimestamp(max(mtimes.values()), datetime.timezone.utc)
-        .strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'recorded_utc': recorded_utc,
         'policy': {
             'primary_metric': 'median end-to-end generation rate on 8192-cold',
             'repetitions': '3 alternating paired repetitions per arm; report median and min/max',
@@ -164,10 +204,9 @@ def main() -> int:
     for key in PAIR_ORDER:
         path, document = runs[key], documents[key]
         receipt['runs'].append({
-            'label': f'{key[0]}{key[1]}', 'arm': key[0], 'path': str(path.resolve()),
-            'sha256': sha256(path), 'bytes': path.stat().st_size,
-            'end_utc': datetime.datetime.fromtimestamp(mtimes[key], datetime.timezone.utc)
-            .strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'label': f'{key[0]}{key[1]}', 'arm': key[0], 'path': paths[key],
+            'sha256': digests[key], 'bytes': path.stat().st_size,
+            'end_utc': ends[key],
             'source_commit': document.get('source_commit'),
         })
 

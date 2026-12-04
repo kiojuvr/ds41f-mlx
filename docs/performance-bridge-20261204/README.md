@@ -133,11 +133,12 @@ cost recorded. Neither condition holds:
 The ledger therefore keeps `current_arm = prod-2026-12-03-capacity-freeze` and
 records `bridge.status = measured` with `decision = not_adopted`. The candidate
 receipt and its tracked evidence bundle remain the first real `conforms`
-receipt on a candidate execution. If the operator prefers `current_arm` to name
-the certified build for provenance reasons, that is a separate identity-
-preserving adoption: install `d6185167` in place, re-admit, append the arm and
-retain this bridge as the measured cost. The measured payload is identical, so
-that step changes only wheel provenance, not behavior.
+receipt on a candidate execution. A provenance-only adoption of the certified
+wheel would not be justified by this bridge: it would be a policy exception
+requiring a separately recorded independent adoption reason and explicit
+operator authorization, and this campaign records neither. The measured
+payload is identical, so such a step would change only wheel provenance, not
+behavior; it is not proposed here.
 
 ## 5. Baseline implications for the next MLX update
 
@@ -164,10 +165,13 @@ three-baseline split exists for:
 ## 6. Evidence
 
 The capture-time raw runs stay under `.deploy/bridge/` (gitignored); the tracked
-byte copies are `raw/*.json.gz` together with `raw/manifest.json`. Each
-`raw/manifest.json` `json_sha256` equals the corresponding `bridge.json`
-`runs[].sha256`, so the tracked bundle and the machine receipt verify each other
-in a clean checkout (`gzip -dc raw/<file> | sha256sum`).
+byte copies are `raw/*.json.gz` together with `raw/manifest.json`. The manifest
+records each run's label, gzip hash, JSON hash, capture time and capture path;
+each `json_sha256` equals the corresponding `bridge.json` `runs[].sha256`, so the
+tracked bundle and the machine receipt verify each other in a clean checkout
+(`gzip -dc raw/<file> | sha256sum`). `aggregate.py --raw-manifest` checks the
+label, gzip hash, JSON hash and recorded AB/BA/AB capture order, and refuses the
+same run bytes twice even when the mtime check is skipped.
 
 | Run | End | Raw JSON SHA-256 | Worktree HEAD at capture |
 | --- | --- | --- | --- |
@@ -186,8 +190,11 @@ were taken with that change committed.
 `bridge.json` (this directory) is the machine receipt: run paths/hashes,
 identity, platform, per-case rates, paired deltas, spreads, thresholds and
 guardrails. `aggregate.py` regenerates it from the six raw runs and refuses a
-non-counterbalanced or non-identical set; it does not decide adoption. The
-ledger records the decision and the receipt hash.
+non-counterbalanced, non-identical or duplicated set; it does not decide
+adoption. The ledger records the decision and the receipt hash. The strict
+edition checker cross-checks that ledger summary against `bridge.json`, verifies
+the candidate conformance receipt (hash, `conforms`, execution wheel/identity)
+and requires an independent reason when a non-performance bridge is adopted.
 
 ```sh
 python3 docs/performance-bridge-20261204/aggregate.py \
@@ -198,9 +205,8 @@ python3 docs/performance-bridge-20261204/aggregate.py \
   --out docs/performance-bridge-20261204/bridge.json
 ```
 
-Replay from the tracked bundle (the replayed receipt recomputes the statistics;
-the committed receipt retains the capture timestamps, and `--skip-order-check`
-is needed because extraction does not preserve the capture mtimes):
+Replay from the tracked bundle (the manifest supplies the capture times and
+paths, so this reproduces the committed `bridge.json` byte for byte):
 
 ```sh
 tmp=$(mktemp -d)
@@ -212,5 +218,7 @@ python3 docs/performance-bridge-20261204/aggregate.py \
   --arm-c "$tmp/arm-c-pair1b.json" "$tmp/arm-c-pair2.json" "$tmp/arm-c-pair3.json" \
   --arm-a-venv /Volumes/SDXC-512/ds41f-1017 \
   --arm-c-venv /Volumes/SDXC-512/ds41f-candidate-a9bc961 \
-  --skip-order-check --out "$tmp/bridge.json"
+  --raw-manifest docs/performance-bridge-20261204/raw/manifest.json \
+  --out "$tmp/bridge.json"
+cmp "$tmp/bridge.json" docs/performance-bridge-20261204/bridge.json
 ```

@@ -733,6 +733,36 @@ def test_measured_bridge_receipt_hash_is_verified(edition, ledger):
                for problem in checker.validate_ledger(bad, edition))
 
 
+def test_ledger_bridge_performance_pass_must_match_receipt(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['performance_pass'] = True
+    problems = checker.validate_ledger(bad, edition)
+    assert any('performance_pass differs from the receipt' in problem for problem in problems)
+
+
+def test_ledger_bridge_adoption_needs_arm_and_independent_reason(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['decision'] = 'adopted'
+    problems = checker.validate_ledger(bad, edition)
+    assert any('adopted_arm' in problem for problem in problems)
+    assert any('independent_reason' in problem for problem in problems)
+
+
+def test_ledger_bridge_conformance_receipt_is_verified(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['conformance_receipt'] = 'docs/missing-conformance.json'
+    bad['bridge']['measured']['conformance_receipt_sha256'] = '0' * 64
+    problems = checker.validate_ledger(bad, edition)
+    assert any('conformance receipt is missing' in problem for problem in problems)
+
+
+def test_ledger_bridge_summary_numbers_must_match_receipt(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    bad['bridge']['measured']['primary_8k']['paired_median_delta_pct'] = 1.234
+    problems = checker.validate_ledger(bad, edition)
+    assert any('primary_8k.paired_median_delta_pct differs' in problem for problem in problems)
+
+
 class Workspace:
     def __init__(self, tmp_path: Path):
         self.root = tmp_path
