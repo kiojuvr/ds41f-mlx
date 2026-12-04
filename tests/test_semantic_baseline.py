@@ -862,6 +862,9 @@ def _adopted_ledger(ledger):
     measured['adopted_arm'] = 'candidate-7a0ecbc'
     measured['independent_reason'] = ('Required platform security support; the measured cost is '
                                       'recorded in the bridge receipt.')
+    bad['performance_series'].append({
+        'id': 'bridge-candidate', 'path': 'docs/performance-bridge-20261204/README.md',
+        'arm': 'candidate-7a0ecbc', 'note': 'candidate bridge series (test)'})
     return bad
 
 
@@ -892,6 +895,41 @@ def test_bridge_receipt_arms_must_match_the_ledger_arms(tmp_path, edition, ledge
     assert any('receipt arm a identity differs from the control' in problem for problem in problems)
 
 
+def test_ledger_bridge_raw_cases_are_regenerated(tmp_path, edition, ledger):
+    def mutate(receipt):
+        primary = receipt['cases']['8192-cold']
+        primary['A'] = primary['A'][:1]
+        primary['C'] = primary['C'][:1]
+        primary['paired_deltas_pct'] = primary['paired_deltas_pct'][:1]
+        receipt['performance_pass'] = True
+    bad = _bridge_with_receipt_mutation(tmp_path, ledger, mutate)
+    bad['bridge']['measured']['performance_pass'] = True
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('case 8192-cold.A differs from the measured values' in problem
+               for problem in problems)
+    assert any('performance_pass differs from the raw runs' in problem for problem in problems)
+
+
+def test_ledger_bridge_guardrails_are_complete(tmp_path, edition, ledger):
+    def mutate(receipt):
+        del receipt['guardrails']['32768-cold']
+    bad = _bridge_with_receipt_mutation(tmp_path, ledger, mutate)
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('guardrails for all seven cases' in problem for problem in problems)
+
+
+def test_ledger_bridge_installation_record_binds_the_wheels(tmp_path, edition, ledger):
+    def mutate(receipt):
+        receipt['arms']['a']['wheel_sha256'] = '0' * 64
+    bad = _bridge_with_receipt_mutation(tmp_path, ledger, mutate)
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION))
+    assert any('installation record arm a wheel differs from the receipt' in problem
+               for problem in problems)
+
+
 def test_bridge_candidate_identity_must_match_the_ledger(edition, ledger):
     bad = copy.deepcopy(ledger)
     bad['bridge']['measured']['candidate']['identity_sha256'] = 'e' * 64
@@ -916,6 +954,24 @@ def test_adoption_control_arm_must_be_the_previous_current(edition, ledger):
     problems = checker.validate_ledger(
         bad, edition, edition_sha256=checker.sha256_file(EDITION), previous_ledger=ledger)
     assert any('must measure the previous current arm as the control' in problem
+               for problem in problems)
+
+
+def test_removed_performance_series_is_rejected(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    removed = bad['performance_series'].pop(0)['id']
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION), previous_ledger=ledger)
+    assert any(f'performance series {removed} was removed' in problem for problem in problems)
+
+
+def test_new_adoption_requires_a_new_performance_series(edition, ledger):
+    bad = _adopted_ledger(ledger)
+    bad['performance_series'] = [entry for entry in bad['performance_series']
+                                 if entry.get('id') != 'bridge-candidate']
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION), previous_ledger=ledger)
+    assert any('must add a performance series for the adopted arm' in problem
                for problem in problems)
 
 

@@ -175,9 +175,22 @@ class Indexer:
 '''
 
 
+TRYSTAR_ONLY = '''
+class Indexer:
+    def forward(self, latent):
+        if self.owns_k:
+            try:
+                value = 0
+            except* ValueError:
+                shared_attn.index_k = self.k_cache
+            value = shared_attn.index_k
+        return value
+'''
+
+
 @pytest.mark.parametrize('source', [INCOMPLETE_ONLY, COMPLETE_ONLY, LATE, MISSING,
                                     UNRELATED, OWNER_ELSE, UNREACHABLE, LOOP_ONLY,
-                                    NESTED_ONLY])
+                                    NESTED_ONLY, TRYSTAR_ONLY])
 def test_single_branch_or_missing_publication_fails(source):
     result = gate.check_function(source, 'Indexer', 'forward', 'owns_k', 'shared_attn', 'attribute')
     assert result['ok'] is False, result
@@ -279,5 +292,5 @@ def test_publication_inside_unproven_control_flow_is_not_evidence():
     result = gate.check_function(LOOP_ONLY, 'Indexer', 'forward', 'owns_k',
                                  'shared_attn', 'attribute')
     assert result['ok'] is False, result
-    assert result['reason'] == 'publication is inside a control-flow construct that may not execute'
-    assert result['details'][0]['supported'] is False
+    assert result['reason'] == 'no exact shared index-key publication found'
+    assert result['details'] == []

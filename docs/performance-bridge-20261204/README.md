@@ -189,8 +189,13 @@ harness bytes are identical in all six runs (`e12470d7…`); the later three run
 were taken with that change committed.
 
 `bridge.json` (this directory) is the machine receipt: run paths/hashes, the
-per-arm wheel and execution identity, platform, per-case rates, paired deltas,
-spreads, thresholds and guardrails. `aggregate.py` regenerates it from the six raw runs and refuses a
+per-arm wheel and execution identity, the installation records that identify each
+measured wheel, the tracked raw bundle, platform, per-case rates, paired deltas,
+spreads, thresholds and guardrails. The strict edition checker regenerates every
+case, guardrail and verdict from the hash-verified raw runs and the tracked
+installation record (wheel and execution identity per arm), and compares them to
+the receipt and the ledger. Future benchmark runs record the installed wheel in
+each run receipt, so the installation record is captured at measurement time. `aggregate.py` regenerates it from the six raw runs and refuses a
 non-counterbalanced, non-identical or duplicated set; it does not decide
 adoption. The ledger records the decision and the receipt hash. The strict
 edition checker cross-checks that ledger summary against `bridge.json`, verifies
@@ -204,8 +209,8 @@ python3 docs/performance-bridge-20261204/aggregate.py \
   --arm-c .deploy/bridge/arm-c-pair1b.json .deploy/bridge/arm-c-pair2.json .deploy/bridge/arm-c-pair3.json \
   --arm-a-venv /Volumes/SDXC-512/ds41f-1017 \
   --arm-c-venv /Volumes/SDXC-512/ds41f-candidate-a9bc961 \
-  --arm-a-wheel 2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6 \
-  --arm-c-wheel d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad \
+  --installation-record docs/performance-bridge-20261204/installation-wheels.json \
+  --raw-manifest docs/performance-bridge-20261204/raw/manifest.json \
   --out docs/performance-bridge-20261204/bridge.json
 ```
 
@@ -222,8 +227,7 @@ python3 docs/performance-bridge-20261204/aggregate.py \
   --arm-c "$tmp/arm-c-pair1b.json" "$tmp/arm-c-pair2.json" "$tmp/arm-c-pair3.json" \
   --arm-a-venv /Volumes/SDXC-512/ds41f-1017 \
   --arm-c-venv /Volumes/SDXC-512/ds41f-candidate-a9bc961 \
-  --arm-a-wheel 2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6 \
-  --arm-c-wheel d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad \
+  --installation-record docs/performance-bridge-20261204/installation-wheels.json \
   --raw-manifest docs/performance-bridge-20261204/raw/manifest.json \
   --out "$tmp/bridge.json"
 cmp "$tmp/bridge.json" docs/performance-bridge-20261204/bridge.json

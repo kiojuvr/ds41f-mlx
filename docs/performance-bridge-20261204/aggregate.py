@@ -23,6 +23,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import re
 import statistics
 from pathlib import Path
@@ -107,8 +108,8 @@ def main() -> int:
     parser.add_argument('--arm-c', nargs=3, required=True, type=Path, metavar='RUN')
     parser.add_argument('--arm-a-venv', required=True)
     parser.add_argument('--arm-c-venv', required=True)
-    parser.add_argument('--arm-a-wheel', required=True, help='wheel SHA-256 of the A (control) arm')
-    parser.add_argument('--arm-c-wheel', required=True, help='wheel SHA-256 of the C (candidate) arm')
+    parser.add_argument('--installation-record', required=True, type=Path,
+                        help='tracked installation record of the measured venvs and wheels')
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--raw-manifest', type=Path,
                         help='tracked raw/manifest.json; verifies label, gzip and JSON hashes, '
@@ -126,8 +127,9 @@ def main() -> int:
         documents[key] = load(path, arm, args.arm_a_venv if arm == 'A' else args.arm_c_venv)
 
     all_documents = list(documents.values())
-    for wheel in (args.arm_a_wheel, args.arm_c_wheel):
-        require(SHA.fullmatch(wheel) is not None, f'wheel is not 64-hex: {wheel!r}')
+    installation = json.loads(args.installation_record.read_text())
+    require(installation.get('schema') == 'ds41f.bridge-installation-wheels.v1',
+            'unexpected installation-record schema')
     arm_identity = {}
     for arm in ('A', 'C'):
         arm_docs = [documents[(arm, index)] for index in (1, 2, 3)]
@@ -153,6 +155,27 @@ def main() -> int:
     digests = {key: sha256(runs[key]) for key in runs}
     require(len(set(digests.values())) == len(digests),
             'duplicate run bytes: the six paired runs must be distinct')
+    installation_arms = installation.get('arms')
+    require(isinstance(installation_arms, dict) and set(installation_arms) == {'a', 'c'},
+            'installation record must describe arms a and c')
+    arm_wheels = {}
+    for arm in ('A', 'C'):
+        entry = installation_arms.get(arm.lower())
+        require(isinstance(entry, dict), f'installation record arm {arm} is missing')
+        wheel = str(entry.get('wheel_sha256', '')).strip()
+        require(SHA.fullmatch(wheel) is not None, f'installation record arm {arm} wheel is not 64-hex')
+        require(entry.get('identity_sha256') == arm_identity[arm],
+                f'installation record arm {arm} identity differs from the runs')
+        expected_runs = [digests[(arm, index)] for index in (1, 2, 3)]
+        require(entry.get('run_sha256') == expected_runs,
+                f'installation record arm {arm} run hashes differ from the measured runs')
+        installed = str(entry.get('installed_module', '')).strip()
+        require(installed.startswith(str(entry.get('venv', '')).rstrip('/') + '/'),
+                f'installation record arm {arm} module is not under its venv')
+        for index in (1, 2, 3):
+            require(documents[(arm, index)].get('installed_module') == installed,
+                    f'arm {arm} run {index} installed module differs from the installation record')
+        arm_wheels[arm] = wheel
 
     if args.raw_manifest:
         manifest_path = args.raw_manifest
@@ -205,9 +228,17 @@ def main() -> int:
             'long_context': '32K and 128K reported separately',
         },
         'arms': {
-            'a': {'wheel_sha256': args.arm_a_wheel, 'identity_sha256': arm_identity['A']},
-            'c': {'wheel_sha256': args.arm_c_wheel, 'identity_sha256': arm_identity['C']},
+            'a': {'wheel_sha256': arm_wheels['A'], 'identity_sha256': arm_identity['A']},
+            'c': {'wheel_sha256': arm_wheels['C'], 'identity_sha256': arm_identity['C']},
         },
+        'installation_wheels': {
+            'path': str(args.installation_record),
+            'sha256': sha256(args.installation_record),
+        },
+        'raw_bundle': ({
+            'path': str(args.raw_manifest),
+            'sha256': sha256(args.raw_manifest),
+        } if args.raw_manifest else None),
         'harness_sha256': all_documents[0]['workload_script_sha256'],
         'platform': {'macos': all_documents[0]['macos'], 'python': all_documents[0]['python']},
         'runs': [],

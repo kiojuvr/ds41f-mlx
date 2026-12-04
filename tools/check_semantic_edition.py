@@ -14,6 +14,7 @@ identity-preserving rebuild never changes the semantic-edition hash.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -560,6 +561,15 @@ def _ledger_diff_problems(previous: dict[str, Any], ledger: dict[str, Any]) -> l
         for field in ARM_PAYLOAD_FIELDS:
             if old.get(field) != new.get(field):
                 problems.append(f'arm {aid} changed {field}; register a new arm instead')
+    old_series = {entry.get('id'): entry for entry in (previous.get('performance_series') or [])
+                  if isinstance(entry, dict) and isinstance(entry.get('id'), str)}
+    new_series = {entry.get('id'): entry for entry in (ledger.get('performance_series') or [])
+                  if isinstance(entry, dict) and isinstance(entry.get('id'), str)}
+    for series_id, old in old_series.items():
+        if series_id not in new_series:
+            problems.append(f'performance series {series_id} was removed; series are append-only')
+        elif new_series[series_id] != old:
+            problems.append(f'performance series {series_id} changed; series are append-only')
     return problems
 
 
@@ -611,6 +621,13 @@ def _adoption_transition_problems(ledger: dict[str, Any], edition_sha256: str | 
         problems.append('a new adoption must name the current arm as adopted_arm')
     if measured.get('semantic_edition_sha256') != edition_sha256:
         problems.append('a new adoption must use a bridge bound to the current edition')
+    adopted = measured.get('adopted_arm')
+    old_series = {entry.get('id') for entry in (previous_ledger.get('performance_series') or [])
+                  if isinstance(entry, dict)}
+    if not any(isinstance(entry, dict) and entry.get('arm') == adopted
+               and entry.get('id') not in old_series
+               for entry in (ledger.get('performance_series') or [])):
+        problems.append('a new adoption must add a performance series for the adopted arm')
     control = measured.get('control_arm') or {}
     previous_current = previous_ledger.get('current_arm') if isinstance(previous_ledger, dict) else None
     if previous_current is None:
@@ -738,6 +755,215 @@ def _preserved_edition(root: Path, digest: str) -> dict[str, Any] | None:
         if isinstance(document, dict):
             return document
     return None
+
+
+BRIDGE_CASE_LABELS = ['8192-cold', '32768-cold', '131072-cold', '262144-cold',
+                       '262144-continuation-1', '262144-continuation-2',
+                       '262144-continuation-3']
+BRIDGE_LONG_CONTEXT = ['32768-cold', '131072-cold']
+
+
+def _raw_value(document: dict[str, Any], label: str, key: str) -> float:
+    for case in document['cases']:
+        if case.get('label') == label:
+            if key == 'rate':
+                return float(case['derived']['decode_tokens_per_s'])
+            if key == 'ttft':
+                return float(case['trace']['total_ttft_s'])
+            if key == 'peak':
+                return float(case['mlx_process_cumulative_peak_bytes'])
+    raise KeyError(label)
+
+
+def _raw_rate_metrics(a: list[float], c: list[float]) -> dict[str, Any]:
+    deltas = [(cv / av - 1.0) * 100.0 for av, cv in zip(a, c)]
+    median_a = statistics.median(a)
+    spread = (max(a) - min(a)) / median_a * 100.0
+    return {
+        'A': a, 'C': c, 'A_median': median_a, 'A_min': min(a), 'A_max': max(a),
+        'C_median': statistics.median(c), 'C_min': min(c), 'C_max': max(c),
+        'paired_deltas_pct': deltas, 'paired_median_delta_pct': statistics.median(deltas),
+        'difference_of_medians_pct': (statistics.median(c) / median_a - 1.0) * 100.0,
+        'control_spread_pct': spread, 'minimum_effect_pct': max(1.0, 2.0 * spread),
+    }
+
+
+def _raw_guardrail_metrics(a: list[float], c: list[float], *, peak: bool) -> dict[str, Any]:
+    deltas = [(cv / av - 1.0) * 100.0 for av, cv in zip(a, c)]
+    median_delta = statistics.median(deltas)
+    if peak:
+        spread = None
+        threshold = 1.0
+    else:
+        spread = (max(a) - min(a)) / statistics.median(a) * 100.0
+        threshold = max(1.0, 2.0 * spread)
+    return {'A': a, 'C': c, 'paired_deltas_pct': deltas,
+            'paired_median_delta_pct': median_delta, 'control_spread_pct': spread,
+            'threshold_pct': threshold, 'pass': median_delta <= threshold}
+
+
+def _raw_bridge_evidence(problems: list[str], receipt: dict[str, Any], receipt_path: Path,
+                         measured: dict[str, Any], root: Path) -> None:
+    """Regenerate every case, guardrail and verdict from the hash-verified raw runs."""
+    base = receipt_path.parent
+    installation = receipt.get('installation_wheels')
+    if not isinstance(installation, dict) or not installation.get('path') \
+            or not installation.get('sha256'):
+        problems.append('measured bridge receipt installation_wheels is missing')
+        record = None
+    else:
+        record_path = Path(installation['path'])
+        if not record_path.is_absolute():
+            record_path = root / record_path
+        if not record_path.exists() or sha256_file(record_path) != installation['sha256']:
+            problems.append('measured bridge installation record is missing or differs')
+            record = None
+        else:
+            record = json.loads(record_path.read_text())
+            if not isinstance(record, dict) or record.get('schema') != 'ds41f.bridge-installation-wheels.v1':
+                problems.append('measured bridge installation record has an unexpected schema')
+                record = None
+    raw = receipt.get('raw_bundle')
+    if not isinstance(raw, dict) or not raw.get('path') or not raw.get('sha256'):
+        problems.append('measured bridge receipt raw_bundle is missing')
+        return
+    manifest_path = Path(raw['path'])
+    if not manifest_path.is_absolute():
+        manifest_path = root / manifest_path
+    if not manifest_path.exists() or sha256_file(manifest_path) != raw['sha256']:
+        problems.append('measured bridge raw manifest is missing or differs')
+        return
+    manifest = json.loads(manifest_path.read_text())
+    if not isinstance(manifest, dict) or manifest.get('schema') != 'ds41f.performance-bridge-raw.v1':
+        problems.append('measured bridge raw manifest has an unexpected schema')
+        return
+    receipt_runs = {run.get('label'): run for run in (receipt.get('runs') or [])
+                    if isinstance(run, dict)}
+    documents = {}
+    for entry in manifest.get('runs') or []:
+        label = entry.get('label')
+        gzip_path = manifest_path.parent / str(entry.get('file', ''))
+        if not gzip_path.exists() or sha256_file(gzip_path) != entry.get('gzip_sha256'):
+            problems.append(f'raw run {label} gzip is missing or differs')
+            continue
+        data = gzip.decompress(gzip_path.read_bytes())
+        if hashlib.sha256(data).hexdigest() != entry.get('json_sha256'):
+            problems.append(f'raw run {label} bytes differ from the manifest')
+            continue
+        document = json.loads(data)
+        documents[label] = document
+        run = receipt_runs.get(label)
+        if run is None or run.get('sha256') != entry.get('json_sha256'):
+            problems.append(f'raw run {label} differs from the receipt run hash')
+        if run is not None and run.get('identity_sha256') != document['identity']['identity_sha256']:
+            problems.append(f'raw run {label} identity differs from the receipt')
+    if set(documents) != set(BRIDGE_RUN_LABELS):
+        problems.append('raw bundle does not contain the six bridge runs')
+        return
+    if record is not None:
+        for arm_key, labels in (('a', ['A1', 'A2', 'A3']), ('c', ['C1', 'C2', 'C3'])):
+            entry = (record.get('arms') or {}).get(arm_key)
+            if not isinstance(entry, dict):
+                problems.append(f'installation record arm {arm_key} is missing')
+                continue
+            arm = receipt.get('arms', {}).get(arm_key) if isinstance(receipt.get('arms'), dict) else None
+            if not isinstance(arm, dict):
+                continue
+            if entry.get('wheel_sha256') != arm.get('wheel_sha256'):
+                problems.append(f'installation record arm {arm_key} wheel differs from the receipt')
+            if entry.get('identity_sha256') != arm.get('identity_sha256'):
+                problems.append(f'installation record arm {arm_key} identity differs from the receipt')
+            if entry.get('run_sha256') != [receipt_runs[label].get('sha256') for label in labels]:
+                problems.append(f'installation record arm {arm_key} run hashes differ from the receipt')
+            installed = str(entry.get('installed_module', ''))
+            venv = str(entry.get('venv', '')).rstrip('/') + '/'
+            if not installed.startswith(venv):
+                problems.append(f'installation record arm {arm_key} module is not under its venv')
+            for label in labels:
+                if documents[label].get('installed_module') != installed:
+                    problems.append(f'raw run {label} installed module differs from the installation record')
+    cases = receipt.get('cases')
+    if not isinstance(cases, dict) or set(cases) != set(BRIDGE_CASE_LABELS):
+        problems.append('measured bridge receipt must contain the seven required cases')
+        return
+    computed_cases = {}
+    for label in BRIDGE_CASE_LABELS:
+        a = [_raw_value(documents[f'A{index}'], label, 'rate') for index in (1, 2, 3)]
+        c = [_raw_value(documents[f'C{index}'], label, 'rate') for index in (1, 2, 3)]
+        expected = _raw_rate_metrics(a, c)
+        computed_cases[label] = expected
+        block = cases.get(label)
+        if not isinstance(block, dict):
+            problems.append(f'measured bridge receipt case {label} is missing')
+            continue
+        _close_list(problems, f'measured bridge case {label}.A', block.get('A'), expected['A'])
+        _close_list(problems, f'measured bridge case {label}.C', block.get('C'), expected['C'])
+        _close_list(problems, f'measured bridge case {label}.paired_deltas_pct',
+                    block.get('paired_deltas_pct'), expected['paired_deltas_pct'])
+        for key in ('A_median', 'A_min', 'A_max', 'C_median', 'C_min', 'C_max',
+                    'paired_median_delta_pct', 'difference_of_medians_pct',
+                    'control_spread_pct', 'minimum_effect_pct'):
+            _close(problems, f'measured bridge case {label}.{key}', block.get(key), expected[key])
+    guardrails = receipt.get('guardrails')
+    if not isinstance(guardrails, dict) or set(guardrails) != set(BRIDGE_CASE_LABELS):
+        problems.append('measured bridge receipt must contain guardrails for all seven cases')
+        guardrails_ok = False
+    else:
+        guardrails_ok = True
+        for label in BRIDGE_CASE_LABELS:
+            row = guardrails.get(label)
+            if not isinstance(row, dict):
+                problems.append(f'measured bridge guardrail {label} is missing')
+                guardrails_ok = False
+                continue
+            for key, peak in (('ttft', False), ('peak_memory', True)):
+                block = row.get(key)
+                a = [_raw_value(documents[f'A{index}'], label, 'ttft' if not peak else 'peak')
+                     for index in (1, 2, 3)]
+                c = [_raw_value(documents[f'C{index}'], label, 'ttft' if not peak else 'peak')
+                     for index in (1, 2, 3)]
+                expected = _raw_guardrail_metrics(a, c, peak=peak)
+                if not isinstance(block, dict):
+                    problems.append(f'measured bridge guardrail {label}.{key} is missing')
+                    guardrails_ok = False
+                    continue
+                _close_list(problems, f'measured bridge guardrail {label}.{key}.A', block.get('A'), expected['A'])
+                _close_list(problems, f'measured bridge guardrail {label}.{key}.C', block.get('C'), expected['C'])
+                _close_list(problems, f'measured bridge guardrail {label}.{key}.paired_deltas_pct',
+                            block.get('paired_deltas_pct'), expected['paired_deltas_pct'])
+                _close(problems, f'measured bridge guardrail {label}.{key}.paired_median_delta_pct',
+                       block.get('paired_median_delta_pct'), expected['paired_median_delta_pct'])
+                _close(problems, f'measured bridge guardrail {label}.{key}.threshold_pct',
+                       block.get('threshold_pct'), expected['threshold_pct'])
+                if expected['control_spread_pct'] is not None:
+                    _close(problems, f'measured bridge guardrail {label}.{key}.control_spread_pct',
+                           block.get('control_spread_pct'), expected['control_spread_pct'])
+                if block.get('pass') is not expected['pass']:
+                    problems.append(f'measured bridge guardrail {label}.{key} pass differs from the raw runs')
+                guardrails_ok = guardrails_ok and expected['pass']
+    primary = computed_cases['8192-cold']
+    computed_pass = bool(primary['paired_median_delta_pct'] > primary['minimum_effect_pct']
+                         and guardrails_ok)
+    if receipt.get('performance_pass') is not computed_pass:
+        problems.append('measured bridge receipt performance_pass differs from the raw runs')
+    if isinstance(measured.get('performance_pass'), bool) and measured['performance_pass'] is not computed_pass:
+        problems.append('measured bridge performance_pass differs from the raw runs')
+    summary = measured.get('primary_8k') or {}
+    for key in ('paired_median_delta_pct', 'control_spread_pct', 'minimum_effect_pct'):
+        _close(problems, f'measured bridge primary_8k.{key}', summary.get(key), primary[key])
+    long_context = receipt.get('long_context')
+    for label in BRIDGE_LONG_CONTEXT:
+        expected = computed_cases[label]
+        entry = (long_context or {}).get(label) if isinstance(long_context, dict) else None
+        if not isinstance(entry, dict):
+            problems.append(f'measured bridge long_context {label} is missing')
+            continue
+        _close(problems, f'measured bridge long_context {label}.paired_median_delta_pct',
+               entry.get('paired_median_delta_pct'), expected['paired_median_delta_pct'])
+        _close(problems, f'measured bridge long_context {label}.minimum_effect_pct',
+               entry.get('minimum_effect_pct'), expected['minimum_effect_pct'])
+        if entry.get('pass') is not (expected['paired_median_delta_pct'] > expected['minimum_effect_pct']):
+            problems.append(f'measured bridge long_context {label} pass differs from the raw runs')
 
 
 def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
@@ -932,6 +1158,9 @@ def _measured_bridge_problems(measured: Any, ledger: dict[str, Any], root: Path,
                     problems.append('measured bridge conformance wheel differs from the candidate')
                 if execution.get('identity_sha256') != candidate.get('identity_sha256'):
                     problems.append('measured bridge conformance identity differs from the candidate')
+
+    if receipt is not None:
+        _raw_bridge_evidence(problems, receipt, receipt_path, measured, ROOT)
 
     if measured.get('decision') == 'adopted':
         adopted_value = measured.get('adopted_arm')

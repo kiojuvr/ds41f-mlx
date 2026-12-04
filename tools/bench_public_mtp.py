@@ -30,12 +30,35 @@ def main():
     backend = ProductionMTPBackend(runtime_config=cfg)
     backend.dependency_identity = identity['identity_sha256']
     tokenizer = load_v41_tokenizer(cfg.recipe_path)
+
+    def installation_record():
+        """Identify the measured wheel from the installed distribution record."""
+        try:
+            distribution = metadata.distribution('ds41f-mlx')
+            dist_info = Path(distribution._path)
+            direct = dist_info / 'direct_url.json'
+            document = json.loads(direct.read_text())
+        except Exception:  # missing/unknown installation record
+            return {'status': 'unavailable'}
+        url = str(document.get('url', ''))
+        wheel = url[7:] if url.startswith('file://') else None
+        result = {'status': 'PASS', 'version': distribution.version,
+                  'dist_info': str(dist_info), 'direct_url': str(direct),
+                  'direct_url_sha256': hashlib.sha256(direct.read_bytes()).hexdigest(),
+                  'wheel': wheel, 'wheel_sha256': None}
+        if wheel and Path(wheel).exists():
+            result['wheel_sha256'] = hashlib.sha256(Path(wheel).read_bytes()).hexdigest()
+        else:
+            result['status'] = 'wheel_missing'
+        return result
+
     receipt = dict(schema='ds41f.public-mtp-benchmark.v1', identity=identity,
         installed_module=str(Path(ds41f_mlx.__file__).resolve()),
         source_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
         python=platform.python_version(), macos=platform.mac_ver()[0],
         dependencies={d.metadata['Name']: d.version for d in metadata.distributions()},
         workload_script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        installation=installation_record(),
         cases=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     def save():
