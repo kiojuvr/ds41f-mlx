@@ -376,13 +376,18 @@ bridge pinned to the current edition is checked against the current edition. An
 oracle revision therefore preserves the historical bridge and does not block a
 new candidate receipt on the revised edition.
 
-A new adoption is detected by comparing the ledger before and after the change
-(the checker reads the Git HEAD copy unless `--previous-ledger` is given). Only
-when `current_arm` changes does it require a measured, adopted bridge whose
-pinned edition and candidate conformance receipt are the **current** edition. An
-adoption already recorded under a previous edition remains valid against that
-preserved edition; a historical record cannot be promoted to a new adoption
-after the edition moves.
+The single-ledger (history) check validates a recorded ledger against its
+pinned edition; it does not verify an adoption transition. The **adoption-diff**
+check takes a trusted pre-change ledger (`--previous-ledger`, for example the
+CI base commit) and fails if that ledger is missing or unreadable. It rejects
+removed arms and any change to an existing arm's wheel, identity, manifest,
+source, dependency or overlay payload, and when `current_arm` changes it
+requires a measured, adopted bridge whose pinned edition and candidate
+conformance receipt are the **current** edition. An adoption already recorded
+under a previous edition remains valid against that preserved edition; a
+historical record cannot be promoted to a new adoption after the edition moves.
+The conformance tool runs the history check; the adoption decision gate runs the
+diff check.
 
 ## Updating the performance baseline
 

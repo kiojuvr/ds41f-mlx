@@ -879,6 +879,51 @@ def test_historical_adopted_bridge_survives_an_edition_revision(tmp_path, editio
         previous_ledger=copy.deepcopy(adopted)) == []
 
 
+def test_existing_arm_payload_is_immutable(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    arm = next(item for item in bad['arms'] if item.get('status') == 'current')
+    arm['wheel_sha256'] = 'c' * 64
+    arm['identity_sha256'] = 'd' * 64
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION),
+        previous_ledger=ledger)
+    assert any('changed wheel_sha256; register a new arm instead' in problem
+               for problem in problems)
+    assert any('changed identity_sha256; register a new arm instead' in problem
+               for problem in problems)
+
+
+def test_removed_arm_is_rejected(edition, ledger):
+    bad = copy.deepcopy(ledger)
+    removed = bad['arms'].pop(1)['id']
+    problems = checker.validate_ledger(
+        bad, edition, edition_sha256=checker.sha256_file(EDITION),
+        previous_ledger=ledger)
+    assert any(f'arm {removed} was removed; the ledger is append-only' in problem
+               for problem in problems)
+
+
+def test_adoption_diff_requires_a_readable_previous_ledger(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'),
+         '--previous-ledger', str(tmp_path / 'missing.json')],
+        cwd=ROOT, capture_output=True, text=True)
+    assert completed.returncode == 1
+    assert 'previous ledger is missing' in completed.stdout
+
+
+def test_adoption_diff_accepts_the_tracked_ledger_as_its_own_base(tmp_path):
+    out = tmp_path / 'diff-check.json'
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'),
+         '--previous-ledger', str(ROOT / 'docs/semantic-edition/execution-ledger.json'),
+         '--out', str(out)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert 'PASS semantic edition' in completed.stdout
+    assert json.loads(out.read_text())['mode'] == 'adoption-diff'
+
+
 class Workspace:
     def __init__(self, tmp_path: Path):
         self.root = tmp_path

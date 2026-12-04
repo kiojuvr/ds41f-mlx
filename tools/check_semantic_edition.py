@@ -18,7 +18,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -539,23 +538,28 @@ def _close(problems: list[str], label: str, actual: Any, expected: Any, toleranc
     problems.append(f'{label} differs from the bridge receipt ({actual!r} vs {expected!r})')
 
 
-def head_ledger(path: Path | None, root: Path = ROOT) -> dict[str, Any] | None:
-    """Load the Git HEAD copy of a ledger for the before/after adoption check."""
-    if path is None:
-        return None
-    try:
-        relative = path.resolve().relative_to(root.resolve()).as_posix()
-        completed = subprocess.run(['git', 'show', f'HEAD:{relative}'], cwd=root,
-                                   capture_output=True, text=True)
-    except (OSError, ValueError):
-        return None
-    if completed.returncode != 0:
-        return None
-    try:
-        document = json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        return None
-    return document if isinstance(document, dict) else None
+ARM_PAYLOAD_FIELDS = ('identity_sha256', 'wheel_sha256', 'execution_manifest_sha256',
+                     'source_commit', 'mlx', 'mlx_metal', 'mlx_lm', 'omlx',
+                     'omlx_wheel_sha256', 'omlx_head_sha256', 'overlays',
+                     'checkpoint_variant', 'numerical_profile')
+
+
+def _ledger_diff_problems(previous: dict[str, Any], ledger: dict[str, Any]) -> list[str]:
+    """The append-only rule: existing arms keep their payload; changes use a new arm."""
+    problems: list[str] = []
+    old_arms = {arm.get('id'): arm for arm in (previous.get('arms') or [])
+                if isinstance(arm, dict) and isinstance(arm.get('id'), str)}
+    new_arms = {arm.get('id'): arm for arm in (ledger.get('arms') or [])
+                if isinstance(arm, dict) and isinstance(arm.get('id'), str)}
+    for aid, old in old_arms.items():
+        new = new_arms.get(aid)
+        if new is None:
+            problems.append(f'arm {aid} was removed; the ledger is append-only')
+            continue
+        for field in ARM_PAYLOAD_FIELDS:
+            if old.get(field) != new.get(field):
+                problems.append(f'arm {aid} changed {field}; register a new arm instead')
+    return problems
 
 
 def _adoption_transition_problems(ledger: dict[str, Any],
@@ -845,8 +849,10 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
                                                       edition, edition_sha256))
         if not str(bridge.get('policy', '')).strip():
             problems.append('ledger bridge.policy is missing')
-    if isinstance(previous_ledger, dict) and ledger.get('current_arm') != previous_ledger.get('current_arm'):
-        problems.extend(_adoption_transition_problems(ledger, edition_sha256))
+    if isinstance(previous_ledger, dict):
+        problems.extend(_ledger_diff_problems(previous_ledger, ledger))
+        if ledger.get('current_arm') != previous_ledger.get('current_arm'):
+            problems.extend(_adoption_transition_problems(ledger, edition_sha256))
     return problems
 
 
@@ -978,7 +984,7 @@ def main() -> int:
     parser.add_argument('--require-gate-tools', action='store_true',
                         help='missing required gate tools are errors')
     parser.add_argument('--no-runtime', action='store_true', help='skip the runtime registration cross-check')
-    parser.add_argument('--previous-ledger', help='ledger before the change (default: the Git HEAD copy)')
+    parser.add_argument('--previous-ledger', help='trusted ledger before the change; enables the adoption-diff check')
     args = parser.parse_args()
 
     edition = load(args.edition)
@@ -989,7 +995,7 @@ def main() -> int:
         checks['structure'].append(str(exc))
         ledger_file = None
     previous_ledger = None
-    previous_source = 'unavailable'
+    previous_source = None
     if ledger_file is not None and ledger_file.exists():
         ledger = load(ledger_file)
         if args.previous_ledger:
@@ -997,12 +1003,12 @@ def main() -> int:
             if not previous_path.exists():
                 checks['previous_ledger'] = [f'previous ledger is missing: {args.previous_ledger}']
             else:
-                previous_ledger = load(previous_path)
-                previous_source = 'argument'
-        else:
-            previous_ledger = head_ledger(ledger_file)
-            if previous_ledger is not None:
-                previous_source = 'git-head'
+                try:
+                    previous_ledger = load(previous_path)
+                except (OSError, json.JSONDecodeError) as exc:
+                    checks['previous_ledger'] = [f'previous ledger is not readable: {exc}']
+                else:
+                    previous_source = 'argument'
         checks['ledger'] = validate_ledger(ledger, edition,
                                            edition_sha256=sha256_file(Path(args.edition)),
                                            previous_ledger=previous_ledger)
@@ -1032,6 +1038,7 @@ def main() -> int:
         'edition': edition.get('edition'),
         'edition_sha256': sha256_file(Path(args.edition)),
         'ledger_sha256': sha256_file(ledger_file) if ledger is not None else None,
+        'mode': 'adoption-diff' if previous_ledger is not None else 'history',
         'previous_ledger': previous_source,
         'checks': checks,
         'gate_tools_missing': gate_missing,
