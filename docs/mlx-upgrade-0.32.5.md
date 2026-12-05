@@ -1,10 +1,13 @@
 # MLX 0.32.5 / main HEAD upgrade plan — proposal (2026-12-05)
 
-**Status: proposed, no build or measurement yet.** The current production arm stays
-`prod-2026-12-03-capacity-freeze` on MLX 0.32.2 / mlx-metal 0.32.2 / mlx-lm
+**Status: candidate built, gates pending (2026-12-05).** The current production arm
+stays `prod-2026-12-03-capacity-freeze` on MLX 0.32.2 / mlx-metal 0.32.2 / mlx-lm
 `0.31.4.dev132+g94cdcae13`, oMLX 0.7.0 with the five ordered overlays, and edition
-`flash-1017-sem-v1` (`95ab49f9…`). This plan records the proposed upstream target
-and the selected PRs; it is not an adoption decision.
+`flash-1017-sem-v5` (`0be2c750…`); the execution ledger is still bound to the
+previous arm. The pinned upstream base and the selected PRs are unchanged; the
+candidate build and its payload receipt are recorded in
+[§ Candidate build record](#candidate-build-record-2026-12-05). This is still not
+an adoption decision.
 
 ## 1. Pinned upstream
 
@@ -142,3 +145,83 @@ verification with a conforming H5 conformance receipt, and the 8K/32K smoke
 receipt. The bridge is `not_measured`; no new measurement infrastructure or
 additional measurement is required for adoption. The historical 2026-12-04
 bridge remains historical evidence.
+
+## Candidate build record (2026-12-05)
+
+The base is the pinned upstream commit, not a locally modified tree:
+
+| Item | Value |
+| --- | --- |
+| Repository | `https://github.com/ml-explore/mlx`, clone at `/Volumes/SDXC-512/mlx-upstream-0325` |
+| Base commit | `f581aec46495d8a3a95d2c01f46e0b8b9faf842d` (2026-12-03, `[CPU] Fix precision of Hadamard intermediates for FP16 and BF16 (#5041)`, parent `5f38d04b…`) |
+| Release lineage | `v0.32.5` = `cfc675e9e59cb6ee29a647cf8fe87ef844eff879` (2026-11-25); verified as an **ancestor** of the base, 55 commits back |
+| Version header at base | `0.33.0` — upstream bumped the minor version in `#4969` ("Minor bump to 0.33.0") three commits before the base |
+| Built version | `0.33.0.dev20261205+f581aec` (the wheel identifies the base; it is not a `0.32.5` release tag build) |
+
+Both wheels were built from the clean clone with the repository's own
+split-package build:
+
+```sh
+MLX_BUILD_BACKEND_PACKAGE=1 uv build --wheel --out-dir <wheels>
+MLX_BUILD_FRONTEND_PACKAGE=1 uv build --wheel --out-dir <wheels>
+```
+
+The PEP 517 build environment is the one MLX declares (`cmake>=3.25`,
+`setuptools>=80`); the compiler was AppleClang `21.0.0.21000101` (Xcode 26.6) on
+macOS 26.5.2 arm64.
+
+| Wheel | SHA-256 |
+| --- | --- |
+| `mlx-0.33.0.dev20261205+f581aec-cp313-cp313-macosx_26_0_arm64.whl` | `c798e7236ba7027c925ca0b349c5d238607ab530ef5cb431ecbe705a95cefe93` |
+| `mlx_metal-0.33.0.dev20261205+f581aec-py3-none-macosx_26_0_arm64.whl` | `8dc44011e0682d04f08c34c1bbec1921452a8f29c9875f56b4dc0a8f8337c94b` |
+
+The frontend wheel depends on `mlx-metal==0.33.0.dev20261205+f581aec`; the Metal
+payload (`mlx/lib/mlx.metallib`, `libmlx.dylib`, `libjaccl.dylib`) is the backend
+wheel's. A first import/matmul/quantized-matmul/`mx.fast.metal_kernel` probe passed
+in the candidate venv before any model work.
+
+### Candidate execution payload
+
+| Item | Value |
+| --- | --- |
+| Candidate venv | `/Volumes/SDXC-512/ds41f-1017-mlx0325` (fresh, Python 3.13.15) |
+| MLX / MLX-Metal | `0.33.0.dev20261205+f581aec` (both from the build above) |
+| MLX-LM | `0.31.4.dev132+g94cdcae13` — **unchanged**; it is oMLX 0.7.0's own pin and requires `mlx>=0.32.2`, which the base satisfies. Moving MLX-LM is a separate 745-file upstream delta and not part of this platform arm. |
+| oMLX | 0.7.0 from the retained source export plus the five ordered overlays (`compressed-growth`, `bit-exact-kernels`, `template-reuse`, `context-copy`, `head-weight-once`), unchanged; overlay `head.py` head hash `e53419fb…` |
+| Recipe | 0.2.0 wheel `be5299f4…` (auditwheel-repaired, unchanged); tokenizer `81f64d12…` |
+| GLM native bundle | frozen three-file archive, verified against `glm-native.json` |
+
+The `bit-exact-kernels` overlay is a Python-embedded Metal kernel that repeats
+the pinned 0.32.2 `fp_qmv_fast`/`fp_qmv_wide` arithmetic and `fp8.h` decoder
+itself, so the version bump does not rewrite it by construction; whether the
+new platform still satisfies the bounded/pre-WOA/FP8 gates is decided by the
+conformance run, not by header inspection. Its dispatch predicate is unchanged
+from the admitted arm.
+
+### Qualified payload receipt
+
+`third_party/mtp/normal-local.json` is regenerated from the candidate venv with
+the same derivation as the M53R receipt (all files of the recorded top-level
+packages excluding `__pycache__`/`*.pyc`, plus the installed distribution
+versions):
+
+- **only** the MLX payload moved: 143 file hashes changed, one header removed,
+  16 files added, every `mlx/…` path; **all 5,704 non-MLX payload entries are
+  byte-identical**;
+- the package map changes only `mlx` and `mlx-metal` (`0.32.2` →
+  `0.33.0.dev20261205+f581aec`);
+- `qualified_base` is `3f7e00f…`, the Runtime source revision the receipt was
+  qualified from (no Runtime source changed).
+
+`third_party/mtp/requirements-normal-local.lock` moves the same two pins; the
+`mlx-lm` git pin is unchanged. The semantic edition remains `flash-1017-sem-v5`
+(`0be2c750…`) — an MLX update is a non-trigger.
+
+### Deferred
+
+- The four correctness PRs and the three performance PRs in §2 are rebased only
+  if an upstream merge makes them a platform question; under H5, unmerged PRs
+  whose local measurement cost is not justified wait for upstream. The base is
+  upstream-only, so no local patch or rebase commit exists on this arm.
+- The 1017 MTP gate, index publication gate, execution identity, wheel/install
+  record, 30-seam conformance and the 8K/32K smoke are pending.
