@@ -208,6 +208,18 @@ case is the materially lower-noise performance signal; selecting a different
 primary metric or a paired-median interval is a **policy change** (the adoption
 policy lives in the edition), not a measurement detail.
 
+**2026-12-05 policy decision (H2):** 3–5 % effects have adoption value, so the
+primary workload moves to **32K** with 8K and 128K as reference, and the bridge
+requires **5 alternating pairs with a paired 95 % bootstrap CI**. Adoption needs
+the paired median to exceed `max(1 %, 2 x control spread)` **and** the CI lower
+bound to exceed 0. The edition is `flash-1017-sem-v2` (SHA-256
+`47a7d7e383625319fe73f9b41b2846d9f0087c16c7232acb59ae64749d2f62f6`); the
+official semantics, the 30 seams and the non-triggers are unchanged. The H1
+edition (`95ab49f9…`) stays preserved; the 2026-12-04 bridge remains the H1
+historical decision (`not_adopted`). The aggregator/checker/bridge protocol
+(10 runs, 32K primary, CI) is the next tooling step; the base MLX build and
+gates can proceed in parallel.
+
 1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K
    cannot be adopted on the 8K primary metric alone with three pairs.** The next
    bridge recomputes the minimum effect from its own A arm's control spread.

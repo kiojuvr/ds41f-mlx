@@ -59,6 +59,10 @@ The 2026-12-05 same-code warm-up A/A measured an 8K A spread of 8.375 %
 lower-noise performance signal. The performance decision metric is a policy
 question, not a harness default.
 
+This directory's receipt is the **H1 historical bridge** (8K primary, 3 pairs).
+New bridges use H2: `flash-1017-sem-v2` makes 32K the primary, 8K/128K the
+reference, and requires 5 alternating pairs and a paired 95 % bootstrap CI.
+
 ## 2. Identities
 
 | Item | Arm A (current) | Arm C (candidate) |
