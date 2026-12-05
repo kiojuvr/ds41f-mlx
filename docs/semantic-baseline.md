@@ -450,3 +450,22 @@ legitimate adoption reason; performance proof is not a normal condition and
 missing performance evidence is not a rejection. Verification is proportional
 per change and comprehensive on the final combined configuration; one smoke run
 checks for obvious anomalies; the full bridge is a diagnostic only.
+
+
+### H5 adoption evidence and checker alignment (2026-12-05)
+
+A `current_arm` change under `flash-1017-sem-v5` records an `adoption` object:
+
+- `policy: baseline-adoption-v5`, `reason: upstream-tracking`;
+- `upstream.commit`: the pinned 40-hex upstream commit;
+- `verification`: the combined checks (`1017-mtp`, `index`, `conformance`,
+  `identity`, `wheel-install`, `seams`) and a conforming conformance receipt
+  (H5 edition and hash, current-arm wheel/identity, `adoption_eligible`,
+  `evidence_verified`, `coverage_complete`);
+- `smoke`: the 8K/32K receipt (PASS, cache-cold, current-arm identity).
+
+The ledger bridge may be `not_measured`; the historical 2026-12-04 bridge is not
+an adoption condition and remains historical evidence. `tools/check_semantic_edition.py`
+implements this path, and `tests/test_semantic_baseline.py` locks the positive
+case and five refusal cases (missing adoption, failed smoke, wrong edition,
+unpinned upstream, smoke identity mismatch).

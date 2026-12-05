@@ -133,3 +133,12 @@ If a specific performance question arises during the upgrade, use 10 pairs at
 the 3 % effect is resolvable. Five pairs (CI width 8.98 %) and the 8K case (CI
 width 7.51 %) are not decision-grade. The fixed seed reproduced the exact token
 sequence in all four seeded pairs. The one-run 8K/32K smoke is anomaly-only.
+
+
+## Adoption evidence (H5 checker)
+
+The current-arm change records: the pinned upstream commit, the combined
+verification with a conforming H5 conformance receipt, and the 8K/32K smoke
+receipt. The bridge is `not_measured`; no new measurement infrastructure or
+additional measurement is required for adoption. The historical 2026-12-04
+bridge remains historical evidence.

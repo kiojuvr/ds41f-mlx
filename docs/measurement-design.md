@@ -159,3 +159,11 @@ This supersedes the H4 acceptance wording.
 - Conclusion: the **diagnostic**, when a specific performance question is asked,
   is 10 pairs at 32K with the fixed seed, paired median + 95 % CI. It is not an
   adoption condition (H5). The one-run 8K/32K smoke remains anomaly-only.
+
+
+### H5 checker alignment (2026-12-05)
+
+The adoption checker now accepts the H5 current-arm change on the pinned upstream
+commit, the combined verification with a conforming H5 conformance receipt, and
+the 8K/32K smoke receipt. The bridge is not required; `bridge.status` may be
+`not_measured` and the historical 2026-12-04 bridge remains historical evidence.

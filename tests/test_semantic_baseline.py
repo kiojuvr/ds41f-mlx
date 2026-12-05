@@ -25,6 +25,7 @@ from tools import bridge_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
+H5_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v5.json'
 IDENTITY = 'a' * 64
 WHEEL = 'b' * 64
 
@@ -877,6 +878,103 @@ def _adopted_ledger(ledger):
         'id': 'bridge-candidate', 'path': 'docs/performance-bridge-20261204/README.md',
         'arm': 'candidate-7a0ecbc', 'note': 'candidate bridge series (test)'})
     return bad
+
+
+def _h5_adopted_ledger(tmp_path, ledger, *, smoke_status='PASS',
+                       conformance_edition='flash-1017-sem-v5',
+                       smoke_identity='f' * 64,
+                       upstream='f581aec46495d8a3a95d2c01f46e0b8b9faf842d'):
+    conformance = {
+        'schema': 'ds41f.semantic-conformance.v1',
+        'semantic_edition': conformance_edition,
+        'semantic_edition_sha256': checker.sha256_file(H5_EDITION),
+        'verdict': 'conforms',
+        'adoption_eligible': True,
+        'evidence_verified': True,
+        'coverage_complete': True,
+        'execution': {'name': 'candidate-h5', 'wheel_sha256': 'e' * 64,
+                      'identity_sha256': 'f' * 64},
+    }
+    conformance_path = tmp_path / 'conformance-h5.json'
+    conformance_path.write_text(json.dumps(conformance) + '\n')
+    smoke = {
+        'schema': 'ds41f.measurement-variance.v1',
+        'status': smoke_status,
+        'identity': {'identity_sha256': smoke_identity},
+        'cases': {'8192-cold': {'trace': {'cached_tokens': 0}},
+                  '32768-cold': {'trace': {'cached_tokens': 0}}},
+    }
+    smoke_path = tmp_path / 'smoke-h5.json'
+    smoke_path.write_text(json.dumps(smoke) + '\n')
+    bad = copy.deepcopy(ledger)
+    for arm in bad['arms']:
+        if arm.get('status') == 'current':
+            arm['status'] = 'retired'
+    arm = copy.deepcopy(bad['arms'][0])
+    arm.update({'id': 'candidate-h5', 'status': 'current', 'recorded': '2026-12-05',
+                'wheel_sha256': 'e' * 64, 'identity_sha256': 'f' * 64,
+                'mlx': '0.32.5', 'mlx_metal': '0.32.5',
+                'evidence': 'docs/mlx-upgrade-0.32.5.md'})
+    bad['arms'].append(arm)
+    bad['current_arm'] = 'candidate-h5'
+    bad['edition'] = 'flash-1017-sem-v5'
+    bad['bridge'] = {'status': 'not_measured',
+                     'policy': 'baseline-adoption-v5: performance measurement is diagnostic'}
+    bad['adoption'] = {
+        'policy': 'baseline-adoption-v5',
+        'reason': 'upstream-tracking',
+        'upstream': {'repository': 'ml-explore/mlx', 'commit': upstream},
+        'verification': {
+            'conformance_receipt': str(conformance_path),
+            'conformance_receipt_sha256': checker.sha256_file(conformance_path),
+            'checks': ['1017-mtp', 'index', 'conformance', 'identity',
+                       'wheel-install', 'seams'],
+        },
+        'smoke': {'receipt': str(smoke_path), 'sha256': checker.sha256_file(smoke_path)},
+    }
+    return bad
+
+
+def _validate_h5(h5, ledger, root):
+    edition = json.loads(H5_EDITION.read_text())
+    return checker.validate_ledger(
+        h5, edition, edition_sha256=checker.sha256_file(H5_EDITION),
+        previous_ledger=ledger, root=root)
+
+
+def test_h5_adoption_with_upstream_evidence_is_allowed(tmp_path, ledger):
+    h5 = _h5_adopted_ledger(tmp_path, ledger)
+    assert _validate_h5(h5, ledger, tmp_path) == []
+
+
+def test_h5_adoption_requires_evidence(tmp_path, ledger):
+    h5 = _h5_adopted_ledger(tmp_path, ledger)
+    del h5['adoption']
+    assert any('must record adoption evidence' in problem
+               for problem in _validate_h5(h5, ledger, tmp_path))
+
+
+def test_h5_adoption_rejects_failed_smoke(tmp_path, ledger):
+    h5 = _h5_adopted_ledger(tmp_path, ledger, smoke_status='FAIL')
+    assert any('smoke receipt is not PASS' in problem
+               for problem in _validate_h5(h5, ledger, tmp_path))
+
+
+def test_h5_adoption_rejects_wrong_conformance_edition(tmp_path, ledger):
+    h5 = _h5_adopted_ledger(tmp_path, ledger, conformance_edition='flash-1017-sem-v1')
+    assert any('conformance receipt edition differs' in problem
+               for problem in _validate_h5(h5, ledger, tmp_path))
+
+
+def test_h5_adoption_rejects_short_upstream(tmp_path, ledger):
+    h5 = _h5_adopted_ledger(tmp_path, ledger, upstream='deadbeef')
+    assert any('40-hex' in problem for problem in _validate_h5(h5, ledger, tmp_path))
+
+
+def test_h5_adoption_smoke_identity_must_match(tmp_path, ledger):
+    h5 = _h5_adopted_ledger(tmp_path, ledger, smoke_identity='9' * 64)
+    assert any('smoke identity differs' in problem
+               for problem in _validate_h5(h5, ledger, tmp_path))
 
 
 def test_adopted_bridge_at_the_current_edition_is_allowed(edition, ledger):

@@ -610,9 +610,111 @@ def _previous_ledger_problems(previous: Any) -> list[str]:
     return problems
 
 
-def _adoption_transition_problems(ledger: dict[str, Any], edition_sha256: str | None,
-                                  previous_ledger: dict[str, Any] | None) -> list[str]:
+def _h5_adoption_problems(ledger: dict[str, Any], edition: dict[str, Any],
+                          edition_sha256: str | None,
+                          previous_ledger: dict[str, Any] | None,
+                          root: Path) -> list[str]:
+    """H5 adoption: upstream tracking, combined verification and an anomaly smoke."""
+    problems: list[str] = []
+    if edition_sha256 is None:
+        return ['a new adoption needs the current edition hash']
+    if not isinstance(previous_ledger, dict):
+        return ['a new adoption needs a previous ledger']
+    adoption = ledger.get('adoption')
+    if not isinstance(adoption, dict):
+        return ['an H5 adoption must record adoption evidence']
+    if adoption.get('policy') != 'baseline-adoption-v5':
+        problems.append('an H5 adoption policy must be baseline-adoption-v5')
+    if adoption.get('reason') != 'upstream-tracking':
+        problems.append('an H5 adoption reason must be upstream-tracking')
+    upstream = adoption.get('upstream') or {}
+    if not isinstance(upstream, dict) or not re.fullmatch(
+            r'[0-9a-f]{40}', str(upstream.get('commit', ''))):
+        problems.append('an H5 adoption needs a pinned upstream 40-hex commit')
+    current = ledger.get('current_arm')
+    arms = {arm.get('id'): arm for arm in (ledger.get('arms') or []) if isinstance(arm, dict)}
+    new_arm = arms.get(current)
+    if not isinstance(new_arm, dict) or new_arm.get('status') != 'current':
+        problems.append('an H5 adoption current arm is missing or not current')
+    previous_current = previous_ledger.get('current_arm')
+    if not previous_current or previous_current not in arms:
+        problems.append('an H5 adoption must retain the previous current arm')
+    verification = adoption.get('verification') or {}
+    required = {'1017-mtp', 'index', 'conformance', 'identity', 'wheel-install', 'seams'}
+    checks = {str(item) for item in (verification.get('checks') or [])}
+    if not required.issubset(checks):
+        problems.append('an H5 adoption verification must include the combined checks')
+    conformance_rel = str(verification.get('conformance_receipt', '')).strip()
+    conformance_digest = str(verification.get('conformance_receipt_sha256', '')).strip()
+    if not conformance_rel or not conformance_digest:
+        problems.append('an H5 adoption needs a conformance receipt and hash')
+    else:
+        _require_sha(problems, conformance_digest, 'H5 adoption conformance receipt')
+        conformance_path = Path(conformance_rel)
+        if not conformance_path.is_absolute():
+            conformance_path = root / conformance_path
+        conformance = _bridge_json(problems, conformance_path, 'H5 adoption conformance receipt')
+        if conformance is not None:
+            if sha256_file(conformance_path) != conformance_digest:
+                problems.append('H5 adoption conformance receipt hash differs')
+            if conformance.get('schema') != CONFORMANCE_SCHEMA:
+                problems.append('H5 adoption conformance receipt has an unexpected schema')
+            if conformance.get('semantic_edition') != edition.get('edition'):
+                problems.append('H5 adoption conformance receipt edition differs')
+            if conformance.get('semantic_edition_sha256') != edition_sha256:
+                problems.append('H5 adoption conformance receipt edition hash differs')
+            if conformance.get('verdict') != 'conforms':
+                problems.append('H5 adoption conformance receipt is not conforms')
+            for key in ('adoption_eligible', 'evidence_verified', 'coverage_complete'):
+                if conformance.get(key) is not True:
+                    problems.append(f'H5 adoption conformance receipt {key} is not true')
+            execution = conformance.get('execution') or {}
+            if execution.get('name') != current:
+                problems.append('H5 adoption conformance execution name differs from the current arm')
+            if isinstance(new_arm, dict):
+                if execution.get('wheel_sha256') != new_arm.get('wheel_sha256'):
+                    problems.append('H5 adoption conformance wheel differs from the current arm')
+                if execution.get('identity_sha256') != new_arm.get('identity_sha256'):
+                    problems.append('H5 adoption conformance identity differs from the current arm')
+    smoke = adoption.get('smoke') or {}
+    smoke_rel = str(smoke.get('receipt', '')).strip()
+    smoke_digest = str(smoke.get('sha256', '')).strip()
+    if not smoke_rel or not smoke_digest:
+        problems.append('an H5 adoption needs a smoke receipt and hash')
+    else:
+        _require_sha(problems, smoke_digest, 'H5 adoption smoke receipt')
+        smoke_path = Path(smoke_rel)
+        if not smoke_path.is_absolute():
+            smoke_path = root / smoke_path
+        smoke_document = _bridge_json(problems, smoke_path, 'H5 adoption smoke receipt')
+        if smoke_document is not None:
+            if sha256_file(smoke_path) != smoke_digest:
+                problems.append('H5 adoption smoke receipt hash differs')
+            if smoke_document.get('status') != 'PASS':
+                problems.append('H5 adoption smoke receipt is not PASS')
+            cases = smoke_document.get('cases') or {}
+            for label in ('8192-cold', '32768-cold'):
+                case = cases.get(label)
+                if not isinstance(case, dict):
+                    problems.append(f'H5 adoption smoke is missing {label}')
+                    continue
+                trace = case.get('trace') or {}
+                if trace.get('cached_tokens') != 0:
+                    problems.append(f'H5 adoption smoke {label} is not cache-cold')
+            if isinstance(new_arm, dict):
+                identity = (smoke_document.get('identity') or {}).get('identity_sha256')
+                if identity != new_arm.get('identity_sha256'):
+                    problems.append('H5 adoption smoke identity differs from the current arm')
+    return problems
+
+
+def _adoption_transition_problems(ledger: dict[str, Any], edition: dict[str, Any],
+                                  edition_sha256: str | None,
+                                  previous_ledger: dict[str, Any] | None,
+                                  root: Path) -> list[str]:
     """A change of current_arm is a new adoption and needs current-edition evidence."""
+    if edition.get('adoption_policy', {}).get('version') == 'baseline-adoption-v5':
+        return _h5_adoption_problems(ledger, edition, edition_sha256, previous_ledger, root)
     problems: list[str] = []
     if edition_sha256 is None:
         return ['a new adoption needs the current edition hash']
@@ -1298,7 +1400,7 @@ def validate_ledger(ledger: dict[str, Any], edition: dict[str, Any], root: Path 
     if isinstance(previous_ledger, dict):
         problems.extend(_ledger_diff_problems(previous_ledger, ledger))
         if ledger.get('current_arm') != previous_ledger.get('current_arm'):
-            problems.extend(_adoption_transition_problems(ledger, edition_sha256, previous_ledger))
+            problems.extend(_adoption_transition_problems(ledger, edition, edition_sha256, previous_ledger, root))
     return problems
 
 
