@@ -78,7 +78,7 @@ def build(edition_file: str | Path, *, deployment_state: str | Path,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--edition', default=str(ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'))
+    parser.add_argument('--edition', default=str(ROOT / 'docs/semantic-edition/flash-1017-sem-v5.json'))
     parser.add_argument('--deployment-state', required=True)
     parser.add_argument('--inspect')
     parser.add_argument('--tool')

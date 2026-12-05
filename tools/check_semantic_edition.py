@@ -31,7 +31,7 @@ from tools import bridge_evidence  # noqa: E402
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
+DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v5.json'
 
 KINDS = {'exact', 'specified', 'bounded', 'distributional', 'invariant', 'compatibility'}
 COMPARISON = {
@@ -64,6 +64,24 @@ ADOPTION_PERFORMANCE_KEYS = {
     'combined_design',
     'no_measurable_gain',
     'rebaseline',
+}
+# baseline-adoption-v5 retires the mandatory measurement design: upstream
+# tracking is the adoption reason, the bridge is diagnostic and the local smoke
+# is anomaly-only. The policy still has to state the design, the smoke and the
+# combined verification it does require.
+ADOPTION_PERFORMANCE_V5_KEYS = {
+    'primary_metric',
+    'long_context_check',
+    'guardrails',
+    'single_change_design',
+    'combined_design',
+    'statistic',
+    'bridge_order',
+    'adoption_reason',
+    'verification',
+    'smoke',
+    'diagnostic_measurement',
+    'upstream_wait',
 }
 SHA = re.compile(r'^[0-9a-f]{64}$')
 REV = re.compile(r'^[0-9a-f]{40}$')
@@ -271,7 +289,8 @@ def _validate_adoption_policy(policy: Any, problems: list[str]) -> None:
     if not isinstance(policy, dict):
         problems.append('adoption_policy must be an object')
         return
-    if not str(policy.get('version', '')).strip():
+    version = str(policy.get('version', '')).strip()
+    if not version:
         problems.append('adoption_policy.version is missing')
     correctness = policy.get('correctness') or {}
     if not isinstance(correctness, dict) or not str(correctness.get('rule', '')).strip():
@@ -280,13 +299,24 @@ def _validate_adoption_policy(policy: Any, problems: list[str]) -> None:
     if not isinstance(performance, dict):
         problems.append('adoption_policy.performance must be an object')
         return
-    missing = ADOPTION_PERFORMANCE_KEYS - set(performance)
+    upstream_tracking = version == 'baseline-adoption-v5'
+    required = ADOPTION_PERFORMANCE_V5_KEYS if upstream_tracking else ADOPTION_PERFORMANCE_KEYS
+    missing = required - set(performance)
     if missing:
         problems.append(f'adoption_policy.performance is missing {sorted(missing)}')
     guardrails = performance.get('guardrails') or {}
     if not isinstance(guardrails, dict) or not guardrails:
         problems.append('adoption_policy.performance.guardrails is missing')
-    if not str(performance.get('minimum_effect', '')).strip():
+    if upstream_tracking:
+        if not str(performance.get('adoption_reason', '')).strip():
+            problems.append('adoption_policy.performance.adoption_reason is missing')
+        if not str(performance.get('smoke', '')).strip():
+            problems.append('adoption_policy.performance.smoke is missing')
+        verification = performance.get('verification') or {}
+        if not isinstance(verification, dict) or not all(
+                str(verification.get(key, '')).strip() for key in ('per_change', 'combined')):
+            problems.append('adoption_policy.performance.verification must describe per_change and combined checks')
+    elif not str(performance.get('minimum_effect', '')).strip():
         problems.append('adoption_policy.performance.minimum_effect is missing')
 
 

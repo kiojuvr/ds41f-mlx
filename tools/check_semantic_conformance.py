@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 from tools import check_semantic_edition as edition_checker  # noqa: E402
 from tools import run_common_gate as common_gate  # noqa: E402
 
-DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
+DEFAULT_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v5.json'
 INPUT_SCHEMA = 'ds41f.semantic-conformance-input.v1'
 SEAM_RECEIPT_SCHEMA = 'ds41f.seam-receipt.v2'
 RECEIPT_SCHEMA = 'ds41f.semantic-conformance.v1'

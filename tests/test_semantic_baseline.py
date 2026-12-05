@@ -26,6 +26,12 @@ from tools import bridge_evidence
 ROOT = Path(__file__).resolve().parents[1]
 EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v1.json'
 H5_EDITION = ROOT / 'docs/semantic-edition/flash-1017-sem-v5.json'
+# The live ledger moves with the current semantic edition. The v1 historical
+# record is kept as an edition+ledger pair so the v1 candidate receipts and the
+# 2026-12-04 bridge remain verifiable without rewriting the live ledger.
+V1_PAIR = ROOT / 'docs/semantic-edition/historical/flash-1017-sem-v1'
+V1_EDITION = V1_PAIR / 'flash-1017-sem-v1.json'
+V1_LEDGER = V1_PAIR / 'execution-ledger.json'
 IDENTITY = 'a' * 64
 WHEEL = 'b' * 64
 
@@ -37,7 +43,17 @@ def edition():
 
 @pytest.fixture(scope='module')
 def ledger(edition):
-    return checker.load(checker.ledger_path(edition, EDITION))
+    return checker.load(V1_LEDGER)
+
+
+@pytest.fixture(scope='module')
+def current_edition():
+    return checker.load(H5_EDITION)
+
+
+@pytest.fixture(scope='module')
+def current_ledger(current_edition):
+    return checker.load(checker.ledger_path(current_edition, H5_EDITION))
 
 
 def _mutated(edition, mutate):
@@ -54,16 +70,41 @@ def test_edition_is_valid(edition):
     assert checker.validate_edition(edition) == []
 
 
-def test_ledger_is_valid(edition, ledger):
+def test_preserved_v1_ledger_is_valid(edition, ledger):
     assert checker.validate_ledger(ledger, edition) == []
+
+
+def test_current_edition_is_valid(current_edition):
+    assert checker.validate_edition(current_edition) == []
+
+
+def test_current_ledger_is_valid(current_edition, current_ledger):
+    assert checker.validate_ledger(current_ledger, current_edition,
+                                   edition_sha256=checker.sha256_file(H5_EDITION)) == []
+
+
+def test_h5_edition_requires_the_smoke_adoption_policy():
+    h5 = checker.load(H5_EDITION)
+    for key in ('adoption_reason', 'smoke', 'verification'):
+        bad = copy.deepcopy(h5)
+        del bad['adoption_policy']['performance'][key]
+        assert any(key in problem for problem in checker.validate_edition(bad)), key
+
+
+def test_measured_bridge_policy_stays_required_before_v5(edition):
+    bad = copy.deepcopy(edition)
+    del bad['adoption_policy']['performance']['minimum_effect']
+    assert any('minimum_effect' in problem for problem in checker.validate_edition(bad))
+    h5 = checker.load(H5_EDITION)
+    assert not any('minimum_effect' in problem for problem in checker.validate_edition(h5))
 
 
 def test_runtime_registration_matches_the_edition(edition):
     assert checker.runtime_cross_checks(edition) == []
 
 
-def test_dependency_lock_still_pins_the_current_arm(edition, ledger):
-    assert checker.lock_cross_check(ledger) == []
+def test_dependency_lock_still_pins_the_current_arm(current_edition, current_ledger):
+    assert checker.lock_cross_check(current_ledger) == []
 
 
 def test_fixture_and_gate_tool_hashes(edition):
@@ -325,7 +366,7 @@ def test_candidate_evidence_bundle_is_verifiable_without_original_deploy(tmp_pat
         out = tmp_path / 'bundle-conformance.json'
         completed = subprocess.run(
             [sys.executable, str(ROOT / 'tools/check_semantic_conformance.py'),
-             '--edition', str(EDITION), '--input', str(bundle / 'input.json'),
+             '--edition', str(V1_EDITION), '--input', str(bundle / 'input.json'),
              '--path-map', str(bundle / 'manifest.json'),
              '--receipt-root', str(ROOT), '--evidence-root', str(ROOT), '--out', str(out)],
             cwd=ROOT, capture_output=True, text=True, timeout=600)
@@ -413,7 +454,7 @@ def test_bundler_builds_in_a_temporary_directory(tmp_path):
         out = tmp_path / 'built-conformance.json'
         completed = subprocess.run(
             [sys.executable, str(ROOT / 'tools/check_semantic_conformance.py'),
-             '--edition', str(EDITION), '--input', str(target / 'input.json'),
+             '--edition', str(V1_EDITION), '--input', str(target / 'input.json'),
              '--path-map', str(target / 'manifest.json'),
              '--receipt-root', str(ROOT), '--evidence-root', str(ROOT), '--out', str(out)],
             cwd=ROOT, capture_output=True, text=True, timeout=600)
@@ -467,7 +508,7 @@ def test_candidate_evidence_bundle_verifies_from_a_relocated_checkout(tmp_path):
     out = tmp_path / 'relocated-conformance.json'
     completed = subprocess.run(
         [sys.executable, str(relocated / 'tools/check_semantic_conformance.py'),
-         '--edition', str(relocated / 'docs/semantic-edition/flash-1017-sem-v1.json'),
+         '--edition', str(relocated / 'docs/semantic-edition/historical/flash-1017-sem-v1/flash-1017-sem-v1.json'),
          '--input', str(bundle / 'input.json'),
          '--path-map', str(bundle / 'manifest.json'),
          '--receipt-root', str(relocated), '--evidence-root', str(relocated), '--out', str(out)],
@@ -499,7 +540,7 @@ def test_bundler_rebuilds_a_bundle_in_a_relocated_checkout(tmp_path):
     out = tmp_path / 'rebuilt-conformance.json'
     completed = subprocess.run(
         [sys.executable, str(relocated / 'tools/check_semantic_conformance.py'),
-         '--edition', str(relocated / 'docs/semantic-edition/flash-1017-sem-v1.json'),
+         '--edition', str(relocated / 'docs/semantic-edition/historical/flash-1017-sem-v1/flash-1017-sem-v1.json'),
          '--input', str(rebuilt / 'input.json'),
          '--path-map', str(rebuilt / 'manifest.json'),
          '--receipt-root', str(relocated), '--evidence-root', str(relocated), '--out', str(out)],
@@ -1453,6 +1494,7 @@ def test_adoption_diff_accepts_the_tracked_ledger_as_its_own_base(tmp_path):
     out = tmp_path / 'diff-check.json'
     completed = subprocess.run(
         [sys.executable, str(ROOT / 'tools/check_semantic_edition.py'),
+         '--edition', str(H5_EDITION),
          '--previous-ledger', str(ROOT / 'docs/semantic-edition/execution-ledger.json'),
          '--out', str(out)],
         cwd=ROOT, capture_output=True, text=True)

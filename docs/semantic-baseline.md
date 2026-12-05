@@ -24,7 +24,12 @@ its own output correct; it either conforms or fails.
 
 ## The semantic edition
 
-The current edition is `flash-1017-sem-v1`, recorded in
+The current edition is `flash-1017-sem-v5`, recorded in
+[semantic-edition/flash-1017-sem-v5.json](semantic-edition/flash-1017-sem-v5.json).
+Its adoption policy is H5 (upstream tracking, see [Edition
+v5](#edition-v5--upstream-tracking-acceptance-policy-2026-12-05)); the official
+authorities, seams, tolerances and non-triggers are unchanged from
+`flash-1017-sem-v1`, which remains the historical record at
 [semantic-edition/flash-1017-sem-v1.json](semantic-edition/flash-1017-sem-v1.json).
 It pins:
 
@@ -54,6 +59,15 @@ rebuild; the ledger appends an arm. The currently deployed arm is
 the published 2026-12-03 series belongs to its benchmarked predecessor
 `bfe2769e...`. The two differ only by identity-preserving transport/admission
 commits, and the ledger records the split instead of averaging it away.
+
+The live ledger moves with the current edition: it names `flash-1017-sem-v5`
+while the current arm is the last adopted arm. The v1 edition and its ledger are
+preserved as a pair under
+[historical/flash-1017-sem-v1](semantic-edition/historical/flash-1017-sem-v1/)
+(edition `95ab49f9…`, ledger `592a0801…`) so the v1 candidate receipt and the
+2026-12-04 bridge remain verifiable against the record they were measured
+under. A tool pointed at that preserved edition reads the sibling ledger; the
+live ledger is never rewritten for a historical check.
 
 The edition does not make MLX, oMLX, the overlay order, native kernels, the
 compiler or any performance value part of the semantic requirement. The ledger's
@@ -469,3 +483,9 @@ an adoption condition and remains historical evidence. `tools/check_semantic_edi
 implements this path, and `tests/test_semantic_baseline.py` locks the positive
 case and five refusal cases (missing adoption, failed smoke, wrong edition,
 unpinned upstream, smoke identity mismatch).
+
+The edition checker validates the `baseline-adoption-v5` performance policy by
+its own shape: the adoption reason, the anomaly smoke and the combined
+verification are required, while the H1–H4 mandatory repetitions and
+minimum-effect design are not. Earlier editions keep requiring those measurement
+keys, so a policy cannot silently lose them by changing the version string.

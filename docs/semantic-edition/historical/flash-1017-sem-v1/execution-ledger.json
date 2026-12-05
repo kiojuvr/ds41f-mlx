@@ -1,0 +1,120 @@
+{
+  "schema": "ds41f.execution-ledger.v1",
+  "edition": "flash-1017-sem-v1",
+  "purpose": "Append-only record of adopted execution arms and the performance series they own. The semantic edition binds correctness; this ledger binds provenance and measurements. Editing or appending an arm never changes the semantic-edition hash.",
+  "naming": {
+    "key": "identity_sha256",
+    "display": "<checkpoint-variant>-<date>-<feature-tag>",
+    "rule": "A new arm is named only when adopted. identity_sha256 from mtp_identity.inspect is the authoritative key; the display name is convenience. An identity-preserving rebuild adds a new arm and retires the previous current arm; it does not create a new semantic edition."
+  },
+  "current_arm": "prod-2026-12-03-capacity-freeze",
+  "arms": [
+    {
+      "id": "prod-2026-12-03-capacity-freeze",
+      "status": "current",
+      "recorded": "2026-12-03",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "checkpoint_variant": "flash-1017",
+      "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+      "mlx": "0.32.2",
+      "mlx_metal": "0.32.2",
+      "mlx_lm": "0.31.4.dev132+g94cdcae13",
+      "omlx": "0.7.0",
+      "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+      "omlx_wheel_sha256": "935d8cecb1a5bf68b9262aedc74e4e0d79b4150a1f1c6481a246e782c3d8ff12",
+      "omlx_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
+      "overlays": [
+        "compressed-growth",
+        "bit-exact-kernels",
+        "template-reuse",
+        "context-copy",
+        "head-weight-once"
+      ],
+      "wheel_sha256": "2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6",
+      "source_commit": "fa0eee44a4c4e946f38ccef854d230fdd677ba37",
+      "execution_manifest_sha256": "ccb395d096ae044dd2adf25696a99d5dad34a7cd0c2ba4b18672e0c09d822f00",
+      "evidence": "artifacts/production-capacity-freeze-20261203T003817Z/report.md"
+    },
+    {
+      "id": "prod-2026-12-03-e11-wpv1",
+      "status": "benchmarked",
+      "recorded": "2026-12-03",
+      "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
+      "checkpoint_variant": "flash-1017",
+      "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+      "mlx": "0.32.2",
+      "mlx_metal": "0.32.2",
+      "mlx_lm": "0.31.4.dev132+g94cdcae13",
+      "omlx": "0.7.0",
+      "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+      "omlx_wheel_sha256": "935d8cecb1a5bf68b9262aedc74e4e0d79b4150a1f1c6481a246e782c3d8ff12",
+      "omlx_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
+      "overlays": [
+        "compressed-growth",
+        "bit-exact-kernels",
+        "template-reuse",
+        "context-copy",
+        "head-weight-once"
+      ],
+      "wheel_sha256": "bfe2769e5c30d93e4b7a09177d7c8fb211ec103aab3a20ff6120a660ad838c99",
+      "source_commit": "c035f5534bc2b11dadbdf3129bb0872615353962",
+      "execution_manifest_sha256": "25a9dab6995e80d8965a283d4f0781a68372c3461abf930be5e944e72c02fcc0",
+      "evidence": "artifacts/omlx-external-benchmark-20261203/report.md",
+      "note": "Published 2026-12-03 external benchmark arm. The delta to the current arm is three transport/admission commits with identical identity, model math, oMLX and dependencies."
+    }
+  ],
+  "performance_series": [
+    {
+      "id": "measured-20261130",
+      "path": "docs/performance-baseline-20261130/README.md",
+      "arm": null,
+      "note": "Pre-ledger measured baseline; retained as its own recorded series."
+    },
+    {
+      "id": "published-20261203",
+      "path": "artifacts/omlx-external-benchmark-20261203/report.md",
+      "arm": "prod-2026-12-03-e11-wpv1",
+      "note": "Published external benchmark; belongs to the benchmarked arm, not the current arm."
+    }
+  ],
+  "bridge": {
+    "status": "measured",
+    "policy": "flash-1017-sem-v1 adoption_policy.performance",
+    "measured": {
+      "recorded": "2026-12-04",
+      "design": "A/B with B=A (platform unchanged): A=prod-2026-12-03-capacity-freeze wheel 2f31bcd9, C=candidate-7a0ecbc wheel d6185167; counterbalanced AB/BA/AB",
+      "receipt": "docs/performance-bridge-20261204/bridge.json",
+      "receipt_sha256": "4d61866833889e1fad9c497b66a5fbfd8506dfcd2684a59eb1bcc32f5ed39ce4",
+      "report": "docs/performance-bridge-20261204/README.md",
+      "conformance_receipt": "docs/semantic-edition/receipts/candidate-7a0ecbc-conforms.json",
+      "conformance_receipt_sha256": "5be4e80c3a73cceebeb81638a9e642db89d5c174e35b61ea76750dbd436f2c40",
+      "semantic_edition": "flash-1017-sem-v1",
+      "semantic_edition_sha256": "95ab49f912d22de2d2213351f9dcdb53fb99c7c112623c09317e47f33a7d612c",
+      "control_arm": {
+        "id": "prod-2026-12-03-capacity-freeze",
+        "wheel_sha256": "2f31bcd95087765ebee8e757c82fcd894c2941de37b9e583f957e4adbdbb28b6",
+        "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
+      },
+      "candidate": {
+        "name": "candidate-7a0ecbc",
+        "wheel_sha256": "d6185167097de6362ce59012d4791804bb084bca4f40a0bed69583134c039bad",
+        "source_commit": "7a0ecbcfcadab5d89e4025e8a08ce177071b9ff1",
+        "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545"
+      },
+      "performance_pass": false,
+      "primary_8k": {
+        "paired_median_delta_pct": -2.933,
+        "control_spread_pct": 7.469,
+        "minimum_effect_pct": 14.938
+      },
+      "long_context_paired_median_pct": {
+        "32768": 3.211,
+        "131072": 5.922
+      },
+      "guardrails_pass": true,
+      "decision": "not_adopted",
+      "reason": "The 8K primary paired median is inside the control noise band. The candidate is an identity-preserving rebuild: every executable file is byte-identical to the current arm and only wheel provenance differs, so no performance effect exists to adopt. No independent forcing reason (security, ABI, required capability) is present; the current arm's executable files are byte-identical to the certified candidate, so the 30/30 conformance evidence covers the deployed code. current_arm stays prod-2026-12-03-capacity-freeze; the candidate is retained as evidence."
+    },
+    "rule": "A candidate arm must measure the paired A/B or A/B/C bridge under the adoption policy before a new performance series is published; every existing series is retained."
+  }
+}
