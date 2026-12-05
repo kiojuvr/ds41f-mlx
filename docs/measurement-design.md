@@ -87,3 +87,28 @@ estimate. It cannot be made smaller by adding repetitions.
 The MLX candidate build and semantic gates can proceed on a separate host; they
 must not run on the measurement host during the A/A, because CPU/compiler load
 would contaminate the thermal and order analysis.
+
+
+## H4 revision — upstream-evidence acceptance (2026-12-05)
+
+The every-change bridge is retired. The acceptance path is:
+
+1. **Correctness/execution gates (mandatory):** 1017 MTP gate, index gate,
+   conformance, execution identity, wheel/install record, 30 seams.
+2. **Upstream performance evidence:** the PR/commit benchmark is the primary
+   performance evidence; record the commit, hardware, model, workload and
+   effect. Do not re-derive it locally.
+3. **Applicability review:** does the changed path run on M3 Ultra and in the
+   ds41f-mlx MTP path? Check the Metal allocator/command-buffer functions, the
+   oMLX overlays, the Flash-1017 shapes/dtypes, and the upstream hardware and
+   feature gates (for example M5-only NAX paths do not transfer).
+4. **Local smoke:** one 8K/32K cold run with the warm-up and install record;
+   reject a large decode or peak-memory regression. The smoke is not an
+   adoption measurement.
+5. **Full bridge (exception only):** platform/version updates, changes without
+   upstream performance evidence, contested or high-risk changes. Then the
+   predeclared 5-pair 32K fixed-seed paired median ≥ 3 % + 95 % CI lower > 0
+   rule applies.
+
+The A/A variance study remains a one-time calibration of the smoke/exception
+noise; it does not gate every change.

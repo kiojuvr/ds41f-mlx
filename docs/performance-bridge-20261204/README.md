@@ -60,9 +60,11 @@ lower-noise performance signal. The performance decision metric is a policy
 question, not a harness default.
 
 This directory's receipt is the **H1 historical bridge** (8K primary, 3 pairs).
-New bridges use H3: `flash-1017-sem-v3` makes 32K the primary, 8K/128K the
-reference, and requires 10 alternating pairs, a paired median ≥ 3 % and a 95 %
-bootstrap CI lower bound > 0; the control range is descriptive only.
+The current policy is **H4 — upstream-evidence adoption** (`flash-1017-sem-v4`):
+upstream benchmarks are the primary performance evidence, with the local
+correctness gates, an M3-Ultra/ds41f-mlx applicability review and one smoke run.
+The full 5-pair 32K bridge is reserved for platform/version and contested or
+high-risk changes.
 
 ## 2. Identities
 

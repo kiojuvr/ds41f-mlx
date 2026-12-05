@@ -77,12 +77,13 @@ are therefore not in the base.
 measured 8K A spread was 8.375 % (minimum effect 16.750 %) with a same-code
 paired median of −4.189 %; the warm-up did not lower the 8K run-to-run noise.
 The 32K case's 2.24 % minimum effect is the lower-noise signal. The policy
-decision is now H3 (`flash-1017-sem-v3`, `0d298fa9…`): 32K primary, 8K/128K
-reference, **10 alternating pairs**, paired median ≥ 3 % and 95 % bootstrap CI
-lower bound > 0; the control range is descriptive. The base A/B and every PR A/B
-use 20 runs (10 pairs), the warm-up, and the install-time record. The
-aggregator/checker protocol update and an end-to-end ledger validation are
-required before the first H3 bridge.
+decision is now **H4 — upstream-evidence adoption** (`flash-1017-sem-v4`,
+`8a80d9e1…`): upstream PR/commit benchmarks are the primary performance
+evidence; ds41f-mlx verifies (a) the correctness/execution gates, (b) whether the
+changed path applies to M3 Ultra and the ds41f-mlx MTP path, and (c) one 8K/32K
+smoke run with the install record. The full 5-pair 32K bridge is only for the
+platform/version update, changes without upstream evidence, and contested or
+high-risk changes.
 
 1. Clone `ml-explore/mlx` at `f581aec…`; verify the commit; record the source
    export and the PR head SHAs. Check the `bit-exact-kernels` overlay against the

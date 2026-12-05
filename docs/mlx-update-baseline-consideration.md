@@ -208,17 +208,18 @@ case is the materially lower-noise performance signal; selecting a different
 primary metric or a paired-median interval is a **policy change** (the adoption
 policy lives in the edition), not a measurement detail.
 
-**2026-12-05 policy decision (H3; H2 was an interim 5-pair draft):** 3–5 %
-effects have adoption value, so the primary workload is **32K** with 8K and 128K
-as reference. The bridge fixes **10 alternating pairs** and adopts on the
-**paired median ≥ 3 %** and the **95 % bootstrap CI lower bound > 0**, with the
-TTFT/peak guardrails. The control range is descriptive, not a threshold; the
-max−min rule is retired because the range grows with the number of runs. The
-edition is `flash-1017-sem-v3` (SHA-256
-`0d298fa9d1d8d6f88e9fe7b37cf1ec8e5c17ab48f7f129203694716bfecb9a15`); the
-official semantics, the 30 seams and the non-triggers are unchanged. H1 and H2
-stay preserved; the 2026-12-04 bridge remains the H1 historical decision
-(`not_adopted`). The 32K/10-pair/CI rule must be wired through the aggregator and
+**2026-12-05 policy decision (H4 — upstream-evidence adoption):** upstream
+PR/commit benchmarks are the primary performance evidence; ds41f-mlx does not
+repeat them. Local acceptance is (a) the correctness/execution gates, (b) an
+applicability review for M3 Ultra and the ds41f-mlx path, and (c) one 8K/32K
+smoke run with the install record and a large-regression guardrail. The full
+5-pair 32K bridge is reserved for platform/version updates, changes without
+upstream performance evidence, and contested or high-risk changes. The edition
+is `flash-1017-sem-v4` (SHA-256
+`8a80d9e159150af960a93de8ad511e61c748d61b5314c38d50a8bbbeb7c8a97f`); the
+official semantics, the 30 seams and the non-triggers are unchanged. H1–H3 stay
+preserved; the 2026-12-04 bridge remains the H1 historical decision
+(`not_adopted`).
 the adoption checker, and pass end-to-end against a ledger, before the MLX A/B.
 
 1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K
