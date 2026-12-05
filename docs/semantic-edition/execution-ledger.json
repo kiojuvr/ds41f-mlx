@@ -7,11 +7,11 @@
     "display": "<checkpoint-variant>-<date>-<feature-tag>",
     "rule": "A new arm is named only when adopted. identity_sha256 from mtp_identity.inspect is the authoritative key; the display name is convenience. An identity-preserving rebuild adds a new arm and retires the previous current arm; it does not create a new semantic edition."
   },
-  "current_arm": "prod-2026-12-03-capacity-freeze",
+  "current_arm": "prod-2026-12-05-mlx0325",
   "arms": [
     {
       "id": "prod-2026-12-03-capacity-freeze",
-      "status": "current",
+      "status": "retired",
       "recorded": "2026-12-03",
       "identity_sha256": "1c2c5c385e9a5812880a9f5007a9b704edfecc6bf77b27d7a72c68dcabde1545",
       "checkpoint_variant": "flash-1017",
@@ -61,6 +61,33 @@
       "execution_manifest_sha256": "25a9dab6995e80d8965a283d4f0781a68372c3461abf930be5e944e72c02fcc0",
       "evidence": "artifacts/omlx-external-benchmark-20261203/report.md",
       "note": "Published 2026-12-03 external benchmark arm. The delta to the current arm is three transport/admission commits with identical identity, model math, oMLX and dependencies."
+    },
+    {
+      "id": "prod-2026-12-05-mlx0325",
+      "status": "current",
+      "recorded": "2026-12-05",
+      "identity_sha256": "25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
+      "checkpoint_variant": "flash-1017",
+      "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+      "mlx": "0.33.0.dev20261205+f581aec",
+      "mlx_metal": "0.33.0.dev20261205+f581aec",
+      "mlx_lm": "0.31.4.dev132+g94cdcae13",
+      "omlx": "0.7.0",
+      "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+      "omlx_wheel_sha256": "30770826361fdb21dc78e04deee5847ea3c4c816a7768942b315ccd780469e2b",
+      "omlx_head_sha256": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
+      "overlays": [
+        "compressed-growth",
+        "bit-exact-kernels",
+        "template-reuse",
+        "context-copy",
+        "head-weight-once"
+      ],
+      "glm_native_archive_sha256": "9c09503a06efc12ee08b72c19fc4a4c3a6addefd51bc8c997491606429351e5c",
+      "wheel_sha256": "2c00bb1dd65f1633c31b3dd6660f35a6a777b5829fe3d96dc480b8062a3208d0",
+      "source_commit": "071ee4e53ec427662d3d56da00531bdbab7af889",
+      "execution_manifest_sha256": "960919ffd8833e3d1b1ceee174573d5733abca6a198679a960e1d01420abccb6",
+      "evidence": "docs/mlx-upgrade-0.32.5.md"
     }
   ],
   "performance_series": [
@@ -116,5 +143,42 @@
       "reason": "The 8K primary paired median is inside the control noise band. The candidate is an identity-preserving rebuild: every executable file is byte-identical to the current arm and only wheel provenance differs, so no performance effect exists to adopt. No independent forcing reason (security, ABI, required capability) is present; the current arm's executable files are byte-identical to the certified candidate, so the 30/30 conformance evidence covers the deployed code. current_arm stays prod-2026-12-03-capacity-freeze; the candidate is retained as evidence."
     },
     "rule": "A candidate arm must measure the paired A/B or A/B/C bridge under the adoption policy before a new performance series is published; every existing series is retained."
+  },
+  "adoption": {
+    "policy": "baseline-adoption-v5",
+    "reason": "upstream-tracking",
+    "recorded": "2026-12-05",
+    "upstream": {
+      "repository": "ml-explore/mlx",
+      "commit": "f581aec46495d8a3a95d2c01f46e0b8b9faf842d",
+      "release": "v0.32.5",
+      "release_commit": "cfc675e9e59cb6ee29a647cf8fe87ef844eff879",
+      "relation": "release is an ancestor of the pinned base (55 commits)"
+    },
+    "verification": {
+      "checks": [
+        "1017-mtp",
+        "index",
+        "conformance",
+        "identity",
+        "wheel-install",
+        "seams"
+      ],
+      "conformance_receipt": "docs/semantic-edition/receipts/prod-2026-12-05-mlx0325-conforms.json",
+      "conformance_receipt_sha256": "0c25a6e7c5b2e6b3fa3bc64bd9c0bc13239c7e933c29ea74356d37a0ec79c9a8",
+      "evidence": {
+        "1017-mtp": "conformance receipt seam hc-ffn-moe-subblock-runtime: actual 1017 MTP layer-24 MoE output and routing",
+        "index": "conformance receipt seam indexer-index-k-publication (index-publication-1017 gate)",
+        "conformance": "30/30 required seams, edition flash-1017-sem-v5, adoption_eligible",
+        "identity": "ds41f inspect PASS identity 25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
+        "wheel-install": ".deploy/candidate-mlx0325/installation-wheels.json wheel 2c00bb1dd65f1633c31b3dd6660f35a6a777b5829fe3d96dc480b8062a3208d0",
+        "seams": "30 seam receipts under .deploy/candidate-mlx0325/seams"
+      }
+    },
+    "smoke": {
+      "receipt": "docs/semantic-edition/receipts/prod-2026-12-05-mlx0325-smoke.json",
+      "sha256": "b32e7b6fc7f76abdfd5944fd75d2e0e299adbe035b735f58d51b0abb7819ad77",
+      "design": "one discarded warm-up then 8K and 32K cold, 256 generated tokens, ordinary defaults"
+    }
   }
 }

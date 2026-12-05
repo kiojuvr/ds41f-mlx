@@ -1,13 +1,14 @@
 # MLX 0.32.5 / main HEAD upgrade plan — proposal (2026-12-05)
 
-**Status: candidate built, gates pending (2026-12-05).** The current production arm
-stays `prod-2026-12-03-capacity-freeze` on MLX 0.32.2 / mlx-metal 0.32.2 / mlx-lm
-`0.31.4.dev132+g94cdcae13`, oMLX 0.7.0 with the five ordered overlays, and edition
-`flash-1017-sem-v5` (`0be2c750…`); the execution ledger is still bound to the
-previous arm. The pinned upstream base and the selected PRs are unchanged; the
-candidate build and its payload receipt are recorded in
-[§ Candidate build record](#candidate-build-record-2026-12-05). This is still not
-an adoption decision.
+**Status: adopted (2026-12-05).** The execution ledger's current arm is
+`prod-2026-12-05-mlx0325` on MLX/mlx-metal `0.33.0.dev20261205+f581aec`, built
+from pinned upstream `f581aec` (the `v0.32.5` tag `cfc675e9` is an ancestor),
+with oMLX 0.7.0 and the five ordered overlays, the unchanged mlx-lm pin, and a
+same-source rebuilt GLM native extension. The previous arm
+`prod-2026-12-03-capacity-freeze` is retired and retained. The semantic edition
+stays `flash-1017-sem-v5` (`0be2c750…`); an MLX update is a non-trigger. The
+candidate build, gates, smoke and H5 adoption evidence are recorded below; the
+Production promotion is recorded in [operations](operations.md).
 
 ## 1. Pinned upstream
 
@@ -251,3 +252,60 @@ versions):
   upstream-only, so no local patch or rebase commit exists on this arm.
 - The 1017 MTP gate, index publication gate, execution identity, wheel/install
   record, 30-seam conformance and the 8K/32K smoke are pending.
+
+## Result — gates, smoke and adoption (2026-12-05)
+
+The candidate is the platform-only arm: same ds41f and oMLX Python sources,
+rebuilt MLX/mlx-metal wheels, the same oMLX source export + overlays, and the
+same-source GLM native extension rebuilt for the new ABI. Nothing in the model
+math, the checkpoint, the Recipe, the numerical contract or the edition changed.
+
+### Mandatory verification
+
+| Check | Result |
+| --- | --- |
+| 30 required seams | 30/30 pass, `verdict: conforms`, `adoption_eligible: true`, `evidence_verified: true`, `coverage_complete: true` |
+| 1017 MTP runtime gate | `hc-ffn-moe-subblock-runtime` passes on the actual 1017 MTP layer-24 MoE output with matching routing (0 BF16 ULP) |
+| Index publication | `indexer-index-k-publication` passes (`check_index_publication_1017.py`) |
+| Execution identity | `ds41f inspect` PASS, identity `25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe` |
+| Wheel / install | ds41f wheel `2c00bb1d…` from source `071ee4e…`; install-time record captured (`record_install_wheel.py`) |
+| Conformance receipt | `docs/semantic-edition/receipts/prod-2026-12-05-mlx0325-conforms.json`, SHA-256 `0c25a6e7…` |
+
+The oMLX Python payload is byte-identical to the admitted 0.7.0 payload (692
+files); the only differing payload files are the three rebuilt GLM native files
+and the MLX wheel payloads. The 5,704 non-MLX `normal-local` payload entries are
+unchanged.
+
+### 8K / 32K cold smoke
+
+One discarded warm-up (99.2 s wall, model load absorbed) then the measured cold
+cases, 256 generated tokens each, ordinary stochastic defaults, in-process
+production `ProductionMTPBackend` + `create_app`:
+
+| Case | Prompt tokens | Cached tokens | Decode tok/s | TTFT | MLX peak bytes | Native MTP verified | Acceptance |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8192-cold | 8,178 | 0 | 24.897 | 18.038 s | 319,435,707,864 | 248 | 0.532 |
+| 32768-cold | 32,764 | 0 | 24.870 | 42.370 s | 327,607,737,888 | 245 | 0.539 |
+
+H5 treats the smoke as anomaly-only: the run completed both cases, stayed
+cache-cold, used native MTP, published its cache, and showed no crash, OOM or
+MTP/cache malfunction. Percent-level rates are recorded, not judged; no
+performance claim or new performance series is derived from this smoke. The 8K
+peak is 1.0 MB above the pre-update arm (0.0003 %), well inside the guardrail.
+
+### H5 adoption evidence
+
+The execution ledger records `adoption`:
+
+- `policy: baseline-adoption-v5`, `reason: upstream-tracking`;
+- `upstream.commit: f581aec46495d8a3a95d2c01f46e0b8b9faf842d` (v0.32.5
+  `cfc675e9…` is an ancestor 55 commits back);
+- `verification.checks: 1017-mtp, index, conformance, identity, wheel-install,
+  seams`, with the conforming H5 conformance receipt and its SHA-256;
+- `smoke.receipt: docs/semantic-edition/receipts/prod-2026-12-05-mlx0325-smoke.json`,
+  SHA-256 `b32e7b6f…`.
+
+The ledger bridge stays `measured` as the 2026-12-04 H1 historical record,
+validated against the preserved v1 edition. The new current arm is
+`prod-2026-12-05-mlx0325`; the previous current arm is retired and retained.
+`tools/check_semantic_edition.py --previous-ledger` passes the adoption diff.

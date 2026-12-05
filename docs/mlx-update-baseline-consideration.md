@@ -1,10 +1,16 @@
 # MLX updates and the three baselines — consideration (2026-12-04)
 
-**Status: analysis, no MLX update applied.** Production remains MLX 0.32.2 /
-mlx-metal 0.32.2 / mlx-lm `0.31.4.dev132+g94cdcae13`, oMLX 0.7.0 with the five
-ordered overlays, and the execution ledger's current arm
-`prod-2026-12-03-capacity-freeze`. This note answers one question: **what moves
-when MLX moves, and what evidence decides the update?**
+**Status: historical analysis (2026-12-04).** The H5 upstream-tracking policy
+(`flash-1017-sem-v5`) superseded this note's recommendation on 2026-12-05, and
+the MLX main-HEAD arm `prod-2026-12-05-mlx0325` was adopted under H5 — see the
+[upgrade record](mlx-upgrade-0.32.5.md). The analysis below, including its "do
+not update on the current evidence" reading, is retained as the reasoning under
+the policy in force at the time; it is not the current decision. At the time
+Production was MLX 0.32.2 / mlx-metal 0.32.2 / mlx-lm
+`0.31.4.dev132+g94cdcae13`, oMLX 0.7.0 with the five ordered overlays, and the
+execution ledger's current arm was `prod-2026-12-03-capacity-freeze`. This note
+answers one question: **what moves when MLX moves, and what evidence decides the
+update?**
 
 The short answer: the semantic edition does **not** move. The semantic edition
 already classifies `mlx-version`, `mlx-metal-version`, `mlx-lm-revision`,

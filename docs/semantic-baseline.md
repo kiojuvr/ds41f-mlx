@@ -54,11 +54,14 @@ The adopted execution arms and performance series are **not** in this file. They
 live in the separate, append-only [execution
 ledger](semantic-edition/execution-ledger.json), which the edition names by file
 name only. The semantic-edition hash therefore stays fixed across an execution
-rebuild; the ledger appends an arm. The currently deployed arm is
-`prod-2026-12-03-capacity-freeze` (wheel `2f31bcd9...`, identity `1c2c5c38...`);
-the published 2026-12-03 series belongs to its benchmarked predecessor
-`bfe2769e...`. The two differ only by identity-preserving transport/admission
-commits, and the ledger records the split instead of averaging it away.
+rebuild; the ledger appends an arm. The ledger's current arm is
+`prod-2026-12-05-mlx0325` (wheel `2c00bb1d...`, identity `25a5352e...`, MLX
+`0.33.0.dev20261205+f581aec`, adopted 2026-12-05 under H5; see the [MLX upgrade
+record](mlx-upgrade-0.32.5.md)). The previous arm
+`prod-2026-12-03-capacity-freeze` (wheel `2f31bcd9...`, identity `1c2c5c38...`)
+is retired and retained; the published 2026-12-03 series belongs to its
+benchmarked predecessor `bfe2769e...`. The ledger records the split instead of
+averaging it away.
 
 The live ledger moves with the current edition: it names `flash-1017-sem-v5`
 while the current arm is the last adopted arm. The v1 edition and its ledger are
