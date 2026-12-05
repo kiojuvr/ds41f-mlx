@@ -136,3 +136,26 @@ This supersedes the H4 acceptance wording.
   wait for the upstream merge instead of maintaining a local patch.
 - **Foundation growth:** extend the acceptance tooling only when an actual
   change requires it.
+
+
+## A/A study result (2026-12-05, 20 runs / 10 pairs)
+
+- **32K paired deltas:** median +0.354 %, 95 % CI [−0.549, +1.580], width
+  2.129 %. Same-code bias is negligible and the predeclared 3 % effect is
+  resolvable with 10 pairs.
+- **8K paired deltas:** median +0.253 %, CI [−6.059, +1.448], width 7.507 %.
+  The 8K is unsuitable for percent-level decisions; it remains the smoke case.
+- **First 5 vs all 10 32K pairs:** CI width 8.981 % vs 2.129 %. Five pairs are
+  too unstable; the diagnostic uses 10 pairs.
+- **Fixed seed:** all four seeded pairs reproduced the identical token sequence
+  (`tokens_equal = True`) and the same acceptance (0.607). Stochastic pairs had
+  varied token sequences and a wider delta spread (down to −5.89 %). The fixed
+  seed is the correct control for the diagnostic; it does not change the
+  official route semantics.
+- **Order/thermal:** 32K-first pairs were slightly faster in this session
+  (median 27.39 vs 26.91 tok/s); no thermal warning was recorded and the host
+  stayed on AC. The first-half outliers (−5.89 %, +3.09 %) carried most of the
+  5-pair instability.
+- Conclusion: the **diagnostic**, when a specific performance question is asked,
+  is 10 pairs at 32K with the fixed seed, paired median + 95 % CI. It is not an
+  adoption condition (H5). The one-run 8K/32K smoke remains anomaly-only.

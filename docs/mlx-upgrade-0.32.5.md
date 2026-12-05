@@ -124,3 +124,12 @@ upstream merge.
   `mlx-lm @ 94cdcae13`) must move together with the built wheel.
 - The post-release base is not a released tag; keep `v0.32.5` and `f581aec…`
   separately recorded so a later upstream release can be compared.
+
+
+## Diagnostic specification after the A/A study
+
+If a specific performance question arises during the upgrade, use 10 pairs at
+32K with the fixed seed (`20261205`): the A/A same-code CI width was 2.13 %, so
+the 3 % effect is resolvable. Five pairs (CI width 8.98 %) and the 8K case (CI
+width 7.51 %) are not decision-grade. The fixed seed reproduced the exact token
+sequence in all four seeded pairs. The one-run 8K/32K smoke is anomaly-only.
