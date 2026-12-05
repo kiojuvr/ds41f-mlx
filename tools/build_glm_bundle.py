@@ -20,6 +20,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--work', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--mlx-wheel', type=Path, action='append', default=[],
+                   help='local platform wheel to build against; repeat for mlx-metal and mlx '
+                        '(default: the pinned PyPI mlx==--mlx-version)')
+    p.add_argument('--mlx-version', default='0.32.2',
+                   help='PyPI mlx version for a host without local platform wheels')
+    p.add_argument('--nanobind-version', default='2.15.0',
+                   help='nanobind build dependency; must match the MLX wheel nanobind ABI')
     args = p.parse_args()
     work, output = args.work.resolve(), args.output.resolve()
     work.mkdir(parents=True, exist_ok=False)
@@ -45,8 +52,24 @@ def main():
     env = work/'env'
     run('uv', 'venv', '--python', '/opt/homebrew/opt/python@3.13/bin/python3.13', env)
     python = env/'bin/python'
-    run('uv', 'pip', 'install', '--python', python,
-        'mlx==0.32.2', 'nanobind==2.15.0', 'cmake==4.3.1')
+    if args.mlx_wheel:
+        wheels = [wheel.resolve() for wheel in args.mlx_wheel]
+        for wheel in wheels:
+            if not wheel.is_file():
+                raise ValueError(f'platform wheel is missing: {wheel}')
+            if not wheel.name.startswith(('mlx-', 'mlx_metal-')):
+                raise ValueError(f'unexpected platform wheel: {wheel.name}')
+        run('uv', 'pip', 'install', '--python', python,
+            f'nanobind=={args.nanobind_version}', 'cmake==4.3.1')
+        run('uv', 'pip', 'install', '--python', python, '--no-deps', *wheels)
+        mlx_version = subprocess.check_output(
+            [str(python), '-c', 'import mlx.core as mx; print(mx.__version__)'], text=True).strip()
+        mlx_wheels = [dict(file=wheel.name, sha256=sha(wheel)) for wheel in wheels]
+    else:
+        run('uv', 'pip', 'install', '--python', python,
+            f'mlx=={args.mlx_version}', f'nanobind=={args.nanobind_version}', 'cmake==4.3.1')
+        mlx_version = args.mlx_version
+        mlx_wheels = []
     bundle = work/'bundle'
     run(env/'bin/cmake', '-S', source/'omlx/custom_kernels/glm_moe_dsa/csrc',
         '-B', work/'build', f'-DPython_EXECUTABLE={python}', '-DCMAKE_BUILD_TYPE=Release',
@@ -55,6 +78,18 @@ def main():
     names = ('_ext.cpython-313-darwin.so', 'libomlx_glm_kernel_ops.dylib', 'omlx_glm_kernels.metallib')
     if {p.name for p in bundle.iterdir()} != set(names):
         raise ValueError('unexpected GLM build output')
+    # The nanobind ABI is private to the MLX wheel: an extension built with a
+    # different nanobind imports but cannot accept mlx arrays (issue #2139).
+    # Probe before the rpath cleanup, while the build env's mlx/lib resolves.
+    probe = subprocess.run(
+        [str(python), '-c',
+         'import importlib.util, sys; import mlx.core as mx; '
+         "spec = importlib.util.spec_from_file_location('_ext', sys.argv[1]); "
+         'module = importlib.util.module_from_spec(spec); '
+         'spec.loader.exec_module(module); module.abi_probe(mx.zeros((1,)))',
+         str(bundle/names[0])], capture_output=True, text=True)
+    if probe.returncode:
+        raise ValueError('GLM extension ABI probe failed: ' + probe.stderr[-1200:])
     # CMake embeds transient build/env rpaths. Only installed sibling/MLX
     # search paths belong to production. Keep source and compiler flags unchanged.
     for name in names[:2]:
@@ -78,7 +113,8 @@ def main():
                    provenance=dict(source=authority, inputs=inputs, commands=commands,
                        python=capture(str(python), '-V'), xcode=capture('xcodebuild', '-version'),
                        compiler=capture('clang', '--version'), sdk=capture('xcrun', '--show-sdk-version'),
-                       mlx='0.32.2', nanobind='2.15.0', cmake='4.3.1', deployment_target='15.0',
+                       mlx=mlx_version, mlx_wheels=mlx_wheels,
+                       nanobind=args.nanobind_version, cmake='4.3.1', deployment_target='15.0',
                        build_owner_sha256=sha(Path(__file__))))
     (output/'glm-native.json').write_text(json.dumps(receipt, indent=2, sort_keys=True)+'\n')
     print(json.dumps(files, sort_keys=True))

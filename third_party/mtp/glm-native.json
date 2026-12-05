@@ -1,24 +1,24 @@
 {
   "archive": "glm-native.tar.gz",
-  "archive_sha256": "f8bad84b71567588677e8e9bdf30cee42f67dd5b0f32e958369bc601d6f269ec",
+  "archive_sha256": "9c09503a06efc12ee08b72c19fc4a4c3a6addefd51bc8c997491606429351e5c",
   "extension": "_ext.cpython-313-darwin.so",
   "files": {
     "_ext.cpython-313-darwin.so": {
-      "sha256": "cf0e32a4b63148e57b796b7aab1397008c182f9acd1c7f1e0f4a502752b4633e",
-      "size": 170192
+      "sha256": "6826eb85adadcc33ca4994dd3fc7635f3fae208d80d65ff4b09a51cd1ccfbfe0",
+      "size": 170960
     },
     "libomlx_glm_kernel_ops.dylib": {
-      "sha256": "846d9c5cc2a2bce0c0ca2559dd1e6fbd81d4b19a0adf770458b3a772144cfdfd",
-      "size": 392448
+      "sha256": "7bfd4831d3491a9b15f5e770bead2b9c649b7864a4d8f04b68d71ce5896cec09",
+      "size": 409744
     },
     "omlx_glm_kernels.metallib": {
-      "sha256": "3b3260a812b56faf8dd452676304a4ccf6e3bbaf3c28381a8c91905f8353204b",
-      "size": 3013512
+      "sha256": "d96f2e6346284570e147a68c821c7cda63619beccc2a49c34d4a7df26cf7922c",
+      "size": 3023832
     }
   },
   "profile": "native",
   "provenance": {
-    "build_owner_sha256": "17a5a815596fdd24c5ffc73292665f86bb05096a233bac1f464a800dd6041519",
+    "build_owner_sha256": "308e9416f66951e05ecc7f6d48df005aa98043a68867bd9ee1ce8a807377d798",
     "cmake": "4.3.1",
     "commands": [
       [
@@ -26,67 +26,76 @@
         "venv",
         "--python",
         "/opt/homebrew/opt/python@3.13/bin/python3.13",
-        "/private/tmp/ds41f-native-production-build-b/env"
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env"
       ],
       [
         "uv",
         "pip",
         "install",
         "--python",
-        "/private/tmp/ds41f-native-production-build-b/env/bin/python",
-        "mlx==0.32.2",
-        "nanobind==2.15.0",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/bin/python",
+        "nanobind==3.1.0",
         "cmake==4.3.1"
       ],
       [
-        "/private/tmp/ds41f-native-production-build-b/env/bin/cmake",
-        "-S",
-        "/private/tmp/ds41f-native-production-build-b/source/omlx/custom_kernels/glm_moe_dsa/csrc",
-        "-B",
-        "/private/tmp/ds41f-native-production-build-b/build",
-        "-DPython_EXECUTABLE=/private/tmp/ds41f-native-production-build-b/env/bin/python",
-        "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",
-        "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=/private/tmp/ds41f-native-production-build-b/bundle"
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/bin/python",
+        "--no-deps",
+        "/Volumes/SDXC-512/mlx-0325-build/wheels/mlx_metal-0.33.0.dev20261205+f581aec-py3-none-macosx_26_0_arm64.whl",
+        "/Volumes/SDXC-512/mlx-0325-build/wheels/mlx-0.33.0.dev20261205+f581aec-cp313-cp313-macosx_26_0_arm64.whl"
       ],
       [
-        "/private/tmp/ds41f-native-production-build-b/env/bin/cmake",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/bin/cmake",
+        "-S",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/source/omlx/custom_kernels/glm_moe_dsa/csrc",
+        "-B",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/build",
+        "-DPython_EXECUTABLE=/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/bin/python",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",
+        "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle"
+      ],
+      [
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/bin/cmake",
         "--build",
-        "/private/tmp/ds41f-native-production-build-b/build",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/build",
         "-j",
         "4"
       ],
       [
         "install_name_tool",
         "-delete_rpath",
-        "/private/tmp/ds41f-native-production-build-b/bundle",
-        "/private/tmp/ds41f-native-production-build-b/bundle/_ext.cpython-313-darwin.so"
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle/_ext.cpython-313-darwin.so"
       ],
       [
         "install_name_tool",
         "-delete_rpath",
-        "/private/tmp/ds41f-native-production-build-b/env/lib/python3.13/site-packages/mlx/lib",
-        "/private/tmp/ds41f-native-production-build-b/bundle/_ext.cpython-313-darwin.so"
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/lib/python3.13/site-packages/mlx/lib",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle/_ext.cpython-313-darwin.so"
       ],
       [
         "codesign",
         "--force",
         "--sign",
         "-",
-        "/private/tmp/ds41f-native-production-build-b/bundle/_ext.cpython-313-darwin.so"
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle/_ext.cpython-313-darwin.so"
       ],
       [
         "install_name_tool",
         "-delete_rpath",
-        "/private/tmp/ds41f-native-production-build-b/env/lib/python3.13/site-packages/mlx/lib",
-        "/private/tmp/ds41f-native-production-build-b/bundle/libomlx_glm_kernel_ops.dylib"
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/env/lib/python3.13/site-packages/mlx/lib",
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle/libomlx_glm_kernel_ops.dylib"
       ],
       [
         "codesign",
         "--force",
         "--sign",
         "-",
-        "/private/tmp/ds41f-native-production-build-b/bundle/libomlx_glm_kernel_ops.dylib"
+        "/Volumes/SDXC-512/ds41f-1017-mlx0325-build/glm-native-build/bundle/libomlx_glm_kernel_ops.dylib"
       ]
     ],
     "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
@@ -136,12 +145,23 @@
       "omlx/custom_kernels/glm_moe_dsa/csrc/sparse_mla.h": "e74670e71e1554d6109a08f6449e12562dd7bdf471992bb3c85b17d0057ce015",
       "omlx/custom_kernels/glm_moe_dsa/csrc/sparse_mla.metal": "5bbe581b90442fa0fde2f7ebbd8adaf9e449166cc7feecb36411a4019236fbad"
     },
-    "mlx": "0.32.2",
-    "nanobind": "2.15.0",
+    "mlx": "0.33.0.dev20261205+f581aec",
+    "mlx_wheels": [
+      {
+        "file": "mlx_metal-0.33.0.dev20261205+f581aec-py3-none-macosx_26_0_arm64.whl",
+        "sha256": "8dc44011e0682d04f08c34c1bbec1921452a8f29c9875f56b4dc0a8f8337c94b"
+      },
+      {
+        "file": "mlx-0.33.0.dev20261205+f581aec-cp313-cp313-macosx_26_0_arm64.whl",
+        "sha256": "c798e7236ba7027c925ca0b349c5d238607ab530ef5cb431ecbe705a95cefe93"
+      }
+    ],
+    "nanobind": "3.1.0",
     "python": "Python 3.13.15",
     "sdk": "26.5",
     "source": {
       "archive": "omlx-source.tar.gz",
+      "derivation_patch": "omlx-semantic-horizon.patch",
       "evidence_candidate": "fbe18e8fe68e5bb7b9b1971652ed330f752b6afc",
       "patch_sha256": "fb120b1ddc9120e69d71ce70f128db7e3bf19a7444b0f237d7661388c9b318d5",
       "sha256": "26cc224a5fa77d8576589764a56ba8053ac31fe9f4904d8ba60305ed841f33e6",

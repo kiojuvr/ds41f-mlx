@@ -198,6 +198,32 @@ new platform still satisfies the bounded/pre-WOA/FP8 gates is decided by the
 conformance run, not by header inspection. Its dispatch predicate is unchanged
 from the admitted arm.
 
+### Native ABI rebuild — GLM MoE extension (same sources)
+
+The admitted `omlx.custom_kernels.glm_moe_dsa` extension was built against MLX
+0.32.2 and cannot load on the new base: `dlopen` reports
+`Symbol not found: __ZN3mlx4core5arrayD1Ev` (`mlx::core::array::~array()`) from
+`@rpath/libmlx.dylib`. The C++ ABI moved with the platform, so the extension is
+rebuilt from the **same** SHA-admitted oMLX `csrc` export against the new
+wheels. Its nanobind build dependency also has to match the wheel: the new MLX
+wheel bundles nanobind 3.1.0 (the old extension used 2.15.0), and an extension
+built with the wrong nanobind imports but cannot accept an `mx.array`.
+`tools/build_glm_bundle.py` now accepts local platform wheels
+(`--mlx-wheel`, repeatable) and `--nanobind-version`, and probes `abi_probe` on
+the build before freezing the bundle.
+
+| GLM native file | Admitted 0.32.2 build | Rebuilt against the base |
+| --- | --- | --- |
+| `_ext.cpython-313-darwin.so` | `cf0e32a4…` | `6826eb85…` |
+| `libomlx_glm_kernel_ops.dylib` | `846d9c5c…` | `7bfd4831…` |
+| `omlx_glm_kernels.metallib` | `3b3260a8…` | `d96f2e63…` |
+| `glm-native.tar.gz` | `f8bad84b…` | `9c09503a…` |
+
+The rebuilt extension loads, `abi_probe` accepts an MLX array, and admission
+checks the new file hashes. This is a same-source native rebuild required by
+the platform, not a semantic or source change; the numerical gates decide
+whether the rebuilt kernels still meet the contract.
+
 ### Qualified payload receipt
 
 `third_party/mtp/normal-local.json` is regenerated from the candidate venv with
