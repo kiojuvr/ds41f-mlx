@@ -385,31 +385,33 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 
 ## Measured performance
 
-**Benchmark: oMLX External Benchmark**, measured 2026-12-03 using unmodified
+**Benchmark: oMLX External Benchmark**, measured 2026-12-05 using unmodified
 [jundot/omlx](https://github.com/jundot/omlx) benchmark/client functions at
 [`17fce1d939f65a3cb92616862710c3007ea32b95`](https://github.com/jundot/omlx/tree/17fce1d939f65a3cb92616862710c3007ea32b95).
 **Mac Studio M3 Ultra / 512 GB**, actual **DeepSeek-V4.1-Flash-1017** checkpoint;
-Production `ds41f-mlx==0.23.0` from `c035f553`, five oMLX overlays including the
+Production `ds41f-mlx==0.23.0` from `071ee4e`, five oMLX overlays including the
 WP-V1 head, **`mtp-serving-v1`, `DecodePipeline(8)`, native GLM, paired MTP,
-corrected Recipe 0.2.0**.
+corrected Recipe 0.2.0**, **MLX / mlx-metal `0.33.0.dev20261205+f581aec`**
+(upstream `f581aec`; the `v0.32.5` tag is an ancestor), dependency identity
+`25a5352e…`.
 
 Single requests over loopback Chat Completions, `code_python`, **128 requested
 generation tokens**, **temperature 0**, reasoning **none** (effective top-p 1.0).
 Official quick warmup: target 32 prompt tokens / 8 generation tokens. Model
 loaded; fresh UUID-prefixed prompts, no cache flush or batch tests. The process
 was freshly restarted before the run; no rebuild or re-admission.
-[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261203/report.md).
+[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261205/report.md).
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,158 / 128 | 3.093 | 374.4 | 35.6 | 6.687 |
-| 4K | 4,513 / 128 | 10.787 | 418.4 | 34.5 | 14.500 |
-| 8K | 8,308 / 128 | 18.911 | 439.3 | 39.1 | 22.187 |
-| 16K | 15,914 / 128 | 24.148 | 659.0 | 30.5 | 28.350 |
-| 32K | 31,029 / 128 | 39.769 | 780.2 | 34.0 | 43.537 |
-| 64K | 61,938 / 128 | 77.557 | 798.6 | 31.2 | 81.654 |
-| 128K | 121,761 / 128 | 160.354 | 759.3 | 29.3 | 164.727 |
-| 200K | 184,987 / 128 | 242.543 | 762.7 | 29.1 | 246.940 |
+| 1K | 1,162 / 128 | 3.199 | 363.3 | 32.9 | 7.087 |
+| 4K | 4,514 / 128 | 10.830 | 416.8 | 31.6 | 14.878 |
+| 8K | 8,307 / 128 | 19.118 | 434.5 | 29.2 | 23.510 |
+| 16K | 15,913 / 128 | 24.250 | 656.2 | 31.5 | 28.318 |
+| 32K | 31,030 / 128 | 40.388 | 768.3 | 31.1 | 44.506 |
+| 64K | 61,938 / 128 | 77.777 | 796.4 | 29.8 | 82.068 |
+| 128K | 121,762 / 128 | 160.525 | 758.5 | 26.2 | 165.408 |
+| 200K | 184,985 / 128 | 242.770 | 762.0 | 28.3 | 247.301 |
 
 Targets are approximate (200K = 200,000; other K labels are powers of two).
 Streamed usage reported **0 cached tokens** for every trial; all ended with
@@ -420,16 +422,18 @@ SSE heartbeats are not content. **MTP acceptance is not measured by this table**
 the Runtime's per-request cycles and acceptance are in the report. These are
 single observations, not an SLA or a latency guarantee at the context ceiling.
 
-This installation includes the decode changes deployed after the
-[2026-11-01 campaign](artifacts/omlx-external-benchmark/report.md); under the
-same client and settings, generation is **5.2–36.7 % higher (median +19.0 %)**,
-while cold TTFT is −1.0 to +8.7 % and end-to-end is −7.7 to +3.2 % under the same
-single-cold-request workload. This is a single-observation comparison, not a
-paired A/B; the acceptance range and the freshly restarted Runtime process are
-part of the difference. Prefill dominates long-context TTFT, so a decode gain
-moves that end-to-end wait only where generation is a material share; it
-compounds on warm pairs, continuations and long generations, which this campaign
-does not measure. See the report for the process state and paired evidence.
+Compared with the 2026-12-03 campaign (MLX 0.32.2) under the same client,
+settings and workload: cold TTFT **+0.1 to +3.4 %** (median +0.4 %), generation
+**−25.3 to +3.3 %** (median −8.0 %), and end-to-end **−0.1 to +6.0 %** (median
++1.4 %). The 8K generation row is a low single observation (29.2 tok/s); three
+diagnostic cold 8K repeats on the same process measured 33.7 / 36.1 / 33.8 tok/s,
+so the single-row range overstates a decode change. The 2026-12-03 campaign had
+reported 2026-11-01 → 2026-12-03 generation +5.2–36.7 % (median +19.0 %) from the
+deployed decode changes, with TTFT −1.0 to +8.7 % and end-to-end −7.7 to +3.2 %
+for that comparison. Prefill dominates long-context TTFT, so the end-to-end wait
+moves only where generation is a material share; it compounds on warm pairs,
+continuations and long generations, which this campaign does not measure. See the
+report for the process state and the identity receipt.
 
 ## Current limitations
 

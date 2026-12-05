@@ -323,3 +323,16 @@ pipeline counters 240 blocks / 30 attempts / 0 failures. The Runtime is left
 running on `127.0.0.1:8000`; the [promotion
 report](../artifacts/production-mlx0325-20261205T035222Z/report.md) records the
 rollback procedure.
+
+### Published benchmark — 2026-12-05
+
+A fresh oMLX External Benchmark campaign on the promoted payload is now the
+README's published source and the ledger's `published-20261205` series: same
+upstream client revision, settings, corpus and 1K-200K single-cold-request
+workload. Cold TTFT is +0.1 to +3.4 % (median +0.4 %), end-to-end −0.1 to +6.0 %
+(median +1.4 %) and generation −25.3 to +3.3 % (median −8.0 %) against the
+2026-12-03 campaign. These are single observations, not a paired A/B: the 8K
+generation row is a low outlier (29.2 tok/s) and three diagnostic cold 8K repeats
+on the same process measured 33.7–36.1 tok/s. The campaign therefore establishes
+no decode change; prefill dominates long-context end-to-end and is unchanged.
+[Report](../artifacts/omlx-external-benchmark-20261205/report.md).

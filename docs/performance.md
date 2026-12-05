@@ -17,24 +17,29 @@ receipts are not rewritten.
 
 ## Current public benchmark
 
-The README's current figures use the [2026-12-03 oMLX External
-Benchmark](../artifacts/omlx-external-benchmark-20261203/report.md) against
-Flash-1017 Production (`ds41f-mlx==0.23.0` from `c035f553`, five oMLX overlays,
-E11 `DecodePipeline(8)`): single requests, `code_python`, approximate 1K–200K
-prompt targets, 128 requested generation tokens, temperature 0 and reasoning none.
-External TTFT includes HTTP/delivery overhead; processing throughput is a TTFT-based
-estimate, not native prefill throughput. Generation uses the official external
-first-to-last-content span; MTP acceptance is not measured by the table, although
-the report retains the Runtime's per-request cycles and acceptance. The
-installation includes the E11 and WP-V1 decode changes deployed after the
-2026-11-01 campaign; their paired measurements are in the
-[roadmap](performance-optimization-roadmap.md).
+The README's current figures use the [2026-12-05 oMLX External
+Benchmark](../artifacts/omlx-external-benchmark-20261205/report.md) against
+Flash-1017 Production (`ds41f-mlx==0.23.0` from `071ee4e`, MLX / mlx-metal
+`0.33.0.dev20261205+f581aec`, five oMLX overlays, E11 `DecodePipeline(8)`,
+identity `25a5352e…`): single requests, `code_python`, approximate 1K–200K prompt
+targets, 128 requested generation tokens, temperature 0 and reasoning none.
+External TTFT includes HTTP/delivery overhead; processing throughput is a
+TTFT-based estimate, not native prefill throughput. Generation uses the official
+external first-to-last-content span; MTP acceptance is not measured by the table,
+although the report retains the Runtime's per-request cycles and acceptance.
 
-The [2026-11-01 campaign](../artifacts/omlx-external-benchmark/report.md) remains
-the historical record under the same client and settings. The [2026-11-30
-measured baseline](performance-baseline-20261130/README.md) records the earlier
-installed payload at 2K–200K with 512-token generations, cold/warm/continuation
-requests, Runtime phases and MTP acceptance.
+The [2026-12-03 campaign](../artifacts/omlx-external-benchmark-20261203/report.md)
+remains the previous record under the same client and settings: cold TTFT
++0.1–+3.4 %, generation −25.3–+3.3 % (median −8.0 %) and end-to-end −0.1–+6.0 %
+against it. That is a single-observation comparison, not a paired A/B; the 8K
+generation row is a low single observation and three diagnostic cold 8K repeats on
+the same process measured 33.7–36.1 tok/s. The 2026-12-03 campaign had reported
+the E11/WP-V1 decode changes as +5.2–36.7 % generation against the
+[2026-11-01 campaign](../artifacts/omlx-external-benchmark/report.md), which
+remains the historical record. The [2026-11-30 measured
+baseline](performance-baseline-20261130/README.md) records the earlier installed
+payload at 2K–200K with 512-token generations, cold/warm/continuation requests,
+Runtime phases and MTP acceptance.
 
 The earlier [2026-10-16 ordinary MTP benchmark](public-performance.md) records the
 then-current native default on M3 Ultra / 512 GB: 8K, 32K and 256K cold prompts plus
