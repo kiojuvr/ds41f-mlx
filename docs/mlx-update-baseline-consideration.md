@@ -208,17 +208,18 @@ case is the materially lower-noise performance signal; selecting a different
 primary metric or a paired-median interval is a **policy change** (the adoption
 policy lives in the edition), not a measurement detail.
 
-**2026-12-05 policy decision (H2):** 3–5 % effects have adoption value, so the
-primary workload moves to **32K** with 8K and 128K as reference, and the bridge
-requires **5 alternating pairs with a paired 95 % bootstrap CI**. Adoption needs
-the paired median to exceed `max(1 %, 2 x control spread)` **and** the CI lower
-bound to exceed 0. The edition is `flash-1017-sem-v2` (SHA-256
-`47a7d7e383625319fe73f9b41b2846d9f0087c16c7232acb59ae64749d2f62f6`); the
-official semantics, the 30 seams and the non-triggers are unchanged. The H1
-edition (`95ab49f9…`) stays preserved; the 2026-12-04 bridge remains the H1
-historical decision (`not_adopted`). The aggregator/checker/bridge protocol
-(10 runs, 32K primary, CI) is the next tooling step; the base MLX build and
-gates can proceed in parallel.
+**2026-12-05 policy decision (H3; H2 was an interim 5-pair draft):** 3–5 %
+effects have adoption value, so the primary workload is **32K** with 8K and 128K
+as reference. The bridge fixes **10 alternating pairs** and adopts on the
+**paired median ≥ 3 %** and the **95 % bootstrap CI lower bound > 0**, with the
+TTFT/peak guardrails. The control range is descriptive, not a threshold; the
+max−min rule is retired because the range grows with the number of runs. The
+edition is `flash-1017-sem-v3` (SHA-256
+`0d298fa9d1d8d6f88e9fe7b37cf1ec8e5c17ab48f7f129203694716bfecb9a15`); the
+official semantics, the 30 seams and the non-triggers are unchanged. H1 and H2
+stay preserved; the 2026-12-04 bridge remains the H1 historical decision
+(`not_adopted`). The 32K/10-pair/CI rule must be wired through the aggregator and
+the adoption checker, and pass end-to-end against a ledger, before the MLX A/B.
 
 1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K
    cannot be adopted on the 8K primary metric alone with three pairs.** The next

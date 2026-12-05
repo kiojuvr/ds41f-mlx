@@ -29,19 +29,30 @@ estimate. It cannot be made smaller by adding repetitions.
    rather than silently averaged.
 3. **Generated token sequence**: the full `canonical_generated`, the MTP
    proposal/acceptance counts and the computed acceptance rate are recorded.
-   Pairs 7–10 are run with a fixed request seed (`20261205`); their two runs
-   test whether the server reproduces the same token sequence and whether the
-   pair difference shrinks when the sequence is controlled. Pairs 1–6 keep the
-   ordinary stochastic default.
+   Four pairs use a fixed request seed (`20261205`); their two runs test whether
+   the server reproduces the same token sequence and whether the pair difference
+   shrinks when the sequence is controlled. The other six pairs keep the ordinary
+   stochastic default.
 
 ## 3. A/A design
 
 - 10 pairs (20 runs) of the **same production wheel**, AB/BA positions within a
   pair; the pair difference is the A/A noise at the decision workload.
-- The pairs' two runs are consecutive, with the fixed cooldown; the case order
-  is balanced by pair.
+- The pairs' two runs are consecutive, with the fixed cooldown.
+- Allocation (order and seed are not confounded):
+
+| pair | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| order | 8K-first | 8K-first | 8K-first | 8K-first | 8K-first | 32K-first | 32K-first | 32K-first | 32K-first | 32K-first |
+| seed | — | fixed | — | fixed | — | — | fixed | — | fixed | — |
+
+  Two seeded pairs per order; two seeded pairs in each half (pairs 2,4 and 7,9).
 - The study is one-shot: no runs are added or dropped after inspecting the
   results. The analysis is fixed below.
+- The harness mirrors `tools/bench_public_mtp.py`: `config()` and `inspect()`
+  run before the `ds41f_mlx.serving` imports. A single smoke run must complete
+  before the 20-run study; the failed 2026-12-05 attempt (six runs stopped at
+  `inspect()`: `non-installed executable origin: transformers`) is discarded.
 
 ## 4. Predeclared analysis and decision rule
 
@@ -49,20 +60,30 @@ estimate. It cannot be made smaller by adding repetitions.
 - Statistic: the median of the pair differences and a 95 % bootstrap CI
   (10 000 resamples, fixed seed). The A/A stability is the CI width and the
   within/between-pair variance, not the range.
-- The main-test adoption rule (to be fixed in H3 with the study's N):
-  the candidate's paired median **≥ 3 %** and the **95 % CI lower bound > 0**,
-  with the TTFT/peak guardrails and no invariant seam failure. The control
-  spread is reported as a descriptive noise measure; it is not the threshold.
-- The study's 10-pair A/A CI determines whether 5 pairs or 10 pairs are the
-  final N. The N is fixed before the main test; the candidate data are not used
-  to choose it.
+- The main-test adoption rule is fixed now, before seeing any A/A or candidate
+  data: **10 pairs**, the candidate's paired median **≥ 3 %** and the **95 % CI
+  lower bound > 0**, with the TTFT/peak guardrails and no invariant seam
+  failure. The control spread is reported as a descriptive noise measure; it is
+  not the threshold. Five-pair bootstrap CIs are too unstable for this
+  decision, so the number of pairs is not chosen from the A/A.
+- The study's 10-pair A/A CI is reported as a stability measure (how well the
+  bridge protocol resolves the predeclared 3 % effect), not as a selector of N.
+- The H3 edition (`flash-1017-sem-v3`) records this rule: 32K primary, 8K/128K
+  reference, 10 pairs, paired median + 95 % bootstrap CI, median ≥ 3 %, CI
+  lower > 0, control spread descriptive.
 - If the thermal/power or token-sequence analysis shows a systematic factor,
   the bridge protocol is changed **before** the main test (order balance,
   cooldown, seed policy), not after seeing the candidate.
 
-## 5. Runs
+## 5. Smoke first
 
-`tools/run_variance_study.py` writes the design, then invokes
-`tools/measure_variance.py` 20 times (fresh process per run) and
-`tools/analyze_variance.py`. Raw runs and the design stay under
-`.deploy/variance-<date>/`; the analysis is the evidence for the H3 revision.
+1. One smoke run: `measure_variance.py` completes 8K and 32K cold with
+   `cached_tokens == 0` and the serving imports after `inspect()`.
+2. Only then `tools/run_variance_study.py` writes the design and invokes
+   `measure_variance.py` 20 times (fresh process per run), followed by
+   `tools/analyze_variance.py`. Raw runs and the design stay under
+   `.deploy/variance-<date>/`; the analysis is the evidence for the H3 revision.
+
+The MLX candidate build and semantic gates can proceed on a separate host; they
+must not run on the measurement host during the A/A, because CPU/compiler load
+would contaminate the thermal and order analysis.

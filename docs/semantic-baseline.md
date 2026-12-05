@@ -441,10 +441,13 @@ full 1017 source proofs, and does not authorize tolerance widening or an
 execution-derived oracle.
 
 
-## Edition v2 — 32K primary adoption policy (2026-12-05)
+## Edition v3 — 32K primary, 10-pair adoption policy (2026-12-05)
 
-`flash-1017-sem-v2` (SHA-256 `47a7d7e383625319fe73f9b41b2846d9f0087c16c7232acb59ae64749d2f62f6`)
-supersedes `flash-1017-sem-v1` (`95ab49f9…`) for the adoption policy only. The
-official semantics, the 30 required seams, tolerances, non-triggers and
-authorities are unchanged. The performance decision moves to the 32K workload
-with 8K/128K reference, 5 alternating pairs and a paired 95 % bootstrap CI.
+`flash-1017-sem-v3` (SHA-256 `0d298fa9d1d8d6f88e9fe7b37cf1ec8e5c17ab48f7f129203694716bfecb9a15`)
+supersedes `flash-1017-sem-v2` (`47a7d7e3…`, an interim 5-pair draft) and
+`flash-1017-sem-v1` (`95ab49f9…`) for the adoption policy only. The official
+semantics, the 30 required seams, tolerances, non-triggers and authorities are
+unchanged. The performance decision moves to the 32K workload with 8K/128K
+reference, **10 alternating pairs**, paired median ≥ 3 % and 95 % bootstrap CI
+lower bound > 0. The control range is a descriptive noise measure, not a
+threshold.

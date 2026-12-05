@@ -44,11 +44,12 @@ def main() -> int:
     import mlx.core as mx
     import ds41f_mlx
     from ds41f_mlx.mtp_identity import config, inspect
-    from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
-    from ds41f_mlx.serving.server import create_app, load_v41_tokenizer, prepare_request
 
     cfg = config(profile='mtp-serving-v1')
+    # Match the canonical launch: admission precedes imports of the serving engine.
     identity = inspect(cfg)
+    from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
+    from ds41f_mlx.serving.server import create_app, load_v41_tokenizer, prepare_request
     load_started = time.perf_counter()
     backend = ProductionMTPBackend(runtime_config=cfg)
     backend.dependency_identity = identity['identity_sha256']

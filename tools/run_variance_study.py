@@ -29,12 +29,13 @@ def main() -> int:
     parser.add_argument('--cooldown', type=float, default=30.0)
     parser.add_argument('--python', default='/Volumes/SDXC-512/ds41f-1017/bin/python')
     parser.add_argument('--seed', type=int, default=20261205)
-    parser.add_argument('--seed-from-pair', type=int, default=7)
+    parser.add_argument('--seed-pairs', default='2,4,7,9')
     args = parser.parse_args()
 
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     log = (output / 'study.log').open('a')
+    seed_pairs = {int(item) for item in args.seed_pairs.split(',') if item.strip()}
     design = {
         'schema': 'ds41f.measurement-variance-design.v1',
         'created_utc': datetime.now(timezone.utc).isoformat(),
@@ -42,11 +43,15 @@ def main() -> int:
         'python': args.python,
         'pairs': args.pairs,
         'cooldown_s': args.cooldown,
-        'order': '5 pairs 8K-first, 5 pairs 32K-first',
-        'seed_pairs': f'pairs {args.seed_from_pair}-{args.pairs} seed {args.seed}',
+        'order': 'pairs 1-5 8K-first; pairs 6-10 32K-first',
+        'seed': args.seed,
+        'seed_pairs': sorted(seed_pairs),
+        'seed_allocation': '2 seeded pairs per order; 2 in each half',
+        'n_pairs_fixed': 10,
         'predeclared': {
             'statistic': 'paired median of within-pair rates; 95% bootstrap CI',
             'decision': 'median >= 3% and CI low > 0 (main test)',
+            'n_pairs': 10,
             'control_spread': 'descriptive noise, not a threshold',
             'analysis': 'tools/analyze_variance.py',
             'stopping': 'fixed 10 pairs; failures recorded, not replaced',
@@ -61,7 +66,7 @@ def main() -> int:
     previous_end = None
     for pair in range(1, args.pairs + 1):
         order = '8k32k' if pair <= args.pairs // 2 else '32k8k'
-        seed = args.seed if pair >= args.seed_from_pair else None
+        seed = args.seed if pair in seed_pairs else None
         for position in (1, 2):
             run_index = 2 * (pair - 1) + position
             measured = output / f'run-{run_index:02d}-p{pair}-pos{position}.json'
