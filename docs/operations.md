@@ -57,6 +57,19 @@ models and a Chat request, then restored the file mode and verified the content
 hash. The ds41f-only rollback archive is retained at
 `/Volumes/SDXC-512/ds41f-1017-capacity-freeze-rollback-20261203T003817Z/`, and
 the Runtime is left running on `127.0.0.1:8000` with 0 pipeline failures.
+The authorized **MLX main-HEAD promotion** then installed Runtime source
+**`071ee4e`** on MLX / mlx-metal **`0.33.0.dev20261205+f581aec`**, built from
+upstream `f581aec` (the `v0.32.5` tag `cfc675e9` is an ancestor), with the same
+oMLX 0.7.0 + five overlays, the unchanged mlx-lm pin and a same-source rebuilt
+GLM native extension; ds41f wheel **`2c00bb1d`**, manifest **`960919ff`** and
+identity **`25a5352e…`**. The promotion gate was the 30/30-seam H5 conformance
+receipt and the 8K/32K cold smoke. After promotion the installed interpreter
+admission passes, `/health` reports the adopted dependency identity and native
+GLM, and a real Chat request returned 200 with decode-pipeline counters 240
+blocks / 30 attempts / 0 failures. The previous production venv is retained at
+`/Volumes/SDXC-512/ds41f-1017-mlx0322-rollback-20261205T034928Z/` (16,441
+files), and the Runtime is left running on `127.0.0.1:8000`; see the
+[promotion report](../artifacts/production-mlx0325-20261205T035222Z/report.md).
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.

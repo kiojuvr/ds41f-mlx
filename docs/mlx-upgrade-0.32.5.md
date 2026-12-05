@@ -309,3 +309,17 @@ The ledger bridge stays `measured` as the 2026-12-04 H1 historical record,
 validated against the preserved v1 edition. The new current arm is
 `prod-2026-12-05-mlx0325`; the previous current arm is retired and retained.
 `tools/check_semantic_edition.py --previous-ledger` passes the adoption diff.
+
+### Production promotion
+
+The gated venv was promoted to `/Volumes/SDXC-512/ds41f-1017` on 2026-12-05: the
+previous production venv was moved to
+`/Volumes/SDXC-512/ds41f-1017-mlx0322-rollback-20261205T034928Z/` (16,441 files)
+and the candidate venv copied into place with its console-script shebangs
+rewritten. Installed admission passes with identity `25a5352e…`, `/health`
+reports ready with `glm_profile: native` and the installed 8-layer decode
+pipeline, and one real Chat request returned 200 (`"MLX_OK"`, 11/3 tokens) with
+pipeline counters 240 blocks / 30 attempts / 0 failures. The Runtime is left
+running on `127.0.0.1:8000`; the [promotion
+report](../artifacts/production-mlx0325-20261205T035222Z/report.md) records the
+rollback procedure.
