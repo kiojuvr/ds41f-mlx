@@ -441,13 +441,12 @@ full 1017 source proofs, and does not authorize tolerance widening or an
 execution-derived oracle.
 
 
-## Edition v4 — upstream-evidence adoption policy (2026-12-05)
+## Edition v5 — upstream-tracking acceptance policy (2026-12-05)
 
-`flash-1017-sem-v4` (SHA-256 `8a80d9e159150af960a93de8ad511e61c748d61b5314c38d50a8bbbeb7c8a97f`)
-supersedes the H1–H3 editions for the adoption policy only. The official
-semantics, the 30 required seams, tolerances, non-triggers and authorities are
-unchanged. Upstream PR/commit benchmarks are the primary performance evidence;
-local acceptance adds the correctness/execution gates, an M3-Ultra and
-ds41f-mlx applicability review, and one 8K/32K smoke run. The full 5-pair 32K
-bridge is reserved for platform/version updates, changes without upstream
-performance evidence, and contested or high-risk changes.
+`flash-1017-sem-v5` (SHA-256 `0be2c75044beefbe406fe1c50342a40d75e95ebacd311b366aabd0704ba01f50`)
+supersedes H1–H4 for the adoption policy only. Official semantics, 30 seams,
+tolerances and non-triggers are unchanged. Following the latest upstream is a
+legitimate adoption reason; performance proof is not a normal condition and
+missing performance evidence is not a rejection. Verification is proportional
+per change and comprehensive on the final combined configuration; one smoke run
+checks for obvious anomalies; the full bridge is a diagnostic only.

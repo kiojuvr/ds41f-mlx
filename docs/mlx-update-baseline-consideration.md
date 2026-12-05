@@ -208,18 +208,18 @@ case is the materially lower-noise performance signal; selecting a different
 primary metric or a paired-median interval is a **policy change** (the adoption
 policy lives in the edition), not a measurement detail.
 
-**2026-12-05 policy decision (H4 — upstream-evidence adoption):** upstream
-PR/commit benchmarks are the primary performance evidence; ds41f-mlx does not
-repeat them. Local acceptance is (a) the correctness/execution gates, (b) an
-applicability review for M3 Ultra and the ds41f-mlx path, and (c) one 8K/32K
-smoke run with the install record and a large-regression guardrail. The full
-5-pair 32K bridge is reserved for platform/version updates, changes without
-upstream performance evidence, and contested or high-risk changes. The edition
-is `flash-1017-sem-v4` (SHA-256
-`8a80d9e159150af960a93de8ad511e61c748d61b5314c38d50a8bbbeb7c8a97f`); the
-official semantics, the 30 seams and the non-triggers are unchanged. H1–H3 stay
-preserved; the 2026-12-04 bridge remains the H1 historical decision
-(`not_adopted`).
+**2026-12-05 policy decision (H5 — upstream tracking):** following the latest
+upstream is a legitimate adoption reason. A performance proof is not a normal
+adoption condition, and missing performance evidence is not a rejection reason.
+Per-change verification is proportional to the impact; the final combined
+configuration runs the comprehensive semantic/execution verification (1017 MTP,
+index, conformance, identity, wheel/install record, 30 seams). The local smoke
+(one 8K/32K run) looks only for obvious anomalies; percent-level differences
+are recorded. The full bridge is a diagnostic tool for a specific question or
+anomaly, not an adoption condition. The edition is `flash-1017-sem-v5` (SHA-256
+`0be2c75044beefbe406fe1c50342a40d75e95ebacd311b366aabd0704ba01f50`); the
+official semantics and non-triggers are unchanged. H1–H4 stay preserved; the
+2026-12-04 bridge remains the H1 historical decision (`not_adopted`).
 the adoption checker, and pass end-to-end against a ledger, before the MLX A/B.
 
 1. **Under the 2026-12-04 design, a platform effect smaller than ~15 % at 8K

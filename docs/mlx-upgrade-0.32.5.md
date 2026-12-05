@@ -76,14 +76,17 @@ are therefore not in the base.
 **Dependency: the warm-up A/A noise re-baseline is complete (2026-12-05).** The
 measured 8K A spread was 8.375 % (minimum effect 16.750 %) with a same-code
 paired median of −4.189 %; the warm-up did not lower the 8K run-to-run noise.
-The 32K case's 2.24 % minimum effect is the lower-noise signal. The policy
-decision is now **H4 — upstream-evidence adoption** (`flash-1017-sem-v4`,
-`8a80d9e1…`): upstream PR/commit benchmarks are the primary performance
-evidence; ds41f-mlx verifies (a) the correctness/execution gates, (b) whether the
-changed path applies to M3 Ultra and the ds41f-mlx MTP path, and (c) one 8K/32K
-smoke run with the install record. The full 5-pair 32K bridge is only for the
-platform/version update, changes without upstream evidence, and contested or
-high-risk changes.
+The 32K case's 2.24 % minimum effect is the lower-noise signal. The policy is
+now **H5 — upstream tracking** (`flash-1017-sem-v5`, `0be2c750…`). Following the
+latest upstream is the adoption reason; a performance proof is not a normal
+condition and missing performance evidence is not a rejection. Per-change checks
+are proportional to the impact; the final combined configuration runs the
+comprehensive verification (1017 MTP, index, conformance, identity,
+wheel/install record, 30 seams). One smoke run (8K/32K) looks only for obvious
+anomalies; a few-percent difference is recorded. The full bridge is a diagnostic
+for a specific question or anomaly, not an adoption requirement. Unmerged
+performance PRs whose local measurement cost is not justified are left to an
+upstream merge.
 
 1. Clone `ml-explore/mlx` at `f581aec…`; verify the commit; record the source
    export and the PR head SHAs. Check the `bit-exact-kernels` overlay against the

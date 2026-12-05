@@ -112,3 +112,27 @@ The every-change bridge is retired. The acceptance path is:
 
 The A/A variance study remains a one-time calibration of the smoke/exception
 noise; it does not gate every change.
+
+
+## H5 — upstream tracking and proportional verification (2026-12-05)
+
+This supersedes the H4 acceptance wording.
+
+- **Adoption reason:** following the latest upstream is legitimate by itself.
+  A performance improvement proof is not a normal adoption condition, and
+  missing performance evidence is not a rejection reason.
+- **Verification:** per change, run the checks proportional to the impact (the
+  touched subsystem, official semantics, execution identity). The **final
+  combined configuration** runs the comprehensive verification: the 1017 MTP
+  gate, index, conformance, execution identity, wheel/install record and the 30
+  seams.
+- **Smoke:** one 8K/32K cold run with the warm-up and install record. It looks
+  only for obvious anomalies: non-completion, OOM/crash, abnormal peak memory, a
+  severe slowdown, or MTP/cache malfunction. Percent-level differences are
+  recorded, not judged.
+- **Performance measurement is diagnostic:** the full bridge is run only to
+  answer a specific question or anomaly, never as an adoption condition.
+- **Unmerged performance PRs:** if the local measurement cost is not justified,
+  wait for the upstream merge instead of maintaining a local patch.
+- **Foundation growth:** extend the acceptance tooling only when an actual
+  change requires it.
