@@ -26,12 +26,22 @@ def _extract_all_overlays(root: Path) -> None:
 
 
 def test_decode_fused_overlay_receipt_and_chain(tmp_path):
-    assert OVERLAYS[-1] == 'decode-fused'
-    _extract_all_overlays(tmp_path)
-    receipt = json.loads((SOURCES / 'decode-fused.json').read_text())
-    assert _sha256(SOURCES / 'decode-fused.patch') == receipt['patch_sha256']
-    for rel, entry in receipt['files'].items():
-        assert _sha256(tmp_path / rel) == entry['after'], rel
+    assert 'decode-fused' in OVERLAYS
+    with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
+        archive.extractall(tmp_path, filter='data')
+    for label in OVERLAYS:
+        patch = SOURCES / f'{label}.patch'
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        if label == 'decode-fused':
+            receipt = json.loads((SOURCES / 'decode-fused.json').read_text())
+            assert _sha256(patch) == receipt['patch_sha256']
+            for rel, entry in receipt['files'].items():
+                assert _sha256(tmp_path / rel) == entry['after'], rel
 
 
 def test_decode_fused_primitives_block_parity_and_verify_bit_invariance(tmp_path):

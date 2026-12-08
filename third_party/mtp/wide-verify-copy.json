@@ -1,0 +1,54 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "wide-verify-copy",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/mlx_lm_mtp/context_copy.py",
+      "omlx/patches/mlx_lm_mtp/batch_generator.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut and decode-fused",
+  "scope": "Extend fused bit-exact decode/verify (decode_moe.py, decode_layer.py, decode_fused.py, engram.py) from MAX_BATCH=8 to MAX_BATCH=16 with vectorized float4, KS==1 fast-path, runtime-nb fp8_mma8 / fp8_mma16 kernels (eliminating per-width Metal shader recompiles and accelerating all MXFP8 projections across R=1..16 bit-exactly), single-dispatch NB=9..16 MoE, and adaptive 7 -> 15 consumed-source context-copy drafts in context_copy.py / batch_generator.py / mtp.py while preserving consumed-frontier authority, image_token_id exclusion, and 2-arg propose() compatibility.",
+  "patch_sha256": "0057f046dba35ffd271346d7d4bcaf34943dc8ad06b5f8bfda5795a45392b7c7",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_moe.py": {
+      "before": "2a027ca9f78ce82fba668c210433ef142bcac78a1578226dca6ba84ff400cbef",
+      "after": "3c88ed2e4d31063f5150af76728103f0e35b85e4ffa6752cb6e83a65ba09e14c"
+    },
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": "48b8304543b8d7ecad1f4bb5fd1bb54da83628b1776a5f8f42b4e128a49a5cdb",
+      "after": "dce42a4c2fc9762b5129479622e045d7b4bc641c922f33043571a795c14d311b"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "5dd1aed4e78e2eb73109068ab2aca2f92c674b9c80589366c53cec491a5e22a1",
+      "after": "26985dc32e773fe77ae703aba782327be8f8a842d478ea0231b4d5539c825de4"
+    },
+    "omlx/patches/deepseek_v41/engram.py": {
+      "before": "8f485a1b1f92b5c30e2ba1fa5c7c9a2548fba0e784a23c0c2be9930081419df4",
+      "after": "56ebdca6e641ada48c6f0d7c0e14122c3f763e78943f80b4b213b1ecc6415d43"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "590635c8850f2504b56d2617d7374e2ce9003596eece8329ad1de4ad8165401f",
+      "after": "97c358f43287d8e4b5eb0437a6e59b4ff0bf59de371aca34d499c3ad6a499e2d"
+    },
+    "omlx/patches/mlx_lm_mtp/context_copy.py": {
+      "before": "3382655b390b386dd46afe1552a1762b6c4f3997027b9437610185901781b36d",
+      "after": "66023793abdb3cd6f156a2b8c771dd3efa8b7b1228661390608aad03cb948462"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "f9c65fba46e8a044a3e45df3a627b005b80c896863842f2cb5f79d253aa5f908",
+      "after": "d2b0d61103d81ee875346d58915fe9bde174d3837655f705999e4ec7a803f3b9"
+    }
+  },
+  "adaptations": [
+    "Optimize fp8_mma8 and add fp8_mma16 (128-bit float4 loads, branchless select mask, KS==1 direct tile write, runtime nb parameter) in decode_moe.py; single weight load across two 8-col MMA tiles reusing one red[KS*64] scratch, bit-exact across NB=1..16.",
+    "Add _UP_NB_WIDE_MMA and _DOWN_S_NB_MMA16 in decode_moe.py for single-dispatch NB=9..16 MoE (row-block-major routed fp4_rows + fp8_mma16 shared experts), with safe 8-row chunking fallback for mma=False / affine.",
+    "Add runtime-nb gemv_fp8_mma16, wqb_rope_mma16, woa_mma16 in decode_layer.py / decode_fused.py, raise MAX_BATCH=16, and enable _omlx_verify_exact_all_mma across decode_block and decode_block_verify in DSparkMixin.configure_mtp for R=1..16 bit-exact invariance.",
+    "Raise Engram _ROWWISE_ROWS=16 with 8-row chunking of mxfp8_gemv_each in engram.py for bit-exact R=1..16 invariance.",
+    "Add adaptive 7 -> 15 propose_wide() and 2-arg-compatible observe(accepted, drafted=None) in context_copy.py, preserving consumed-frontier authority, image_token_id exclusion, and resident_bytes().",
+    "Wire _omlx_copy_max_depth = min(decode_fused.MAX_BATCH - 1, head.MAX_ROWS - 1) (=15) in DSparkMixin.configure_mtp and pad depth_drafted/depth_accepted to max(state.depth, k) in batch_generator.py."
+  ]
+}
