@@ -1,0 +1,63 @@
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -31,6 +31,10 @@
+ """
+ 
+ 
++MAX_DIRECT_ROWS = 12
++MAX_ROWS = 17
++
++
+ @cache
+ def _kernel():
+     return mx.fast.metal_kernel(
+@@ -41,25 +45,39 @@
+     )
+ 
+ 
++def _launch(x_fp32, weight, rows, width, nq, out_shape):
++    lanes = 16
++    return _kernel()(
++        inputs=[x_fp32, weight],
++        template=[("N", rows), ("K", width), ("KL", lanes), ("NQ", nq)],
++        grid=(((rows * lanes + 63) // 64) * 64, 1, 1),
++        threadgroup=(64, 1, 1),
++        output_shapes=[out_shape],
++        output_dtypes=[mx.float32],
++    )[0]
++
++
+ def project_logits(x, weight):
+     """Keep the full logits contract for prefill and multi-token verification."""
+     rows, width = weight.shape
++    nq = x.size // width
+     if (
+         weight.dtype != mx.bfloat16
+         or x.shape[-1] != width
+-        or not 1 <= x.size // width <= 5
++        or not 1 <= nq <= MAX_ROWS
+         or width % 4
+         or width < 256
+         or rows < 4096
+         or mx.default_device() == mx.cpu
+     ):
+         return x.astype(mx.float32) @ weight.astype(mx.float32).T
+-    lanes = 16
+-    return _kernel()(
+-        inputs=[x.astype(mx.float32), weight],
+-        template=[("N", rows), ("K", width), ("KL", lanes), ("NQ", x.size // width)],
+-        grid=(((rows * lanes + 63) // 64) * 64, 1, 1),
+-        threadgroup=(64, 1, 1),
+-        output_shapes=[(*x.shape[:-1], rows)],
+-        output_dtypes=[mx.float32],
+-    )[0]
++    x_fp32 = x.astype(mx.float32)
++    if nq <= MAX_DIRECT_ROWS:
++        return _launch(x_fp32, weight, rows, width, nq, (*x.shape[:-1], rows))
++    # Avoid register spilling above 12 rows while preserving bit-exact per-row
++    # accumulation identical to NQ=1 across wide verify spans (13..17 rows).
++    x_flat = x_fp32.reshape(nq, width)
++    half = (nq + 1) // 2
++    first = _launch(x_flat[:half], weight, rows, width, half, (half, rows))
++    second = _launch(x_flat[half:], weight, rows, width, nq - half, (nq - half, rows))
++    return mx.concatenate([first, second], axis=0).reshape(*x.shape[:-1], rows)

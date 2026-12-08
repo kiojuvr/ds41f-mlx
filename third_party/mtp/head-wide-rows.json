@@ -1,0 +1,19 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "head-wide-rows",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy and head-weight-once",
+  "scope": "Extend BF16 weight-once vocabulary head applicability from 1..5 rows to 1..17 rows (direct single-kernel launch for 1..12 rows; two bit-exact chunks of <=9 rows for 13..17 rows to avoid Apple GPU register spilling). Preserves 1..5 rows byte-exact with head-weight-once and bit-exact row independence against NQ=1 across all 1..17 rows.",
+  "patch_sha256": "717bcb0e394d50d3eb59e4aad658d9850e3cf0a861381cb397cfc527863a2255",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "e53419fbe4507e3406f4474bcaa9e87b248b87833f75de2c60a46e109c7ed944",
+      "after": "291f823d728f881585e318f64e16b17862c24f6f63f0e4ba81bd1e57470c1e12"
+    }
+  },
+  "retained": [
+    "1 <= rows <= 5 exact single-kernel execution and Metal kernel name v41_bf16_head_fp32_output",
+    "BF16 weight, x.shape[-1]==width, width%4==0, width>=256, rows>=4096 and GPU guards",
+    "x.astype(float32) @ weight.astype(float32).T fallback for rows == 0, rows > 17, or non-matching inputs",
+    "bit-identical per-row FP32 accumulation matching NQ=1 for every row in 1..17"
+  ]
+}

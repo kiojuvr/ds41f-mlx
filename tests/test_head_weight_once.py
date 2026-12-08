@@ -41,7 +41,7 @@ def load_head(name, root):
 
 @pytest.fixture(scope='module')
 def heads(tmp_path_factory):
-    assert OVERLAYS[-1] == LABEL, 'head-weight-once must be the last overlay'
+    assert LABEL in OVERLAYS, 'head-weight-once must be in OVERLAYS'
     authority = json.loads((SOURCES / f'{LABEL}.json').read_text())
     before = authority['files']['omlx/patches/deepseek_v41/head.py']['before']
     spec = json.loads((SOURCES / 'sources.json').read_text())['sources']['omlx']

@@ -1,0 +1,23 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-confidence-cut",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once and head-wide-rows",
+  "scope": "Wire official DSpark ConfidenceHead into _dspark_next_drafts and _run_verify_cycle_chain as an opt-in, deterministic, causally predictable (F_{j-1}-adapted) verify-width cutoff. Default configure_mtp(enabled, depth) retains AcceptanceDepthController unchanged; callers opt in via configure_mtp(..., confidence_threshold=..., confidence_min_depth=...).",
+  "patch_sha256": "574826442479e9dc1de08e71873a2eeac5f5715b2a4863fd5b06107327777e38",
+  "files": {
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "5c6d10bdc1eb646835866d2b09201fef2481b7cd1950f1592d42490142d5514f",
+      "after": "041a844ae69b786010b4b3472eeed6864764943698a6da64663341fd7940a304"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "f2440e98ec97ce7e373b8edf4298d44d3459de344f516ed0eefab3e68d7cf22e",
+      "after": "f9c65fba46e8a044a3e45df3a627b005b80c896863842f2cb5f79d253aa5f908"
+    }
+  },
+  "retained": [
+    "Official ConfidenceHead(h, markov(previous)) checkpoint weights and FP32 projection unchanged",
+    "Default AcceptanceDepthController behavior unchanged when confidence_threshold is None",
+    "Non-blocking draft_next() via mx.async_eval(state.drafts, state.draft_cut_k)",
+    "ContextCopy cycles bypass draft_cut_k cleanly and verify full copied block"
+  ]
+}

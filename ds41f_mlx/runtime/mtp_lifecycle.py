@@ -29,6 +29,10 @@ from ds41f_mlx.runtime.omlx_core import DEFAULT_OMLX
 from ds41f_mlx.runtime.omlx_decode import OMLXDecodeConfig
 
 
+DSPARK_CONFIDENCE_THRESHOLD: float | None = 0.45
+DSPARK_CONFIDENCE_MIN_DEPTH: int = 1
+
+
 class MTPLifecycleError(RuntimeError):
     """Unsupported or incoherent MTP lifecycle state."""
 
@@ -285,7 +289,7 @@ def canonical_quiesce_native_singleton(
         raise MTPLifecycleError(f"unsupported target/history relation target={target_frontier} history={h_frontier} queue={len(queue)}")
 
     # Clear transient singleton scheduler state without interpreting it as idle authority.
-    for name in ("queue", "drafts", "next_main", "rollback_stash", "_rollback_stash", "anchor", "uid", "context_copy", "copy_drafts"):
+    for name in ("queue", "drafts", "draft_cut_k", "next_main", "rollback_stash", "_rollback_stash", "anchor", "uid", "context_copy", "copy_drafts"):
         if hasattr(mtp_state, name):
             try:
                 val = [] if name == "queue" else None
@@ -599,8 +603,17 @@ class OMLXMTPGenerationSession:
                 'mtp_validate_committed_context', 'mtp_take_committed_context', 'mtp_install_committed_context')):
             raise MTPLifecycleError('guarded MTP requires native committed-context ownership hooks')
         if hasattr(self.language_model, "configure_mtp"):
-            depth = int(getattr(getattr(self.language_model, "_config", object()), "n_mtp_layers", 5) or 5)
-            self.language_model.configure_mtp(True, depth)
+            cfg = getattr(self.language_model, "_config", object())
+            depth = int(getattr(cfg, "dspark_block_size", 0) or getattr(cfg, "n_mtp_layers", 5) or 5)
+            try:
+                self.language_model.configure_mtp(
+                    True,
+                    depth,
+                    confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                    confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                )
+            except TypeError:
+                self.language_model.configure_mtp(True, depth)
         self.sampler = self.sampler or (lambda logits: self.mx.argmax(logits, axis=-1))
         ids = np.asarray(self.initial_token_ids, dtype=np.int64).reshape(1, -1)
         self.prefix_tokens = [int(x) for x in ids[0].tolist()]

@@ -1,0 +1,180 @@
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -31,6 +31,17 @@
+         return False
+ 
+ 
++class ConfidenceDepthController(AcceptanceDepthController):
++    """Keep full DSpark draft width so ConfidenceHead sets exact verify width.
++
++    Decisions depend strictly on official checkpoint ConfidenceHead logits
++    (deterministic, never wall-clock time).
++    """
++
++    def observe(self, used, accepted, cycle_ms, time_sample=True):
++        self.cur = self.max_depth
++
++
+ class DSparkMixin:
+     _omlx_mtp_multi_request = True
+ 
+@@ -42,7 +53,14 @@
+     def args(self):
+         return self._config
+ 
+-    def configure_mtp(self, enabled, depth=5):
++    def configure_mtp(
++        self,
++        enabled,
++        depth=5,
++        *,
++        confidence_threshold=None,
++        confidence_min_depth=1,
++    ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+         self._omlx_mtp_decode_enabled = bool(enabled)
+@@ -52,8 +70,14 @@
+         self._omlx_mtp_rowwise_unsupported = True
+         self._omlx_mtp_independent_verify = True
+         self._omlx_mtp_depth = max(1, min(depth, self._config.dspark_block_size))
++        self._omlx_dspark_confidence_threshold = (
++            None if confidence_threshold is None else float(confidence_threshold)
++        )
++        self._omlx_dspark_confidence_min_depth = max(0, int(confidence_min_depth))
+ 
+     def make_mtp_depth_controller(self, depth):
++        if getattr(self, "_omlx_dspark_confidence_threshold", None) is not None:
++            return ConfidenceDepthController(depth)
+         return AcceptanceDepthController(depth)
+ 
+     def make_mtp_cache(self):
+@@ -75,6 +99,12 @@
+     def dspark_markov(self, token_ids):
+         return self.mtp[-1].markov_head(token_ids)
+ 
++    def dspark_confidence(self, hidden, markov_embeddings):
++        head = getattr(self.mtp[-1], "confidence_head", None)
++        if head is None:
++            return None
++        return head(hidden, markov_embeddings)
++
+     def mtp_forward(
+         self, hidden, input_ids, cache=None, return_hidden=False, logits_keep=0
+     ):
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -774,6 +774,8 @@
+     native_proposed: int = 0
+     native_verified: int = 0
+     native_accepted: int = 0
++    confidence_cuts: int = 0
++    confidence_saved_rows: int = 0
+     cycles: int = 0  # number of verify cycles run
+     accepts: int = 0  # accepted draft tokens (depth-k: sum over positions)
+     rejects: int = 0  # cycles that ended in a rejection
+@@ -853,6 +855,7 @@
+     hist_offset: int = 0
+     context_copy: Optional[Any] = None
+     copy_drafts: bool = False
++    draft_cut_k: Optional[Any] = None
+     # A consumed priming context proves this request's hidden capture works.
+     head_history_primed: bool = False
+     # Sampler for draft tokens (lazily resolved). For stochastic target
+@@ -2910,6 +2913,7 @@
+         raise _MtpStepFallback("embedded DSpark host is unavailable")
+ 
+     state.copy_drafts = False
++    state.draft_cut_k = None
+     if depth is None:
+         depth = state.controller.cur if state.controller is not None else state.depth
+     depth = min(int(depth), int(getattr(host.args, "dspark_block_size", depth)))
+@@ -2923,7 +2927,7 @@
+         return
+ 
+     anchor = committed[-1:].reshape(1, 1)
+-    logits, _ = host.dspark_forward(
++    logits, hidden_dspark = host.dspark_forward(
+         hidden_rows,
+         anchor,
+         state.mtp_cache,
+@@ -2931,11 +2935,16 @@
+     )
+     state.hist_offset += n
+ 
++    conf_thr = getattr(host, "_omlx_dspark_confidence_threshold", None)
++    conf_fn = getattr(host, "dspark_confidence", None)
++    use_conf = conf_thr is not None and depth > 1 and callable(conf_fn)
++
+     sampler = _resolve_sampler(gen_batch)
+     procs = _proc_list(gen_batch)
+     draft_toks: List[Any] = []
+     draft_lps: List[Any] = []
+     draft_accept_lps: List[Any] = []
++    markov_embs: List[Any] = []
+     previous = anchor.reshape(1)
+ 
+     # Drafts are speculative — processor calls shape the draft
+@@ -2945,7 +2954,9 @@
+     snap = _snap_snapshotable(procs)
+ 
+     for idx in range(depth):
+-        bias, _ = host.dspark_markov(previous)
++        bias, embedding = host.dspark_markov(previous)
++        if use_conf:
++            markov_embs.append(embedding)
+         logits_2d = logits[:, idx, :] + bias
+         if procs is not None and prev_buf is not None:
+             prefix = mx.concatenate(
+@@ -2966,7 +2977,21 @@
+     state.draft_lps = draft_lps
+     state.draft_accept_lps = draft_accept_lps
+     state.stats.native_proposed += depth
+-    mx.async_eval(state.drafts)
++    if use_conf:
++        conf_logits = conf_fn(hidden_dspark, mx.stack(markov_embs, axis=1))
++        if conf_logits is not None:
++            min_k = max(
++                0, min(depth, int(getattr(host, "_omlx_dspark_confidence_min_depth", 1)))
++            )
++            keep = (mx.sigmoid(conf_logits[0]) >= float(conf_thr)).astype(mx.int32)
++            cut_k = mx.cumprod(keep).sum()
++            if min_k > 0:
++                cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
++            state.draft_cut_k = cut_k
++    if state.draft_cut_k is not None:
++        mx.async_eval(state.drafts, state.draft_cut_k)
++    else:
++        mx.async_eval(state.drafts)
+ 
+ 
+ def _chain_next_drafts(
+@@ -4063,6 +4088,20 @@
+     sampler = _resolve_sampler(gen_batch)
+     procs = _proc_list(gen_batch)
+     is_greedy = _is_greedy(gen_batch)
++    # Causally predictable ConfidenceHead verify-width cut (adapted to
++    # F_{j-1} via markov(previous), preserving exact greedy and stochastic
++    # target distributions). Read once at verify start after async draft eval.
++    if state.draft_cut_k is not None and not state.copy_drafts and verify_result is None:
++        full_k = int(state.drafts.shape[0])
++        cut_k = max(0, min(full_k, int(state.draft_cut_k.item())))
++        state.draft_cut_k = None
++        if cut_k < full_k:
++            state.drafts = state.drafts[:cut_k]
++            state.draft_lps = state.draft_lps[:cut_k]
++            if isinstance(state.draft_accept_lps, list):
++                state.draft_accept_lps = state.draft_accept_lps[:cut_k]
++            state.stats.confidence_cuts += 1
++            state.stats.confidence_saved_rows += full_k - cut_k
+     # Adaptive depth: the chain may have drafted fewer than state.depth
+     # tokens this cycle — the verify window follows the actual drafts.
+     k = int(state.drafts.shape[0])
+@@ -4313,6 +4352,7 @@
+ 
+     def draft_next():
+         state.copy_drafts = False
++        state.draft_cut_k = None
+         if terminal is not None:
+             host = _dspark_host(gen_batch.model)
+             if host is None:
