@@ -21,12 +21,14 @@ class ConsumingEOFProof:
     frontier: int
     native_frontier: int
     candidate_ids: tuple[int, ...]
-    response_snapshot: str
-    prefix_responses: tuple[str, ...]
+    response_snapshot: str | None
+    prefix_responses: tuple[str, ...] | None
     chunks: tuple[tuple[str, ...], ...]
     completed: tuple[tuple[tuple[int, int], ...], ...]
     terminals: tuple[tuple[bool, bool], ...]
     outcome: str | None
+    response_obj: object = None
+    response_rev: int = 0
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,7 @@ class RecipeSemanticGuard:
         self.emitted = 0
         self.finished = self.failed = self.tool_complete = False
         self._block_complete = False
+        self._response_rev = 0
         self._eof_proof = None
         self.call_certificates = ()
         self.events = []
@@ -131,32 +134,45 @@ class RecipeSemanticGuard:
         self.candidate_ids += len(ids)
         if self.processor.status != before:
             raise SemanticGuardError('native preview mutated canonical state')
-        projected = self.response.fork()
-        snapshots, chunks, completed, terminals = [], [], [], []
+        chunks, completed, terminals = [], [], []
         for i, row in enumerate(rows):
             rev, native, output, calls, finished, block = row
             if (rev, native) != (before[0]+i+1, before[1]+i+1):
                 raise SemanticGuardError('inexact native token attribution')
             chunks.append(tuple(c.to_json() for c in output))
-            for chunk in output:
-                projected.accumulate(chunk)
-            snapshots.append(projected.to_json())
             completed.append(tuple(calls))
             terminals.append((finished, block))
         terminal = bool(rows and (rows[-1][4] or rows[-1][5]))
+        has_completed_calls = any(completed)
+        # Materialize full response fork/snapshots only on terminal or
+        # call-completing previews. Ordinary non-terminal steps bind by exact
+        # response identity/revision plus byte-exact per-step chunk JSONs,
+        # avoiding O(G^2) whole-response JSON serialization during long decodes.
+        response_snapshot = None
+        prefix_responses = None
         outcome = None
-        if terminal:
-            if rows[-1][5]:
-                stop = d.InferenceChunk.finish(d.InferenceFinishReason.Stop)
-                rev, native, exact_ids, stop_rows = self.processor.preview_tokens(recipe_ids[:len(rows)], finish=stop)
-                if (rev, native) != before[:2] or exact_ids != recipe_ids[:len(rows)]:
-                    raise SemanticGuardError('foreign terminal projection')
-                for chunk in stop_rows[-1][2]:
+        if terminal or has_completed_calls:
+            response_snapshot = self.response.to_json()
+            projected = self.response.fork()
+            snapshots = []
+            for row in rows:
+                for chunk in row[2]:
                     projected.accumulate(chunk)
-            outcome = projected.to_json()
+                snapshots.append(projected.to_json())
+            prefix_responses = tuple(snapshots)
+            if terminal:
+                if rows[-1][5]:
+                    stop = d.InferenceChunk.finish(d.InferenceFinishReason.Stop)
+                    rev, native, exact_ids, stop_rows = self.processor.preview_tokens(recipe_ids[:len(rows)], finish=stop)
+                    if (rev, native) != before[:2] or exact_ids != recipe_ids[:len(rows)]:
+                        raise SemanticGuardError('foreign terminal projection')
+                    for chunk in stop_rows[-1][2]:
+                        projected.accumulate(chunk)
+                outcome = projected.to_json()
         proof = ConsumingEOFProof(self.processor, self.lifetime, before[0], self.emitted,
-            self.frontier+self.emitted, before[1], ids, self.response.to_json(),
-            tuple(snapshots), tuple(chunks), tuple(completed), tuple(terminals), outcome)
+            self.frontier+self.emitted, before[1], ids, response_snapshot,
+            prefix_responses, tuple(chunks), tuple(completed), tuple(terminals), outcome,
+            self.response, self._response_rev)
         self._eof_proof = proof
         if terminal:
             index = len(rows)-1
@@ -177,11 +193,17 @@ class RecipeSemanticGuard:
             proof = self._eof_proof
             if proof is not None:
                 offset = self.emitted-proof.ordinal
-                prior = proof.prefix_responses[-1] if proof.prefix_responses else proof.response_snapshot
+                prior = None
+                if proof.prefix_responses is not None:
+                    prior = proof.prefix_responses[-1] if proof.prefix_responses else proof.response_snapshot
+                elif proof.response_snapshot is not None:
+                    prior = proof.response_snapshot
                 if (proof.processor is not self.processor or proof.lifetime != self.lifetime or
+                        proof.response_obj is not self.response or
+                        self._response_rev != proof.response_rev + offset or
                         offset != len(proof.candidate_ids)-1 or proof.candidate_ids[-1] != token_id or
                         self.processor.status != (proof.revision+offset, proof.native_frontier+offset, False, False) or
-                        self.response.to_json() != prior):
+                        (prior is not None and self.response.to_json() != prior)):
                     raise SemanticGuardError('stale/foreign/divergent backend control candidate')
             self._eof_proof = None
             self.emitted += 1
@@ -195,13 +217,18 @@ class RecipeSemanticGuard:
                 raise SemanticGuardError('unowned terminal in canonical drain')
             proof = self._eof_proof
         offset = self.emitted-proof.ordinal
-        prior = proof.response_snapshot if offset == 0 else (
-            proof.prefix_responses[offset-1] if 0 < offset < len(proof.prefix_responses) else None)
+        prior = None
+        if proof.prefix_responses is not None:
+            prior = proof.response_snapshot if offset == 0 else (
+                proof.prefix_responses[offset-1] if 0 < offset < len(proof.prefix_responses) else None)
         if (proof.processor is not self.processor or proof.lifetime != self.lifetime or
+                proof.response_obj is not self.response or
+                self._response_rev != proof.response_rev + offset or
                 proof.frontier != self.frontier+proof.ordinal or
                 self.processor.status[:2] != (proof.revision+offset, proof.native_frontier+offset) or
-                not 0 <= offset < len(proof.prefix_responses) or
-                proof.candidate_ids[offset] != token_id or self.response.to_json() != prior):
+                not 0 <= offset < len(proof.chunks) or
+                proof.candidate_ids[offset] != token_id or
+                (prior is not None and self.response.to_json() != prior)):
             raise SemanticGuardError('stale/foreign/divergent semantic proof')
         is_terminal = any(proof.terminals[offset])
         terminal_kind = 'CONSUMING_TOOL_EOF' if proof.terminals[offset][1] else 'RECIPE_STOP'
@@ -209,7 +236,7 @@ class RecipeSemanticGuard:
                 (expected[0] != terminal_kind or expected[1] is not proof)):
             raise SemanticGuardError('unowned or foreign semantic terminal')
         row = self._push(d.InferenceChunk.tokens([token_id]))
-        if (self.response.to_json() != proof.prefix_responses[offset] or
+        if ((proof.prefix_responses is not None and self.response.to_json() != proof.prefix_responses[offset]) or
                 tuple(row[3]) != proof.completed[offset] or
                 (row[4], row[5]) != proof.terminals[offset] or
                 self._last_chunks != proof.chunks[offset]):
@@ -244,6 +271,8 @@ class RecipeSemanticGuard:
                 for i, call in enumerate(c.get('message', {}).get('tool_calls', []))]
 
     def _certify_calls(self, completed, proof, offset):
+        if not completed:
+            return
         from omlx.patches.mlx_lm_mtp.semantic_horizon import SemanticGuardError
         calls = self._response_calls()
         for index, _source_end in completed:
@@ -272,6 +301,7 @@ class RecipeSemanticGuard:
         for event in row[2]:
             self.response.accumulate_copy(event)
         self.events.extend(row[2])
+        self._response_rev += 1
         return row
 
     @fail_closed

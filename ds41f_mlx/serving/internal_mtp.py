@@ -43,7 +43,39 @@ class QualificationSession:
     reconstruction_tokenizer: Any = None
     # Sole in-process delivery owner; socket progress is not canonical ACK.
     # Serialized before a worker completion can be lost to cancellation.
-    pending_delivery: tuple[str, ...] = ()
+    # Backed by an append-only list to avoid O(G^2) tuple concatenation during
+    # long generations while preserving the immutable tuple property interface.
+    _pending_delivery_list: list[str] = field(default_factory=list, init=False, repr=False)
+    _pending_delivery_tuple: tuple[str, ...] | None = field(default=(), init=False, repr=False)
+    _cached_certificates_src: Any = field(default=None, init=False, repr=False)
+    _cached_certificates_val: tuple[dict[str, Any], ...] = field(default=(), init=False, repr=False)
+
+    @property
+    def pending_delivery(self) -> tuple[str, ...]:
+        if self._pending_delivery_tuple is None:
+            self._pending_delivery_tuple = tuple(self._pending_delivery_list)
+        return self._pending_delivery_tuple
+
+    @pending_delivery.setter
+    def pending_delivery(self, value) -> None:
+        if isinstance(value, tuple):
+            self._pending_delivery_list = list(value)
+            self._pending_delivery_tuple = value
+        else:
+            items = list(value)
+            self._pending_delivery_list = items
+            self._pending_delivery_tuple = tuple(items)
+
+    def append_pending_delivery(self, items) -> None:
+        if items:
+            self._pending_delivery_list.extend(items)
+            self._pending_delivery_tuple = None
+
+    def pending_delivery_len(self) -> int:
+        return len(self._pending_delivery_list)
+
+    def pending_delivery_slice(self, start: int, end: int | None = None) -> tuple[str, ...]:
+        return tuple(self._pending_delivery_list[start:end])
 
     def to_json(self):
         return dict(id=self.session_id, state='closed' if self.closed else
@@ -159,6 +191,8 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                 rec.last_turn = rec.certificate = rec.fence = None
                 rec.reconstruction_body = rec.reconstruction_tokenizer = None
                 rec.pending_delivery = ()
+                rec._cached_certificates_src = None
+                rec._cached_certificates_val = ()
                 self.session_traces.clear()
                 self.traces.clear()
                 self.progress = self.last_trace = None
@@ -388,19 +422,31 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
         # its request fence remains active. No task outcome/effect reservation is
         # published until full official response settlement.
         certificates = getattr(rec.guard, 'call_certificates', ())
-        trace['call_certificates'] = tuple(dict(
-            processor_identity=id(c.processor), lifetime=c.lifetime,
-            revision=c.revision, consumed_frontier=c.frontier,
-            choice=c.choice, index=c.index, call=json.loads(c.call),
-            candidate_ids=c.candidate_ids, response_snapshot=c.response_snapshot,
-            consuming_outcome=c.consuming_outcome) for c in certificates)
+        if isinstance(rec, QualificationSession) and rec._cached_certificates_src is certificates:
+            trace['call_certificates'] = rec._cached_certificates_val
+        else:
+            parsed_certs = tuple(dict(
+                processor_identity=id(c.processor), lifetime=c.lifetime,
+                revision=c.revision, consumed_frontier=c.frontier,
+                choice=c.choice, index=c.index, call=json.loads(c.call),
+                candidate_ids=c.candidate_ids, response_snapshot=c.response_snapshot,
+                consuming_outcome=c.consuming_outcome) for c in certificates)
+            trace['call_certificates'] = parsed_certs
+            if isinstance(rec, QualificationSession):
+                rec._cached_certificates_src = certificates
+                rec._cached_certificates_val = parsed_certs
         rec.last_turn = trace
-        new_events = rec.guard.events[len(rec.pending_delivery):]
+        already = rec.pending_delivery_len() if hasattr(rec, 'pending_delivery_len') else len(rec.pending_delivery)
+        new_events = rec.guard.events[already:]
         import deepseek_recipe as d
         if trace.get('protocol') != 'messages' and any(d.ChatCompletionResponse.sse_event_name(event) is not None for event in new_events):
             raise RuntimeError('unexpected named Chat Completions SSE event')
-        encoded = tuple(event.to_json() for event in new_events)
-        rec.pending_delivery += encoded
+        if new_events:
+            encoded = [event.to_json() for event in new_events]
+            if hasattr(rec, 'append_pending_delivery'):
+                rec.append_pending_delivery(encoded)
+            else:
+                rec.pending_delivery += tuple(encoded)
         if rec.guard.finished or token is None:
             self._settle(rec, trace)
             trace['application_terminal'] = True
@@ -432,9 +478,14 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             # drained/retired owner is permitted during exception cleanup.
             trace['quiescence'] = quiet.to_json()
             connection = rec.owner.connection
+            consumed_frontier = (
+                connection.consumed_frontier
+                if hasattr(connection, 'consumed_frontier')
+                else len(connection.consumed_tokens)
+            )
             trace['authority_connection'] = dict(lifetime=connection.lifetime,
                 revision=connection.revision, disposition=connection.disposition,
-                consumed_frontier=len(connection.consumed_tokens),
+                consumed_frontier=consumed_frontier,
                 emitted_frontier=rec.owner.history.canonical_frontier,
                 queue_ahead=list(connection.queue_ahead),
                 pending_prediction=connection.pending_prediction, rng_draws=connection.rng_draws)
@@ -449,8 +500,14 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             # Settlement can drain committed queued input not yet observed by
             # the async iterator. Preserve that delivery too, before append
             # transfers native chunk ownership and invalidates their serializers.
-            encoded_events = tuple(e.to_json() for e in rec.guard.events)
-            rec.pending_delivery = encoded_events
+            if hasattr(rec, 'append_pending_delivery') and rec.pending_delivery_len() <= len(rec.guard.events):
+                tail = rec.guard.events[rec.pending_delivery_len():]
+                if tail:
+                    rec.append_pending_delivery([e.to_json() for e in tail])
+                encoded_events = rec.pending_delivery
+            else:
+                encoded_events = tuple(e.to_json() for e in rec.guard.events)
+                rec.pending_delivery = encoded_events
             protocol_events = [json.loads(e) for e in encoded_events]
             response = rec.guard.response
             trace.update(quiescence=quiet.to_json(), canonical_frontier=len(rec.canonical),
@@ -577,6 +634,8 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
         rec.busy = True
         reserve(rec, sequence, body)
         rec.pending_delivery = ()
+        rec._cached_certificates_src = None
+        rec._cached_certificates_val = ()
         rec.reconstruction_body = json.loads(body) if body is not None else None
         rec.reconstruction_tokenizer = tokenizer
         trace = dict(session_id=session_id, response_id=uuid4().hex, t0=perf_counter(),
@@ -605,8 +664,13 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                     settled = bool(trace.get('application_terminal'))
                     await checkpoint()
                     t0 = perf_counter()
-                    events = rec.pending_delivery[cursor:]
-                    cursor = len(rec.pending_delivery)
+                    if hasattr(rec, 'pending_delivery_slice'):
+                        end = rec.pending_delivery_len()
+                        events = rec.pending_delivery_slice(cursor, end)
+                        cursor = end
+                    else:
+                        events = rec.pending_delivery[cursor:]
+                        cursor = len(rec.pending_delivery)
                     frames = [sse_frame(None, event) for event in events]
                     trace['formatting_s'] += perf_counter()-t0
                     trace['protocol_chunks_produced'] += len(frames)

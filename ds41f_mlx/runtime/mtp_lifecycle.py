@@ -87,7 +87,13 @@ class CanonicalTransportHistory:
 
     @property
     def canonical_frontier(self) -> int:
-        return len(self.canonical_tokens)
+        return len(self.prompt_tokens) + len(self.canonical_generated_tokens)
+
+    @property
+    def last_canonical_token(self) -> int:
+        if self.canonical_generated_tokens:
+            return int(self.canonical_generated_tokens[-1])
+        return int(self.prompt_tokens[-1])
 
     @property
     def delivered_frontier(self) -> int:
@@ -268,9 +274,9 @@ def canonical_quiesce_native_singleton(
     elif needed == -1 and len(queue) == 0:
         # One emitted/canonical token is ahead of target/DSpark. Materialize only
         # that bounded suffix; do not sample a successor.
-        if not history.canonical_tokens:
+        if not history.canonical_frontier:
             raise MTPLifecycleError("cannot materialize target-behind state with empty history")
-        token = int(history.canonical_tokens[-1])
+        token = history.last_canonical_token
         priming = NativeDSparkPriming(language_model)
         priming.forward_and_append_once([token], target_cache=target_cache, dspark_caches=ds_caches, start_offset=target_frontier, mx=mx)
         target_forwards = 1
@@ -310,7 +316,47 @@ def canonical_quiesce_native_singleton(
     )
 
 
-@dataclass
+class _TokenPrefixView:
+    """Zero-copy read-only view over (prompt_tokens + canonical_generated[:gen_len])."""
+
+    __slots__ = ('_prompt', '_gen', '_gen_len')
+
+    def __init__(self, prompt: tuple[int, ...], gen: list[int], gen_len: int) -> None:
+        self._prompt = prompt
+        self._gen = gen
+        self._gen_len = gen_len
+
+    def __len__(self) -> int:
+        return len(self._prompt) + self._gen_len
+
+    def __iter__(self):
+        yield from self._prompt
+        for i in range(self._gen_len):
+            yield self._gen[i]
+
+    def __getitem__(self, index):
+        p_len = len(self._prompt)
+        total = p_len + self._gen_len
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(total)))
+        if index < 0:
+            index += total
+        if not 0 <= index < total:
+            raise IndexError(index)
+        return self._prompt[index] if index < p_len else self._gen[index - p_len]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _TokenPrefixView):
+            return (
+                len(self) == len(other)
+                and self._prompt == other._prompt
+                and self._gen[:self._gen_len] == other._gen[:other._gen_len]
+            )
+        if isinstance(other, tuple):
+            return len(self) == len(other) and tuple(self) == other
+        return NotImplemented
+
+
 class CanonicalPhysicalConnection:
     """Host-only authority connection, never a cache or a scheduler.
 
@@ -320,13 +366,68 @@ class CanonicalPhysicalConnection:
     The public frozen candidate admits greedy sampling only (zero RNG draws).
     """
 
-    lifetime: str = field(default_factory=lambda: uuid4().hex)
-    disposition: str = 'active'
-    revision: int = 0
-    consumed_tokens: tuple[int, ...] = ()
-    pending_prediction: int | None = None
-    queue_ahead: tuple[int, ...] = ()
-    rng_draws: int | None = None
+    def __init__(
+        self,
+        lifetime: str | None = None,
+        disposition: str = 'active',
+        revision: int = 0,
+        consumed_tokens: tuple[int, ...] = (),
+        pending_prediction: int | None = None,
+        queue_ahead: tuple[int, ...] = (),
+        rng_draws: int | None = None,
+    ) -> None:
+        self.lifetime = uuid4().hex if lifetime is None else lifetime
+        self.disposition = disposition
+        self.revision = revision
+        self.pending_prediction = pending_prediction
+        self.queue_ahead = tuple(queue_ahead)
+        self.rng_draws = rng_draws
+        self._consumed_prefix: tuple[int, ...] = tuple(consumed_tokens)
+        self._consumed_suffix: list[int] = []
+        self._consumed_cache: tuple[int, ...] | None = self._consumed_prefix
+        self._bound_prompt: tuple[int, ...] | None = None
+        self._bound_gen: list[int] | None = None
+        self._verified_gen_len: int = 0
+
+    @property
+    def consumed_frontier(self) -> int:
+        return len(self._consumed_prefix) + len(self._consumed_suffix)
+
+    @property
+    def consumed_tokens(self) -> tuple[int, ...]:
+        if self._consumed_cache is None:
+            self._consumed_cache = (
+                self._consumed_prefix + tuple(self._consumed_suffix)
+                if self._consumed_suffix
+                else self._consumed_prefix
+            )
+        return self._consumed_cache
+
+    @consumed_tokens.setter
+    def consumed_tokens(self, value: Sequence[int]) -> None:
+        tup = value if isinstance(value, tuple) else tuple(value)
+        self._consumed_prefix = tup
+        self._consumed_suffix = []
+        self._consumed_cache = tup
+        self._bound_prompt = None
+        self._bound_gen = None
+        self._verified_gen_len = 0
+
+    def matches_emitted_prefix(self, history: CanonicalTransportHistory, prefix_len: int) -> bool:
+        """O(1) verification that consumed_tokens[:prefix_len] == history.canonical_tokens[:prefix_len]."""
+        prompt = history.prompt_tokens
+        gen = history.canonical_generated_tokens
+        p_len = len(prompt)
+        if self.consumed_frontier < prefix_len:
+            return False
+        if self._bound_prompt is prompt and self._bound_gen is gen and prefix_len >= p_len:
+            gen_prefix = prefix_len - p_len
+            if gen_prefix <= self._verified_gen_len and gen_prefix <= len(self._consumed_suffix):
+                if gen_prefix > 0 and self._consumed_suffix[gen_prefix - 1] != int(gen[gen_prefix - 1]):
+                    return False
+                return True
+        expected = tuple(history.canonical_tokens[:prefix_len])
+        return self.consumed_tokens[:prefix_len] == expected
 
     def bind(self, history, rings, state):
         if self.disposition != 'active':
@@ -335,8 +436,12 @@ class CanonicalPhysicalConnection:
         if len(offsets) != 3 or len(set(offsets)) != 1:
             raise MTPLifecycleError('canonical connection requires three aligned native rings')
         physical = offsets[0]
-        emitted = history.canonical_tokens
-        delta = physical - len(emitted)
+        prompt = history.prompt_tokens
+        gen = history.canonical_generated_tokens
+        p_len = len(prompt)
+        g_len = len(gen)
+        emitted_len = p_len + g_len
+        delta = physical - emitted_len
         queue = () if state is None else tuple(int(entry[0]) for entry in state.queue)
         if state is not None and int(state.hist_offset) != physical:
             raise MTPLifecycleError('native history/ring frontier mismatch')
@@ -345,19 +450,68 @@ class CanonicalPhysicalConnection:
             if delta not in (0, -1):
                 raise MTPLifecycleError('unknown preactivation frontier')
             ahead = ()
-            pending = emitted[-1] if delta == -1 else None
+            pending = history.last_canonical_token if delta == -1 else None
         elif delta >= 0 and len(queue) == delta + 1:
             ahead, pending = queue[:-1], queue[-1]
         elif delta == -1 and not queue:
-            ahead, pending = (), emitted[-1]
+            ahead, pending = (), history.last_canonical_token
         else:
             raise MTPLifecycleError('canonical/native queue relation is incoherent')
-        consumed = tuple(emitted[:physical]) + ahead
-        if len(consumed) != physical:
+        if physical < 0 or min(physical, emitted_len) + len(ahead) != physical:
             raise MTPLifecycleError('consumed prefix does not bind physical frontier')
-        if consumed[:len(self.consumed_tokens)] != self.consumed_tokens:
-            raise MTPLifecycleError('committed consumed history changed')
-        self.consumed_tokens = consumed
+
+        # Incremental O(1) fast path: prompt_tokens is an immutable tuple and
+        # canonical_generated_tokens grows append-only during normal decoding.
+        if physical >= p_len and self._bound_prompt is prompt and self._bound_gen is gen and g_len >= self._verified_gen_len:
+            prev_physical = p_len + len(self._consumed_suffix)
+            if physical < prev_physical:
+                raise MTPLifecycleError('committed consumed history changed')
+            new_emitted_suffix = min(g_len, physical - p_len)
+            suffix = self._consumed_suffix
+            prev_suffix_len = len(suffix)
+            # Validate/append newly emitted tokens since last bind (typically 0 or 1).
+            for j in range(self._verified_gen_len, new_emitted_suffix):
+                tok = int(gen[j])
+                if j < prev_suffix_len:
+                    if suffix[j] != tok:
+                        raise MTPLifecycleError('committed consumed history changed')
+                else:
+                    suffix.append(tok)
+            # Validate/append bounded queue_ahead suffix (typically 0..5 tokens).
+            for k, tok in enumerate(ahead):
+                j = new_emitted_suffix + k
+                if j < len(suffix):
+                    if suffix[j] != tok:
+                        raise MTPLifecycleError('committed consumed history changed')
+                else:
+                    suffix.append(tok)
+            self._verified_gen_len = new_emitted_suffix
+            self._consumed_cache = None
+        elif physical >= p_len and self.consumed_frontier == 0:
+            # First bind on an empty connection: anchor directly to immutable prompt_tokens.
+            new_emitted_suffix = min(g_len, physical - p_len)
+            self._consumed_prefix = prompt
+            self._consumed_suffix = [int(t) for t in gen[:new_emitted_suffix]] + list(ahead)
+            self._consumed_cache = None
+            self._bound_prompt = prompt
+            self._bound_gen = gen
+            self._verified_gen_len = new_emitted_suffix
+        else:
+            # General fallback (e.g. prompt object swapped, pre-populated connection, or physical < p_len).
+            emitted = history.canonical_tokens
+            consumed = tuple(emitted[:physical]) + ahead
+            prev = self.consumed_tokens
+            if consumed[:len(prev)] != prev:
+                raise MTPLifecycleError('committed consumed history changed')
+            if physical >= p_len:
+                self._consumed_prefix = prompt
+                self._consumed_suffix = list(consumed[p_len:])
+                self._consumed_cache = consumed
+                self._bound_prompt = prompt
+                self._bound_gen = gen
+                self._verified_gen_len = min(g_len, physical - p_len)
+            else:
+                self.consumed_tokens = consumed
         self.pending_prediction = pending
         self.queue_ahead = ahead
         self.revision += 1
@@ -512,7 +666,11 @@ class OMLXMTPGenerationSession:
         if transport_delivered and len(self.history.transport_delivered_tokens) != len(self.history.canonical_generated_tokens):
             raise MTPLifecycleError('transport delivery must remain a canonical prefix')
         native_t0 = perf_counter()
-        _, gr = self._bg.next(); self.mx.synchronize(self.stream)
+        # Do not call mx.synchronize(self.stream) per token: _bg.next() already
+        # materializes the emitted Python int token on verify cycles while
+        # leaving draft_next()'s mx.async_eval(state.drafts) overlapping host
+        # delivery and semantic checks on the same generation stream.
+        _, gr = self._bg.next()
         self.last_native_decode_s = perf_counter()-native_t0
         if not gr:
             return None
@@ -527,11 +685,13 @@ class OMLXMTPGenerationSession:
         if self.semantic_guard is not None and gr[0].finish_reason is not None and not self.semantic_guard.finished:
             self.semantic_guard.finish_backend(gr[0].finish_reason)
         self._bind_connection()
-        prefix = tuple(self.history.canonical_tokens[:-1])
-        if self.connection.consumed_tokens[:len(prefix)] != prefix:
+        prefix_len = self.history.canonical_frontier - 1
+        if not self.connection.matches_emitted_prefix(self.history, prefix_len):
             raise MTPLifecycleError('native observation has foreign consumed-prefix identity')
         # Original native response logprobs, not recomputed logits. The qualified
         # queue keeps their same-forward source row through prefix selection.
+        gen_prefix_len = max(0, prefix_len - len(self.history.prompt_tokens))
+        prefix = _TokenPrefixView(self.history.prompt_tokens, self.history.canonical_generated_tokens, gen_prefix_len)
         self.bound_observation = (self.connection.lifetime, self.connection.revision,
                                   prefix, token, gr[0].logprobs)
         return token

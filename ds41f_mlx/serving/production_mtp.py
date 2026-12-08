@@ -365,7 +365,12 @@ class ProductionScheduler(Scheduler):
                     output.error_metadata['cache_outcome'] = record['cache_outcome']
             if request.prepared.protocol == 'messages' and (cancelled or rec.poisoned):
                 output.error = str(error or trace.get('recovery_error') or 'Messages request cancelled')
-            output.recipe_events = (() if output.error or cancelled else rec.pending_delivery[request.delivery_cursor:])
+            if output.error or cancelled:
+                output.recipe_events = ()
+            elif hasattr(rec, 'pending_delivery_slice'):
+                output.recipe_events = rec.pending_delivery_slice(request.delivery_cursor)
+            else:
+                output.recipe_events = rec.pending_delivery[request.delivery_cursor:]
             output.recipe_response = trace.get('response')
             output.serving_trace = trace
             self._completed.append(output)
@@ -415,17 +420,26 @@ class ProductionScheduler(Scheduler):
                     if request.trace.get('application_terminal'):
                         self._retire(request)
                     else:
-                        end = len(rec.pending_delivery)
+                        if hasattr(rec, 'pending_delivery_len'):
+                            end = rec.pending_delivery_len()
+                            raw_pending = rec._pending_delivery_list
+                        else:
+                            raw_pending = rec.pending_delivery
+                            end = len(raw_pending)
                         if request.prepared.protocol == 'messages':
                             # A tool block stop is not effect authority. Hold the
                             # tool suffix until the SAME worker canonically settles.
                             import json
                             for i in range(request.delivery_cursor, end):
-                                event = json.loads(rec.pending_delivery[i])
+                                event = json.loads(raw_pending[i])
                                 if event.get('content_block', {}).get('type') == 'tool_use':
                                     end = i
                                     break
-                        events = rec.pending_delivery[request.delivery_cursor:end]
+                        events = (
+                            rec.pending_delivery_slice(request.delivery_cursor, end)
+                            if hasattr(rec, 'pending_delivery_slice')
+                            else raw_pending[request.delivery_cursor:end]
+                        )
                         request.delivery_cursor = end
                         item = RequestOutput(request_id=request.request_id)
                         item.recipe_events, item.recipe_response = events, None
