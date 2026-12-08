@@ -1,0 +1,60 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "decode-fused",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/decode_moe.py",
+      "omlx/patches/deepseek_v41/decode_layer.py",
+      "omlx/patches/deepseek_v41/decode_fused.py",
+      "omlx/patches/deepseek_v41/gemv.py",
+      "omlx/patches/deepseek_v41/engram.py",
+      "omlx/patches/deepseek_v41/mtp.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0; ported files carry SPDX-License-Identifier: MIT, compatible with third_party/mtp/omlx-LICENSE.",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows and dspark-confidence-cut",
+  "scope": "Port upstream M3-Ultra-native fused decode and verify kernels (decode_moe.py, decode_layer.py, decode_fused.py) into language.Block.__call__, LanguageModel._forward, and DSparkMixin.configure_mtp (_omlx_verify_exact=True when MTP enabled) for flash-1017-pre-woa-fp8-v1, add row-invariant mxfp8_gemv_each in gemv.py / engram.py so Engram layers 1 & 14 match single-token decode bit-for-bit across R=1..8 verify blocks, and pass NBMAX/CMAX via meta[6..7] in window_attention_bq to eliminate per-position Metal shader recompilation on short prompts (start < 1024).",
+  "patch_sha256": "09b62d192fa94a3157c01f0240f111aec33c4b41b38b6eba9da99fe6273df748",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_moe.py": {
+      "before": null,
+      "after": "2a027ca9f78ce82fba668c210433ef142bcac78a1578226dca6ba84ff400cbef"
+    },
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": null,
+      "after": "48b8304543b8d7ecad1f4bb5fd1bb54da83628b1776a5f8f42b4e128a49a5cdb"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": null,
+      "after": "5dd1aed4e78e2eb73109068ab2aca2f92c674b9c80589366c53cec491a5e22a1"
+    },
+    "omlx/patches/deepseek_v41/gemv.py": {
+      "before": "e9c4a2440b6697488c870ca2531cddafdff49d1dc8c7aca53ab86fee8215c7b9",
+      "after": "116676d1066ddcb5b078d618f8e658fed7e21125a8f853c20ad0d92f9ed02ffa"
+    },
+    "omlx/patches/deepseek_v41/engram.py": {
+      "before": "10ee6e12298adcb095836206840fd66d170cbf63db617f19232a9f6f94c438be",
+      "after": "8f485a1b1f92b5c30e2ba1fa5c7c9a2548fba0e784a23c0c2be9930081419df4"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "041a844ae69b786010b4b3472eeed6864764943698a6da64663341fd7940a304",
+      "after": "590635c8850f2504b56d2617d7374e2ce9003596eece8329ad1de4ad8165401f"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "702b8a1c872eee645e6633140787a5947dc4bb7aace16384475a90151a4c5276",
+      "after": "c76fec73e034c69d32e28e5dd97a9cbe96c63005eb44d19a09f8fb2ab8eae0f6"
+    }
+  },
+  "adaptations": [
+    "Gate fused decode on numerical_profile() == flash-1017-pre-woa-fp8-v1 and GPU device so original-Flash fixtures stay on the unfused path.",
+    "Self-contained vectorized YaRN _rope_freq/_cos_sin/_cos_sin_nb matching 0.7.0 language._rope.",
+    "Pass mx.arange(..., dtype=mx.int32) to 0.7.0 rope() and match 0.7.0 Indexer weights & topk sort.",
+    "Explicit dtype/dimension guards in supported() (hc_*_fn fp32, gate.weight bf16, gate.bias fp32, topk<=8).",
+    "Preserve DecodePipeline(8) ownership on Block.__call__ (no hardcoded per-layer async_eval in language.py).",
+    "Add mxfp8_gemv_each (gemv.py) keeping 0.7.0 bit-exact FP8 header and wire rowwise projection (1 < count <= 8) in engram.py while preserving 0.7.0 dot product and EngramPrefetch cache keys.",
+    "Move NBMAX and CMAX from compile-time Metal templates into runtime meta[6..7] in attn_scores_bq/attn_pv_bq/o_merge_bq to avoid shader JIT storms on short prompts (start < 1024).",
+    "Set layer._omlx_verify_exact = bool(enabled) in DSparkMixin.configure_mtp (matching upstream mtp.py) so wo_a and shared experts use bit-exact MMA tiles across R=1..8."
+  ]
+}

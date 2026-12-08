@@ -22,7 +22,7 @@ def run(*args, env=None):
 
 
 OVERLAYS = ('compressed-growth', 'bit-exact-kernels', 'template-reuse', 'context-copy',
-            'head-weight-once', 'head-wide-rows', 'dspark-confidence-cut')
+            'head-weight-once', 'head-wide-rows', 'dspark-confidence-cut', 'decode-fused')
 
 
 def apply_mtp_patches(source):

@@ -62,15 +62,23 @@ def wpb_heads(tmp_path_factory):
 
 
 def test_wpb_overlay_receipts_and_chain(tmp_path):
-    assert OVERLAYS[-2:] == ('head-wide-rows', 'dspark-confidence-cut')
+    assert 'head-wide-rows' in OVERLAYS and 'dspark-confidence-cut' in OVERLAYS
+    assert OVERLAYS.index('dspark-confidence-cut') == OVERLAYS.index('head-wide-rows') + 1
     with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
         archive.extractall(tmp_path, filter='data')
-    apply_mtp_patches(tmp_path)
-    for label in ('head-wide-rows', 'dspark-confidence-cut'):
-        receipt = json.loads((SOURCES / f'{label}.json').read_text())
-        assert _sha256(SOURCES / f'{label}.patch') == receipt['patch_sha256']
-        for rel, entry in receipt['files'].items():
-            assert _sha256(tmp_path / rel) == entry['after']
+    for label in OVERLAYS:
+        patch = SOURCES / f'{label}.patch'
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        if label in ('head-wide-rows', 'dspark-confidence-cut'):
+            receipt = json.loads((SOURCES / f'{label}.json').read_text())
+            assert _sha256(patch) == receipt['patch_sha256']
+            for rel, entry in receipt['files'].items():
+                assert _sha256(tmp_path / rel) == entry['after']
 
 
 def _kernel_used(module, x, weight) -> bool:
