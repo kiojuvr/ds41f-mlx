@@ -1,0 +1,69 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "prefill-fused",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/fused_attention.py",
+      "omlx/patches/deepseek_v41/packed_attention.py",
+      "omlx/patches/deepseek_v41/hyper_connection.py",
+      "omlx/patches/deepseek_v41/packed_kv.py",
+      "omlx/patches/deepseek_v41/activation.py",
+      "omlx/patches/deepseek_v41/kernels.py",
+      "omlx/patches/deepseek_v41/language.py",
+      "omlx/patches/deepseek_v41/quantization.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused and wide-verify-copy",
+  "scope": "M3 Ultra prefill optimization preserving official DeepSeek-V4.1-Flash-1017 precision, rounding boundaries, and decode/verify invariance: (1) C0 bit-exact single-dispatch fused_mma_attention in rounded_packed_attention (6.5x faster on P6 decoder suffix cone layers 20..39); (2) tiled 8x8 FP32 simdgroup-matrix fused_hc_projection (RM=16, NT=512, rows>=512); (3) single-pass Metal fused_pack_activation with exact ds41f_mlx rounding boundaries and quantize_fp4_activation; (4) single-pass Metal rope_activation + host-cached _rope_table (zero-sync GPU cos/sin for mx.array positions) fusing Q out_heads_major transpose, O heads_major->group-major inverse RoPE + exact profile-gated pre_woa FP8 quantization + group-major wo_a matmul, and Indexer Q RoPE + FP4 quantization; (5) pre-decoded BF16-key 4-query x 32-key 2x4 register-blocked packed_index_scores + radix/index_select exact top-k and candidate selection; (6) single-pass prefill fused_engram_gate eliminating FP32 [B,L,4,5120] intermediates.",
+  "patch_sha256": "b021cb1a8bec33f46731ff11894eb770b99f2d1f3976be74f6e2aad526e9d578",
+  "files": {
+    "omlx/patches/deepseek_v41/activation.py": {
+      "before": "bfb7385ee30f2478b4c5b7ccc91ce29cdf0fad2e747a06e144f606f4df3c164d",
+      "after": "fb6c244f825c3d385c86a28ba6b851dd6ea4c1ed0f1deb9de56268ad7e41ed29"
+    },
+    "omlx/patches/deepseek_v41/engram.py": {
+      "before": "56ebdca6e641ada48c6f0d7c0e14122c3f763e78943f80b4b213b1ecc6415d43",
+      "after": "d7b1c40ac5849a140d92233868ae53629b398ad27c6328709f152222f1cc686f"
+    },
+    "omlx/patches/deepseek_v41/fused_attention.py": {
+      "before": null,
+      "after": "4c08821e6a10e9ffc667976d7ef535c6cb93deaf0e5a3c48835b4fe7b48978b9"
+    },
+    "omlx/patches/deepseek_v41/hyper_connection.py": {
+      "before": "773631aeb89ef646a6a3d68cb039d4d2de967fde36c19e2dd4d33ad545a32d25",
+      "after": "0ef46970792a0f46b4eb29bcf47891a9132a7b0d071389fa25ed476a985967ec"
+    },
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "29131233fc78374127f46c704b93cafa57e1ff6e3e055200b202a5e93e4df1ef",
+      "after": "7764e8e8ad32704d537616680e2210e7c8f23830613afc86dc5cff8d9d053d38"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "c76fec73e034c69d32e28e5dd97a9cbe96c63005eb44d19a09f8fb2ab8eae0f6",
+      "after": "24be0c9fd91eb1aa51012f8ba5c877f06ddef39f5d6a800e5e7ca74594b6edbf"
+    },
+    "omlx/patches/deepseek_v41/packed_attention.py": {
+      "before": "77974fe61e28ba3a83f042cf1e9abbea4443f7508ae91d3c6b7db92a0f5745e5",
+      "after": "70f84fa8c50271d66f35fcc3ca6ace6f1d9a52168cb56f6099f8cade096a7c6d"
+    },
+    "omlx/patches/deepseek_v41/packed_kv.py": {
+      "before": null,
+      "after": "0f82a54be83ef46bc0c32582008b17d3b678669fd1378b82709405937581cde7"
+    },
+    "omlx/patches/deepseek_v41/quantization.py": {
+      "before": "cafb5b7543b2f1e285f8dafdeae1e584c77d8366961146db67134e55359c7ecc",
+      "after": "a8c6e5067d935ff886300f7f792a6c127d6df9dc951a0dfd11881b45a360b634"
+    }
+  },
+  "adaptations": [
+    "Port C0 bit-exact fused_attention.py from upstream fac5de38 and wire into rounded_packed_attention (retaining _mma_attention as reference oracle).",
+    "Add tiled 8x8 FP32 MMA fused_hc_projection (RM=16, NT=512) for rows>=512 in hyper_connection.py while preserving scalar/warp fallback for rows<512 and untouched sinkhorn/hc_pre_norm/hc_post.",
+    "Add packed_kv.py using ds41f_mlx exact minimum floors (448*2^-126 for FP8, 6*2^-9 / 6*2^-126 for FP4) and exact amax/limit IEEE exponent bits, passing test_bit_exact_kernels bit-for-bit.",
+    "Add quantize_fp4_activation and multi-layout rope_activation in activation.py supporting exact copysign flash-1017 pre_woa FP8 (dynamically gated by execution_identity.numerical_profile()), exact FP4, out_heads_major, and out_groups.",
+    "Add pre-decoded BF16-key 4x32 2x4 MMA _INDEX_MMA_Q4K32 and upstream _radix_topk / index_select / _radix_index_topk in kernels.py, preserving exact top-k ordering and -1 padding.",
+    "Add prefill-only (count > _ROWWISE_ROWS=16) fused_engram_gate in engram.py, preserving bit-exact R=1..16 decode/verify path.",
+    "Wire host-cached _rope_table, zero-sync mx.array RoPE path, fused Q/O/wo_a path for glm_fast packed attention, fused Indexer Q rope+fp4, and index_select in language.py while keeping _hc_mixes/_hc_mix_weights and fallback pre_woa/einsum intact."
+  ]
+}

@@ -26,9 +26,16 @@ def _extract_all_overlays(root: Path) -> None:
 
 
 def test_wide_verify_copy_overlay_receipt_and_chain(tmp_path):
-    assert OVERLAYS[-1] == 'wide-verify-copy'
-    assert OVERLAYS.index('wide-verify-copy') == OVERLAYS.index('decode-fused') + 1
-    _extract_all_overlays(tmp_path)
+    assert 'wide-verify-copy' in OVERLAYS
+    idx = OVERLAYS.index('wide-verify-copy')
+    assert idx == OVERLAYS.index('decode-fused') + 1
+    with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
+        archive.extractall(tmp_path, filter='data')
+    for label in OVERLAYS[: idx + 1]:
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(SOURCES / f'{label}.patch')],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
     receipt = json.loads((SOURCES / 'wide-verify-copy.json').read_text())
     assert _sha256(SOURCES / 'wide-verify-copy.patch') == receipt['patch_sha256']
     for rel, entry in receipt['files'].items():

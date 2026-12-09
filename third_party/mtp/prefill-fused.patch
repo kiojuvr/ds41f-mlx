@@ -1,0 +1,1775 @@
+--- a/omlx/patches/deepseek_v41/activation.py
++++ b/omlx/patches/deepseek_v41/activation.py
+@@ -124,3 +124,207 @@
+         output_shapes=[shape],
+         output_dtypes=[dtype],
+     )[0]
++
++
++_FP4_SOURCE = r"""
++    const uint i = thread_position_in_grid.x;
++    uint n = 1;
++    for (int dim = 0; dim < x_ndim; ++dim) n *= x_shape[dim];
++    const float v = i < n ? float(x[i]) : 0.0f;
++    // Match quantization._quantize_activation(bits=4, group_size=32, e4m3_scale=False).
++    const float amax = max(simd_max(abs(v)), 0x1.8p-124f);
++    const uint pb = as_type<uint>(amax / 6.0f);
++    const int scale_exponent = max(int((pb >> 23) & 0xFFu) - 127 + int((pb & 0x7FFFFFu) != 0u), -126);
++    const float scale = as_type<float>(uint(scale_exponent + 127) << 23);
++    const float scaled = clamp(v / scale, -6.0f, 6.0f);
++    const float a = abs(scaled);
++    float q = 0.0f;
++    if (a > 5.0f) q = 6.0f;
++    else if (a >= 3.5f) q = 4.0f;
++    else if (a > 2.5f) q = 3.0f;
++    else if (a >= 1.75f) q = 2.0f;
++    else if (a > 1.25f) q = 1.5f;
++    else if (a >= 0.75f) q = 1.0f;
++    else if (a > 0.25f) q = 0.5f;
++    const float s = float(int(scaled > 0.0f) - int(scaled < 0.0f));
++    if (i < n) y[i] = T(s * q * scale);
++"""
++
++
++@cache
++def _fp4_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_fp4_activation",
++        input_names=["x"],
++        output_names=["y"],
++        source=_FP4_SOURCE,
++    )
++
++
++def quantize_fp4_activation(x):
++    """Single-pass FP4 (E2M1, group 32, E8M0) activation round trip."""
++    return _fp4_kernel()(
++        inputs=[x],
++        template=[("T", x.dtype)],
++        grid=(x.size, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[x.shape],
++        output_dtypes=[x.dtype],
++    )[0]
++
++
++# Single-pass RoPE on the last RD dims of each D-wide row (8 contiguous output elements per
++# thread; 4 adjacent lanes span one 32-element quantization group).
++# - QUANT_MODE: 0 = none, 1 = flash-1017 pre_woa FP8 (exact copysign + 1e-4 floor),
++#               2 = FP4 E2M1 group-32 E8M0 (exact match to quantize_activation bits=4).
++# - HEADS_MAJOR: input is [B, H, L, D]; output is [B, L, H, D].
++# - OUT_HEADS_MAJOR: input is [B, L, H, D]; output is [B, H, L, D] (QUANT_MODE == 0).
++# - OUT_GROUPS > 0: output is [B, G, L, HPG * D] (group-major for wo_a batched matmul).
++_ROPE_SOURCE = r"""
++    const uint N8 = meta[0], L = meta[1], ROW = meta[2];
++    const uint idx = thread_position_in_grid.x;
++    if (idx >= N8) return;
++    const size_t i = size_t(idx) * 8;
++    const uint d = uint(i % size_t(D));
++    size_t src = i;
++    uint l;
++    if (OUT_GROUPS > 0) {
++        const uint HPG = (ROW / D) / OUT_GROUPS;
++        const uint hpg = uint((i / size_t(D)) % size_t(HPG));
++        l = uint((i / size_t(D * HPG)) % size_t(L));
++        const uint g = uint((i / (size_t(D * HPG) * size_t(L))) % size_t(OUT_GROUPS));
++        const size_t b = i / (size_t(D * HPG) * size_t(L) * size_t(OUT_GROUPS));
++        const uint h = g * HPG + hpg;
++        src = HEADS_MAJOR
++            ? (((b * size_t(ROW / D) + size_t(h)) * size_t(L) + size_t(l)) * size_t(D) + size_t(d))
++            : (((b * size_t(L) + size_t(l)) * size_t(ROW / D) + size_t(h)) * size_t(D) + size_t(d));
++    } else if (OUT_HEADS_MAJOR) {
++        const uint H = ROW / D;
++        l = uint((i / size_t(D)) % size_t(L));
++        const uint h = uint((i / (size_t(D) * size_t(L))) % size_t(H));
++        const size_t b = i / (size_t(D) * size_t(L) * size_t(H));
++        src = ((b * size_t(L) + size_t(l)) * size_t(H) + size_t(h)) * size_t(D) + size_t(d);
++    } else if (HEADS_MAJOR) {
++        const uint H = ROW / D;
++        const uint h = uint((i / size_t(D)) % size_t(H));
++        l = uint((i / size_t(ROW)) % size_t(L));
++        const size_t b = i / (size_t(ROW) * size_t(L));
++        src = ((b * size_t(H) + size_t(h)) * size_t(L) + size_t(l)) * size_t(D) + size_t(d);
++    } else {
++        l = uint((i / size_t(ROW)) % size_t(L));
++    }
++    float v[8];
++    for (int j = 0; j < 8; ++j) v[j] = float(x[src + j]);
++    if (d >= uint(D - RD)) {
++        const size_t p = size_t(l) * size_t(RD / 2) + size_t((d - (D - RD)) / 2);
++        for (int j = 0; j < 8; j += 2) {
++            const float cs = cosv[p + j / 2];
++            const float sn = INVERSE ? -sinv[p + j / 2] : sinv[p + j / 2];
++            const float a = v[j], b2 = v[j + 1];
++            v[j] = float(T(a * cs - b2 * sn));
++            v[j + 1] = float(T(a * sn + b2 * cs));
++        }
++    }
++    if (QUANT_MODE == 0) {
++        for (int j = 0; j < 8; ++j) y[i + j] = T(v[j]);
++        return;
++    }
++    float amax = 0.0f;
++    for (int j = 0; j < 8; ++j) amax = max(amax, abs(v[j]));
++    amax = max(amax, simd_shuffle_xor(amax, 1u));
++    amax = max(amax, simd_shuffle_xor(amax, 2u));
++    if (QUANT_MODE == 1) {
++        // Exact match to ds41f_mlx.model_execution.activation.quantize_pre_woa
++        amax = max(amax, 1e-4f);
++        const uint scale_bits = as_type<uint>(amax * (1.0f / 448.0f));
++        const int scale_exponent = int((scale_bits >> 23) & 0xFFu) - 127 + int((scale_bits & 0x7FFFFFu) != 0u);
++        const float scale = as_type<float>(uint(scale_exponent + 127) << 23);
++        for (int j = 0; j < 8; ++j) {
++            const float scaled = clamp(v[j] / scale, -448.0f, 448.0f);
++            const float a = abs(scaled);
++            const int step_exponent = max(int((as_type<uint>(a) >> 23) & 0xFFu) - 127 - 3, -9);
++            const float step = as_type<float>(uint(step_exponent + 127) << 23);
++            y[i + j] = T(copysign(1.0f, scaled) * min(rint(a / step) * step, 448.0f) * scale);
++        }
++        return;
++    }
++    // QUANT_MODE == 2: FP4 E2M1 group-32 E8M0
++    amax = max(amax, 0x1.8p-124f);
++    const uint pb = as_type<uint>(amax / 6.0f);
++    const int scale_exponent = max(int((pb >> 23) & 0xFFu) - 127 + int((pb & 0x7FFFFFu) != 0u), -126);
++    const float scale = as_type<float>(uint(scale_exponent + 127) << 23);
++    for (int j = 0; j < 8; ++j) {
++        const float scaled = clamp(v[j] / scale, -6.0f, 6.0f);
++        const float a = abs(scaled);
++        float q = 0.0f;
++        if (a > 5.0f) q = 6.0f;
++        else if (a >= 3.5f) q = 4.0f;
++        else if (a > 2.5f) q = 3.0f;
++        else if (a >= 1.75f) q = 2.0f;
++        else if (a > 1.25f) q = 1.5f;
++        else if (a >= 0.75f) q = 1.0f;
++        else if (a > 0.25f) q = 0.5f;
++        const float s = float(int(scaled > 0.0f) - int(scaled < 0.0f));
++        y[i + j] = T(s * q * scale);
++    }
++"""
++
++
++@cache
++def _rope_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_rope_activation",
++        input_names=["x", "cosv", "sinv", "meta"],
++        output_names=["y"],
++        source=_ROPE_SOURCE,
++        header="#pragma clang fp contract(off)\n",
++    )
++
++
++def rope_activation(
++    x,
++    cos,
++    sin,
++    inverse=False,
++    quantize=False,
++    heads_major=False,
++    out_heads_major=False,
++    out_groups=0,
++):
++    """Fused Metal RoPE with optional layout transpose and FP8/FP4 quantization."""
++    rd = cos.shape[-1] * 2
++    length = x.shape[2] if heads_major else x.shape[1]
++    row = x.size // (x.shape[0] * length)
++    if out_groups:
++        heads = row // x.shape[-1]
++        shape = (x.shape[0], out_groups, length, (heads // out_groups) * x.shape[-1])
++    elif out_heads_major:
++        shape = (x.shape[0], x.shape[2], length, x.shape[3])
++    elif heads_major:
++        shape = (x.shape[0], length, x.shape[1], x.shape[3])
++    else:
++        shape = x.shape
++    if quantize == "fp4":
++        qmode = 2
++    elif quantize:
++        qmode = 1
++    else:
++        qmode = 0
++    n8 = x.size // 8
++    return _rope_kernel()(
++        inputs=[x, cos, sin, mx.array([n8, length, row], mx.uint32)],
++        template=[
++            ("T", x.dtype),
++            ("D", x.shape[-1]),
++            ("RD", rd),
++            ("INVERSE", bool(inverse)),
++            ("QUANT_MODE", qmode),
++            ("HEADS_MAJOR", bool(heads_major)),
++            ("OUT_HEADS_MAJOR", bool(out_heads_major)),
++            ("OUT_GROUPS", int(out_groups)),
++        ],
++        grid=(n8, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[shape],
++        output_dtypes=[x.dtype],
++    )[0]
+--- a/omlx/patches/deepseek_v41/engram.py
++++ b/omlx/patches/deepseek_v41/engram.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: MIT
+ """Token-normalized Engram lookup with request-local lookback."""
+ 
++from functools import cache
+ import math
+ 
+ import mlx.core as mx
+@@ -155,6 +156,90 @@
+     return mx.concatenate(parts, axis=0)
+ 
+ 
++_ENGRAM_GATE_SOURCE = r"""
++    // One threadgroup (256 threads) per (row, stream s in 0..HC-1).
++    const uint row = threadgroup_position_in_grid.x;
++    const uint s = threadgroup_position_in_grid.y;
++    const uint tid = thread_position_in_threadgroup.x;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    threadgroup float sum_xx[8], sum_kk[8], sum_dot[8];
++    const size_t h_base = (size_t(row) * HC + s) * D;
++    const size_t k_base = size_t(row) * ((HC + 1) * D) + size_t(s) * D;
++    const size_t v_base = size_t(row) * ((HC + 1) * D) + size_t(HC) * D;
++    const size_t w_base = size_t(s) * D;
++    float xx = 0.0f, kk = 0.0f, dt = 0.0f;
++    for (uint d = tid; d < D; d += 256) {
++        const float xv = float(h[h_base + d]);
++        const float kv = float(kv_in[k_base + d]);
++        xx += xv * xv;
++        kk += kv * kv;
++        dt += xv * float(q_weight[w_base + d]) * float(k_weight[w_base + d]) * kv;
++    }
++    xx = simd_sum(xx); kk = simd_sum(kk); dt = simd_sum(dt);
++    if (lane == 0) { sum_xx[sg] = xx; sum_kk[sg] = kk; sum_dot[sg] = dt; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0) {
++        float txx = simd_sum(lane < 8 ? sum_xx[lane] : 0.0f);
++        float tkk = simd_sum(lane < 8 ? sum_kk[lane] : 0.0f);
++        float tdt = simd_sum(lane < 8 ? sum_dot[lane] : 0.0f);
++        if (lane == 0) {
++            float g;
++            if (HAS_MASK && image_mask[row]) {
++                g = 0.0f;
++            } else {
++                const float inv = rsqrt(txx / float(D) + eps[0]) * rsqrt(tkk / float(D) + eps[0]);
++                const float dot = tdt * inv * rsqrt(float(D));
++                const float arg = dot == 0.0f ? 0.001f : (dot > 0.0f ? 1.0f : -1.0f) * sqrt(max(abs(dot), 1e-6f));
++                const float neg_s = 1.0f / (1.0f + exp(abs(arg)));
++                g = arg < 0.0f ? neg_s : 1.0f - neg_s;
++            }
++            sum_xx[0] = g;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float gate = sum_xx[0];
++    for (uint d = tid; d < D; d += 256) {
++        const float xv = float(h[h_base + d]);
++        const float vv = float(kv_in[v_base + d]);
++        y[h_base + d] = T(xv + gate * vv);
++    }
++"""
++
++
++@cache
++def _engram_gate_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_engram_gate",
++        input_names=["h", "kv_in", "q_weight", "k_weight", "image_mask", "eps"],
++        output_names=["y"],
++        source=_ENGRAM_GATE_SOURCE,
++        header="#pragma clang fp contract(off)\n",
++    )
++
++
++def fused_engram_gate(h, kv, q_weight, k_weight, image_mask, norm_eps):
++    """Single-pass FP32 Engram gating without materializing FP32 [B, L, HC, D] scratch."""
++    hc = h.shape[-2]
++    dim = h.shape[-1]
++    rows = h.size // (hc * dim)
++    has_mask = image_mask is not None
++    mask = image_mask.astype(mx.bool_) if has_mask else mx.zeros((1,), mx.bool_)
++    return _engram_gate_kernel()(
++        inputs=[h, kv, q_weight, k_weight, mask, mx.array([norm_eps], mx.float32)],
++        template=[
++            ("T", h.dtype),
++            ("D", dim),
++            ("HC", hc),
++            ("HAS_MASK", has_mask),
++        ],
++        grid=(rows * 256, hc, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[h.shape],
++        output_dtypes=[h.dtype],
++    )[0]
++
++
+ class Engram(nn.Module):
+     def __init__(self, config, table_index):
+         super().__init__()
+@@ -187,6 +272,19 @@
+             kv = kv.reshape(*rows.shape[:-1], -1)
+         else:
+             kv = self.wkv(rows)
++            if (
++                count > _ROWWISE_ROWS
++                and mx.default_device() == mx.gpu
++                and h.ndim == 4
++                and h.shape[-2] == c.hc_mult
++                and h.shape[-1] == c.dim
++                and kv.dtype == h.dtype
++                and h.dtype in (mx.bfloat16, mx.float16, mx.float32)
++                and self.q_weight.dtype == self.k_weight.dtype
++            ):
++                return fused_engram_gate(
++                    h, kv, self.q_weight, self.k_weight, image_mask, c.norm_eps
++                )
+         key, value = mx.split(kv, [c.dim * c.hc_mult], axis=-1)
+         key = key.astype(mx.float32).reshape(*h.shape)
+         x = h.astype(mx.float32)
+--- /dev/null
++++ b/omlx/patches/deepseek_v41/fused_attention.py
+@@ -0,0 +1,226 @@
++# SPDX-License-Identifier: MIT
++"""Fused packed sparse attention for DeepSeek V4.1, bitwise identical to the three-kernel
++matrix path it replaced (kept as the oracle in tests/test_deepseek_v41_fused_attention.py).
++
++Exactness contract (C0, bitwise). For every (query, head, dim) the arithmetic is the
++reference's, in the reference's order:
++  * packed KV values come from read_kv's expressions, kept in fp32
++  * scores: 8x8 simdgroup MMA over D/4-wide quarters, k ascending in steps of 8, each
++    quarter from a zero accumulator; quarters summed left to right, then * scale;
++    invalid slots are -inf
++  * value block b (64 keys): max is the running prefix max (from -1e30) through the
++    block end; p = exp(s - max); PV uses float(bfloat16_t(p)) and the block denominator
++    sums unrounded p in key order; PV is 8x8 MMA over the block's eight 8-key tiles in
++    ascending order from a zero accumulator
++  * merge: blocks ascending, correction = exp(prev_max - max_b), den = den*corr + den_b,
++    acc = acc*corr + pv_b; den += exp(sink - max); out = T(acc / den)
++
++Where the time goes instead:
++  * each packed row is decoded once per call into fp32 (all cached rows for long query
++    blocks; only each query's selected rows when that is smaller, e.g. decode), not once
++    per (query, 8 heads, pass) as in the three-kernel reference
++  * one threadgroup per (query, 8 heads) with 32 dimension slices; all score chains of a
++    64-key block run without intermediate barriers, MMA operands come straight from the
++    decoded rows, probabilities are computed in parallel
++Measured on M3 Ultra, real prefill inputs (2048 queries, 64 heads, 640 slots): 177 -> 28 ms;
++decode (1 query): 0.109 -> 0.041 ms per layer, flat from 2k to 64k cached rows.
++"""
++
++from functools import cache
++
++import mlx.core as mx
++
++from .packed_attention import _READ
++
++_ATTENTION = r"""
++    constexpr int TPG = HT / 8 * SL * 32;
++    constexpr int NSG = TPG / 32;
++    constexpr int CHAINS = HT / 8 * 8 * 4;                 // head groups x 8 tiles x 4 quarters
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint query = threadgroup_position_in_grid.y;
++    const uint head0 = threadgroup_position_in_grid.x * HT;
++    const int H = meta[0], W = meta[1], C = meta[2], NW = meta[3], NC = meta[4];
++    const int count = W + C, NB = (count + 63) / 64;
++    const uint fm = ((lane >> 2) & 4) + ((lane >> 1) & 3);
++    const uint fn = (((lane >> 2) & 2) << 1) + ((lane & 1) << 1);
++    threadgroup float dots[CHAINS * 64];
++    threadgroup float sblock[HT * 64];
++    threadgroup float probability[HT * 64], praw[HT * 64];
++    threadgroup int rowidx[64];
++    threadgroup float running_max[HT], block_max[HT], correction[HT], den_block[HT], den_run[HT];
++    if (tid < uint(HT)) { running_max[tid] = -1e30f; den_run[tid] = 0.0f; }
++    const uint hg = sg / SL, slice = sg % SL;              // PV role
++    const uint head = head0 + hg * 8 + fm;
++    simdgroup_matrix<float, 8, 8> acc[D / (8 * SL)], pv[D / (8 * SL)];
++    _Pragma("unroll") for (int v = 0; v < D / (8 * SL); ++v) {
++        acc[v].thread_elements()[0] = 0.0f; acc[v].thread_elements()[1] = 0.0f;
++    }
++    for (int b = 0; b < NB; ++b) {
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid < 64) {
++            const int j = b * 64 + int(tid);
++            const bool compressed = j >= W;
++            const int row = j >= count ? -1 : compressed ? ci[query * C + j - W] : wi[query * W + j];
++            const bool ok = row >= 0 && row < (compressed ? NC : NW);
++            rowidx[tid] = ok ? (compressed ? NW + row : row) : -1;
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        // ---- score chains: chain = (head group, tile, quarter) ----
++        for (uint chain = sg; chain < uint(CHAINS); chain += NSG) {
++            const uint cg = chain / 32, tile = (chain / 4) % 8, quarter = chain % 4;
++            const uint chead = head0 + cg * 8 + fm;
++            const int r0 = rowidx[tile * 8 + fn], r1 = rowidx[tile * 8 + fn + 1];
++            simdgroup_matrix<float, 8, 8> score, a, bm;
++            score.thread_elements()[0] = 0.0f; score.thread_elements()[1] = 0.0f;
++            for (int k = quarter * (D / 4); k < int(quarter + 1) * (D / 4); k += 8) {
++                a.thread_elements()[0] = chead < uint(H) ? float(q[(query * H + chead) * D + k + fn]) : 0.0f;
++                a.thread_elements()[1] = chead < uint(H) ? float(q[(query * H + chead) * D + k + fn + 1]) : 0.0f;
++                bm.thread_elements()[0] = r0 >= 0 ? float(kv[size_t(r0) * D + k + fm]) : 0.0f;
++                bm.thread_elements()[1] = r1 >= 0 ? float(kv[size_t(r1) * D + k + fm]) : 0.0f;
++                simdgroup_multiply_accumulate(score, a, bm, score);
++            }
++            dots[chain * 64 + fm * 8 + fn] = score.thread_elements()[0];
++            dots[chain * 64 + fm * 8 + fn + 1] = score.thread_elements()[1];
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint i = tid; i < uint(HT * 64); i += TPG) {
++            const uint hh = i / 64, key = i % 64, tile = key / 8, r = key % 8;
++            const uint base = (((hh / 8) * 8 + tile) * 4) * 64 + (hh % 8) * 8 + r;
++            float sum = dots[base] + dots[base + 64] + dots[base + 128] + dots[base + 192];
++            sblock[hh * 64 + key] = (rowidx[key] >= 0 && head0 + hh < uint(H)) ? sum * scalep[0] : -INFINITY;
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid < uint(HT)) {
++            float m = running_max[tid];
++            for (int s = 0; s < 64; ++s) m = max(m, sblock[tid * 64 + s]);
++            block_max[tid] = m;
++            correction[tid] = exp(running_max[tid] - m);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint i = tid; i < uint(HT * 64); i += TPG) {
++            const uint hh = i / 64, key = i % 64;
++            const float p = head0 + hh < uint(H) && rowidx[key] >= 0 ? exp(sblock[hh * 64 + key] - block_max[hh]) : 0.0f;
++            praw[hh * 64 + key] = p;
++            probability[hh * 64 + key] = float(bfloat16_t(p));
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid < uint(HT)) {
++            float total = 0.0f;
++            for (uint key = 0; key < 64; ++key) total += praw[tid * 64 + key];
++            den_block[tid] = total;
++        }
++        _Pragma("unroll") for (int v = 0; v < D / (8 * SL); ++v) {
++            pv[v].thread_elements()[0] = 0.0f; pv[v].thread_elements()[1] = 0.0f;
++        }
++        simdgroup_matrix<float, 8, 8> a, bm;
++        for (uint tile = 0; tile < 8; ++tile) {
++            a.thread_elements()[0] = probability[(hg * 8 + fm) * 64 + tile * 8 + fn];
++            a.thread_elements()[1] = probability[(hg * 8 + fm) * 64 + tile * 8 + fn + 1];
++            const int r = rowidx[tile * 8 + fm];
++            _Pragma("unroll") for (int v = 0; v < D / (8 * SL); ++v) {
++                const uint d = slice * (D / SL) + v * 8 + fn;
++                bm.thread_elements()[0] = r >= 0 ? float(kv[size_t(r) * D + d]) : 0.0f;
++                bm.thread_elements()[1] = r >= 0 ? float(kv[size_t(r) * D + d + 1]) : 0.0f;
++                simdgroup_multiply_accumulate(pv[v], a, bm, pv[v]);
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        const float corr = correction[hg * 8 + fm];
++        _Pragma("unroll") for (int v = 0; v < D / (8 * SL); ++v) {
++            acc[v].thread_elements()[0] = acc[v].thread_elements()[0] * corr + pv[v].thread_elements()[0];
++            acc[v].thread_elements()[1] = acc[v].thread_elements()[1] * corr + pv[v].thread_elements()[1];
++        }
++        if (tid < uint(HT)) {
++            den_run[tid] = den_run[tid] * correction[tid] + den_block[tid];
++            running_max[tid] = block_max[tid];
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (head < uint(H)) {
++        const float denominator = den_run[hg * 8 + fm] + exp(float(sink[head]) - running_max[hg * 8 + fm]);
++        _Pragma("unroll") for (int v = 0; v < D / (8 * SL); ++v) {
++            const uint d = slice * (D / SL) + v * 8 + fn;
++            out[(query * H + head) * D + d] = T(acc[v].thread_elements()[0] / denominator);
++            out[(query * H + head) * D + d + 1] = T(acc[v].thread_elements()[1] / denominator);
++        }
++    }
++"""
++
++_ATTENTION_GATHERED = _ATTENTION.replace(
++    "rowidx[tid] = ok ? (compressed ? NW + row : row) : -1;",
++    "rowidx[tid] = ok ? int(query) * count + j : -1;")
++
++_DECODE_ROWS = r"""
++    const uint e = thread_position_in_grid.x;               // one thread per (row, 8 dims)
++    const int NW = meta[0], NC = meta[1];
++    const uint row = e / (D / 8), d0 = (e % (D / 8)) * 8;
++    if (row >= uint(NW + NC)) return;
++    const bool compressed = row >= uint(NW);
++    const int r = compressed ? int(row) - NW : int(row);
++    for (uint d = d0; d < d0 + 8; ++d)
++        out[size_t(row) * D + d] = read_kv(window, pooled, r, d, D, compressed, 0.0f, 0, false);
++"""
++
++_DECODE_GATHER = r"""
++    const uint e = thread_position_in_grid.x;               // (query, slot, 8 dims)
++    const int W = meta[0], C = meta[1], NW = meta[2], NC = meta[3], L = meta[4];
++    const int count = W + C;
++    const uint per_query = uint(count) * (D / 8);
++    const uint query = e / per_query, rem = e % per_query, slot = rem / (D / 8), d0 = (rem % (D / 8)) * 8;
++    if (query >= uint(L)) return;
++    const int j = int(slot);
++    const bool compressed = j >= W;
++    const int row = compressed ? ci[query * C + j - W] : wi[query * W + j];
++    const bool ok = row >= 0 && row < (compressed ? NC : NW);
++    for (uint d = d0; d < d0 + 8; ++d)
++        out[(size_t(query) * count + slot) * D + d] = ok ? read_kv(window, pooled, row, d, D, compressed, 0.0f, 0, false) : 0.0f;
++"""
++
++@cache
++def _kernel(name, source, inputs):
++    header = _READ + ("\n#include <metal_simdgroup_matrix>\n" if "simdgroup" in source else "")
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_" + name, input_names=list(inputs), output_names=["out"],
++        source=source, header=header)
++
++
++def supported(q):
++    _, _, heads, dim = q.shape
++    return q.dtype == mx.bfloat16 and dim % 32 == 0 and dim <= 512 and heads % 8 == 0
++
++
++def fused_mma_attention(q, window, pooled, wi, ci, sink, scale):
++    _, length, heads, dim = q.shape
++    nw, nc, w, c = window.shape[1], pooled.shape[1], wi.shape[-1], ci.shape[-1]
++    wi = wi.astype(mx.int32) if wi.size else mx.zeros((1,), mx.int32)
++    ci = ci.astype(mx.int32) if ci.size else mx.zeros((1,), mx.int32)
++    window = window if window.size else mx.zeros((1,), mx.uint8)
++    pooled = pooled if pooled.size else mx.zeros((1,), mx.uint8)
++    if length * (w + c) < nw + nc:
++        kv = _kernel("decode_gather_f32", _DECODE_GATHER, ("window", "pooled", "wi", "ci", "meta"))(
++            inputs=[window, pooled, wi, ci, mx.array([w, c, nw, nc, length], mx.int32)],
++            template=[("D", dim)], grid=(max(1, length * (w + c) * (dim // 8)), 1, 1),
++            threadgroup=(256, 1, 1), output_shapes=[(max(1, length * (w + c)), dim)],
++            output_dtypes=[mx.float32])[0]
++        attention = _kernel("fused_attention_gathered", _ATTENTION_GATHERED,
++                            ("q", "kv", "wi", "ci", "sink", "meta", "scalep"))
++    else:
++        kv = _kernel("decode_rows_f32", _DECODE_ROWS, ("window", "pooled", "meta"))(
++            inputs=[window, pooled, mx.array([nw, nc], mx.int32)],
++            template=[("D", dim)], grid=(max(1, (nw + nc) * (dim // 8)), 1, 1),
++            threadgroup=(256, 1, 1), output_shapes=[(max(1, nw + nc), dim)],
++            output_dtypes=[mx.float32])[0]
++        attention = _kernel("fused_attention", _ATTENTION,
++                            ("q", "kv", "wi", "ci", "sink", "meta", "scalep"))
++    # 32 dimension slices of D / 32 (D = 512: two 8-wide MMA tiles per simdgroup); smaller
++    # heads use fewer slices so every slice still owns a whole number of 8-wide tiles.
++    heads_per_tg, slices = 8, 32
++    while (dim // 8) % slices:
++        slices //= 2
++    return attention(
++        inputs=[q, kv, wi, ci, sink, mx.array([heads, w, c, nw, nc], mx.int32), mx.array([scale])],
++        template=[("D", dim), ("HT", heads_per_tg), ("SL", slices), ("T", q.dtype)],
++        grid=(heads // heads_per_tg * slices * 32, length, 1),
++        threadgroup=(heads_per_tg // 8 * slices * 32, 1, 1),
++        output_shapes=[q.shape], output_dtypes=[q.dtype])[0]
+--- a/omlx/patches/deepseek_v41/hyper_connection.py
++++ b/omlx/patches/deepseek_v41/hyper_connection.py
+@@ -269,11 +269,117 @@
+         source=_PROJECTION_WARP_SOURCE if warp else _PROJECTION_SOURCE,
+     )
+ 
++
++# RM rows per threadgroup share each fn load, and each of the NT / 32
++# simdgroups multiplies one contiguous K slice on 8x8 fp32 simdgroup matrices.
++# The slice partials and squares are summed in threadgroup memory.
++_PROJECTION_TILED_SOURCE = r"""
++    constexpr int NSG = NT / 32;
++    constexpr int RT = RM / 8;
++    constexpr int KS = K / NSG;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint tid = thread_position_in_threadgroup.x;
++    const int row0 = int(threadgroup_position_in_grid.x) * RM;
++    int rows = 1;
++    for (int dim = 0; dim + 2 < x_ndim; ++dim) rows *= x_shape[dim];
++    threadgroup float part[NSG][RM][24];
++    threadgroup float square_part[NSG][RM];
+ 
++    // This lane's two elements of an 8x8 matrix: (fm, fc) and (fm, fc + 1).
++    const short qid = short(lane / 4);
++    const short fm = (qid & 4) + short((lane / 2) % 4);
++    const short fc = (qid & 2) * 2 + short(lane % 2) * 2;
++    bool valid[RT];
++    const device T* xa[RT];
++    for (int t = 0; t < RT; ++t) {
++        const int row = row0 + t * 8 + fm;
++        valid[t] = row < rows;
++        xa[t] = x + (size_t)(valid[t] ? row : row0) * K + fc;
++    }
++    // B[k][n] = fn[n][k].
++    const device float* fb = fn + fc * K + fm;
++    simdgroup_matrix<float, 8, 8> a, b0, b1, b2;
++    simdgroup_matrix<float, 8, 8> c[RT][3];
++    float square[RT];
++    for (int t = 0; t < RT; ++t) {
++        square[t] = 0.0f;
++        for (int j = 0; j < 3; ++j) c[t][j] = simdgroup_matrix<float, 8, 8>(0.0f);
++    }
++    const int k_begin = int(sg) * KS;
++    for (int k0 = k_begin; k0 < k_begin + KS; k0 += 8) {
++        reinterpret_cast<thread float2&>(b0.thread_elements()) =
++            float2(fb[k0], fb[K + k0]);
++        reinterpret_cast<thread float2&>(b1.thread_elements()) =
++            float2(fb[8 * K + k0], fb[9 * K + k0]);
++        reinterpret_cast<thread float2&>(b2.thread_elements()) =
++            float2(fb[16 * K + k0], fb[17 * K + k0]);
++        for (int t = 0; t < RT; ++t) {
++            const float2 value = valid[t]
++                ? float2(*(const device vec<T, 2>*)(xa[t] + k0)) : float2(0.0f);
++            square[t] = fma(value.x, value.x, square[t]);
++            square[t] = fma(value.y, value.y, square[t]);
++            reinterpret_cast<thread float2&>(a.thread_elements()) = value;
++            simdgroup_multiply_accumulate(c[t][0], a, b0, c[t][0]);
++            simdgroup_multiply_accumulate(c[t][1], a, b1, c[t][1]);
++            simdgroup_multiply_accumulate(c[t][2], a, b2, c[t][2]);
++        }
++    }
++    for (int t = 0; t < RT; ++t) {
++        // Lane bits 0 and 3 select the column, so these lanes share row fm.
++        float total = square[t];
++        total += simd_shuffle_xor(total, 1);
++        total += simd_shuffle_xor(total, 8);
++        if ((lane & 9) == 0) square_part[sg][t * 8 + fm] = total;
++        for (int j = 0; j < 3; ++j)
++            simdgroup_store(c[t][j], &part[sg][t * 8][j * 8], 24);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (int o = int(tid); o < RM * 24; o += NT) {
++        const int m = o / 24, j = o % 24;
++        if (row0 + m >= rows) continue;
++        float value = 0.0f, total = 0.0f;
++        for (int s = 0; s < NSG; ++s) {
++            value += part[s][m][j];
++            total += square_part[s][m];
++        }
++        y[(row0 + m) * 24 + j] = value * rsqrt(total / float(K) + eps[0]);
++    }
++"""
++
++_TILED_ROWS, _TILED_THREADS = 16, 512
++PROJECTION_WIDTH_MULTIPLE = 8 * _TILED_THREADS // 32
++
++
++@cache
++def _projection_tiled_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_hc_projection_tiled",
++        input_names=["x", "fn", "eps"],
++        output_names=["y"],
++        source=_PROJECTION_TILED_SOURCE,
++        header="#include <metal_simdgroup_matrix>\n",
++    )
++
++
+ def fused_hc_projection(x, fn, eps):
+     """Project BF16 residual streams with FP32 weights and accumulators."""
+     width = x.shape[-1] * 4
+     rows = x.size // width
++    if rows >= 512 and width % PROJECTION_WIDTH_MULTIPLE == 0:
++        return _projection_tiled_kernel()(
++            inputs=[x, fn, mx.array([eps], mx.float32)],
++            template=[
++                ("T", x.dtype),
++                ("K", width),
++                ("RM", _TILED_ROWS),
++                ("NT", _TILED_THREADS),
++            ],
++            grid=((rows + _TILED_ROWS - 1) // _TILED_ROWS * _TILED_THREADS, 1, 1),
++            threadgroup=(_TILED_THREADS, 1, 1),
++            output_shapes=[(*x.shape[:-2], 24)],
++            output_dtypes=[mx.float32],
++        )[0]
+     # Small batches need more warps to occupy the GPU.
+     threads = 32 if rows >= 1024 else 256
+     return _projection_kernel(warp=threads == 32)(
+@@ -284,3 +390,4 @@
+         output_shapes=[(*x.shape[:-2], 24)],
+         output_dtypes=[mx.float32],
+     )[0]
++
+--- a/omlx/patches/deepseek_v41/kernels.py
++++ b/omlx/patches/deepseek_v41/kernels.py
+@@ -400,8 +400,185 @@
+         output_shapes=[q.shape],
+         output_dtypes=[q.dtype],
+     )[0]
++
+ 
+ 
++_DECODE_INDEX_KEYS = r"""
++    const uint i = thread_position_in_grid.x;
++    const uint N = meta[0];
++    if (i >= N * (D / 2)) return;
++    const uint row = i / (D / 2);
++    const uint pair = i % (D / 2);
++    const uint d0 = pair * 2;
++    const size_t base = size_t(row) * (D / 2 + D / 32);
++    const uchar packed = keys[base + pair];
++    const int exp = int(keys[base + D / 2 + d0 / 32]) - 127;
++    const float table[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
++    const uchar c0 = packed & 15u, c1 = packed >> 4;
++    out[size_t(row) * D + d0] = bfloat16_t(ldexp((c0 & 8u ? -1.0f : 1.0f) * table[c0 & 7u], exp));
++    out[size_t(row) * D + d0 + 1] = bfloat16_t(ldexp((c1 & 8u ? -1.0f : 1.0f) * table[c1 & 7u], exp));
++"""
++
++_INDEX_MMA_Q4K32 = r"""
++    // 4 simdgroups (128 threads): 4 queries x 32 pre-decoded BF16 keys per threadgroup.
++    // Each simdgroup owns 1 query x 32 keys with 2x4 (16 heads x 32 keys) FP32 MMA blocking.
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint block = threadgroup_position_in_grid.x * 32;
++    const uint query = threadgroup_position_in_grid.y * 4 + sg;
++    const int H = HEADS, N = meta[1], M = meta[2], start = meta[3], ratio = RATIO, L = meta[6];
++    const uint fm = ((lane >> 2) & 4) + ((lane >> 1) & 3);
++    const uint fn = (((lane >> 2) & 2) << 1) + ((lane & 1) << 1);
++
++    threadgroup bfloat16_t ktile[D * 32];
++    for (uint j = 0; j < 8; ++j) {
++        const uint col = sg * 8 + j;
++        const uint pos = block + col;
++        const bool in_bounds = pos < uint(M) && int(pos) < N;
++        const size_t src_base = in_bounds ? size_t(pos) * D : 0;
++        #pragma clang loop unroll(full)
++        for (uint v = 0; v < D / 32; ++v) {
++            const uint d = lane + v * 32;
++            ktile[d * 32 + col] = in_bounds ? keys_dec[src_base + d] : bfloat16_t(0.0f);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (query >= uint(L)) return;
++
++    const int causal_limit = (start + int(query) + 1) / ratio - meta[5];
++    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
++    float t4 = 0.0f, t5 = 0.0f, t6 = 0.0f, t7 = 0.0f;
++    const device QT* q_base = q + size_t(query) * H * D;
++    const device float* w_base = weights + size_t(query) * H;
++
++    for (int h = 0; h < H; h += 16) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
++        simdgroup_matrix<float, 8, 8> c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1, b2, b3;
++        const device QT* qa0 = q_base + size_t(h + fm) * D + fn;
++        const device QT* qa1 = q_base + size_t(h + 8 + fm) * D + fn;
++        #pragma clang loop unroll(full)
++        for (int d = 0; d < D; d += 8) {
++            a0.thread_elements()[0] = float(qa0[d]);
++            a0.thread_elements()[1] = float(qa0[d + 1]);
++            a1.thread_elements()[0] = float(qa1[d]);
++            a1.thread_elements()[1] = float(qa1[d + 1]);
++            const threadgroup bfloat16_t* kb = ktile + (d + fm) * 32 + fn;
++            b0.thread_elements()[0] = float(kb[0]);  b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]);  b1.thread_elements()[1] = float(kb[9]);
++            b2.thread_elements()[0] = float(kb[16]); b2.thread_elements()[1] = float(kb[17]);
++            b3.thread_elements()[0] = float(kb[24]); b3.thread_elements()[1] = float(kb[25]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00);
++            simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c02, a0, b2, c02);
++            simdgroup_multiply_accumulate(c03, a0, b3, c03);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10);
++            simdgroup_multiply_accumulate(c11, a1, b1, c11);
++            simdgroup_multiply_accumulate(c12, a1, b2, c12);
++            simdgroup_multiply_accumulate(c13, a1, b3, c13);
++        }
++        const float w0 = w_base[h + fm];
++        const float w1 = w_base[h + 8 + fm];
++        t0 += max(c00.thread_elements()[0], 0.0f) * w0 + max(c10.thread_elements()[0], 0.0f) * w1;
++        t1 += max(c00.thread_elements()[1], 0.0f) * w0 + max(c10.thread_elements()[1], 0.0f) * w1;
++        t2 += max(c01.thread_elements()[0], 0.0f) * w0 + max(c11.thread_elements()[0], 0.0f) * w1;
++        t3 += max(c01.thread_elements()[1], 0.0f) * w0 + max(c11.thread_elements()[1], 0.0f) * w1;
++        t4 += max(c02.thread_elements()[0], 0.0f) * w0 + max(c12.thread_elements()[0], 0.0f) * w1;
++        t5 += max(c02.thread_elements()[1], 0.0f) * w0 + max(c12.thread_elements()[1], 0.0f) * w1;
++        t6 += max(c03.thread_elements()[0], 0.0f) * w0 + max(c13.thread_elements()[0], 0.0f) * w1;
++        t7 += max(c03.thread_elements()[1], 0.0f) * w0 + max(c13.thread_elements()[1], 0.0f) * w1;
++    }
++    for (uint i = 0; i < 3; ++i) {
++        const uint mask = i == 0 ? 2u : (i == 1 ? 4u : 16u);
++        t0 += simd_shuffle_xor(t0, mask); t1 += simd_shuffle_xor(t1, mask);
++        t2 += simd_shuffle_xor(t2, mask); t3 += simd_shuffle_xor(t3, mask);
++        t4 += simd_shuffle_xor(t4, mask); t5 += simd_shuffle_xor(t5, mask);
++        t6 += simd_shuffle_xor(t6, mask); t7 += simd_shuffle_xor(t7, mask);
++    }
++    if (fm == 0) {
++        float vals[8] = {t0, t1, t2, t3, t4, t5, t6, t7};
++        for (uint blk = 0; blk < 4; ++blk) {
++            for (uint j = 0; j < 2; ++j) {
++                const uint pos = block + blk * 8 + fn + j;
++                if (pos < uint(M)) {
++                    const bool valid = int(pos) < N && int(pos) < causal_limit;
++                    scores[size_t(query) * M + pos] = valid ? vals[blk * 2 + j] : -INFINITY;
++                }
++            }
++        }
++    }
++"""
++
++
++@cache
++def _decode_index_keys_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_decode_index_keys_bf16",
++        input_names=["keys", "meta"],
++        output_names=["out"],
++        source=_DECODE_INDEX_KEYS,
++    )
++
++
++@cache
++def _index_q4k32_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_packed_index_mma_q4k32",
++        input_names=["q", "keys_dec", "weights", "meta"],
++        output_names=["scores"],
++        source=_INDEX_MMA_Q4K32,
++        header=_HEADER,
++    )
++
++
++def _can_use_decoded_index_mma(q, keys):
++    # Prefill only (q.shape[1] > 16): R=1..16 decode/verify stays on packed _INDEX_MMA
++    # so verify cycles never allocate/write a full [N, 128] decoded key buffer.
++    return (
++        mx.default_device() == mx.gpu
++        and q.shape[1] > 16
++        and keys.shape[1] >= 256
++        and q.shape[2] >= 16
++        and q.shape[2] % 16 == 0
++        and q.shape[3] == 128
++    )
++
++
++def _decode_index_keys(keys, dim):
++    nkeys = keys.shape[1]
++    return _decode_index_keys_kernel()(
++        inputs=[keys, mx.array([nkeys], mx.uint32)],
++        template=[("D", dim)],
++        grid=(max(1, nkeys * (dim // 2)), 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(nkeys, dim)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++
++
++def _packed_index_scores_decoded(q, keys_dec, weights, start, ratio, *, key_start=0):
++    _, length, heads, dim = q.shape
++    nkeys = keys_dec.shape[0]
++    return _index_q4k32_kernel()(
++        inputs=[
++            q,
++            keys_dec,
++            weights.astype(mx.float32),
++            mx.array([heads, nkeys, nkeys, start, ratio, key_start, length], mx.int32),
++        ],
++        template=[
++            ("D", dim),
++            ("HEADS", heads),
++            ("RATIO", ratio),
++            ("QT", q.dtype),
++        ],
++        grid=(((nkeys + 31) // 32) * 128, (length + 3) // 4, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(1, length, nkeys)],
++        output_dtypes=[mx.float32],
++    )[0]
++
++
+ def packed_index_scores(
+     q, keys, weights, start, ratio, candidates=None, *, key_start=0
+ ):
+@@ -422,6 +599,11 @@
+         raise ValueError("Invalid packed index row width")
+     if not width:
+         return mx.zeros((1, length, 0), mx.float32)
++    if candidates is None and _can_use_decoded_index_mma(q, keys):
++        keys_dec = _decode_index_keys(keys, dim)
++        return _packed_index_scores_decoded(
++            q, keys_dec, weights, start, ratio, key_start=key_start
++        )
+     mma = dim <= 128 and heads >= 8
+     head_split = mma and heads >= 32
+     cols = 16 if head_split else 32
+@@ -715,6 +897,357 @@
+     return winners
+ 
+ 
++
++_RADIX_HEADER = r"""
++// Order-preserving key: larger scores give larger keys, and -0 equals +0.
++inline uint v41_score_key(float x) {
++    const uint u = as_type<uint>(x == 0.0f ? 0.0f : x);
++    return (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
++}
++"""
++
++# Exact top-k of each score row with two reads of the row:
++# - Pass 1 builds a histogram of the top 12 key bits and finds the bin that
++#   holds the K-th largest key.
++# - Pass 2 writes every id above that bin and gathers the bin members, which
++#   are sorted by (key desc, id asc) in threadgroup memory.
++# - A threshold bin larger than CAP falls back to four 8-bit radix passes.
++# The selected set equals a full sort with ties broken by the lower id.
++_RADIX_TOPK = r"""
++    constexpr uint CAP = 2048, BINS = 4096;
++    const uint tid = thread_index_in_threadgroup;
++    const uint row = threadgroup_position_in_grid.x;
++    const uint n = scores_shape[2], K = meta[0];
++    const device float* s = scores + size_t(row) * n;
++    device int* out = ids + size_t(row) * K;
++    threadgroup ulong buf[CAP];
++    threadgroup atomic_uint* hist = (threadgroup atomic_uint*)buf;
++    threadgroup atomic_uint counters[2];
++    threadgroup uint part[256];
++    threadgroup uint threshold_bin, above, need;
++    for (uint b = tid; b < BINS; b += 256)
++        atomic_store_explicit(hist + b, 0, memory_order_relaxed);
++    if (tid < 2) atomic_store_explicit(counters + tid, 0, memory_order_relaxed);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint i = tid; i < n; i += 256)
++        atomic_fetch_add_explicit(
++            hist + (v41_score_key(s[i]) >> 20), 1, memory_order_relaxed);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    // Thread t owns 16 bins counted down from the top bin.
++    uint local = 0;
++    for (uint j = 0; j < 16; ++j)
++        local += atomic_load_explicit(
++            hist + (BINS - 1 - (tid * 16 + j)), memory_order_relaxed);
++    part[tid] = local;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0) {
++        uint acc = 0, t = 0;
++        for (; t < 255; ++t) {
++            if (acc + part[t] >= K) break;
++            acc += part[t];
++        }
++        for (uint j = 0; j < 16; ++j) {
++            const uint bin = BINS - 1 - (t * 16 + j);
++            const uint c = atomic_load_explicit(hist + bin, memory_order_relaxed);
++            if (acc + c >= K || j == 15) {
++                threshold_bin = bin;
++                above = acc;
++                need = K - acc;
++                break;
++            }
++            acc += c;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint bin = threshold_bin;
++    for (uint i = tid; i < n; i += 256) {
++        const uint key = v41_score_key(s[i]), high = key >> 20;
++        if (high > bin) {
++            out[atomic_fetch_add_explicit(counters, 1, memory_order_relaxed)] = int(i);
++        } else if (high == bin) {
++            const uint c = atomic_fetch_add_explicit(counters + 1, 1, memory_order_relaxed);
++            if (c < CAP) buf[c] = (ulong(key) << 32) | ulong(0xFFFFFFFFu - i);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++    const uint count = atomic_load_explicit(counters + 1, memory_order_relaxed);
++    if (count <= CAP) {
++        uint size = 1;
++        while (size < count) size <<= 1;
++        for (uint i = count + tid; i < size; i += 256) buf[i] = 0;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        // Bitonic sort, descending by key, then ascending by id.
++        for (uint k = 2; k <= size; k <<= 1) {
++            for (uint j = k >> 1; j > 0; j >>= 1) {
++                for (uint i = tid; i < size; i += 256) {
++                    const uint l = i ^ j;
++                    if (l > i) {
++                        const ulong a = buf[i], b = buf[l];
++                        if ((i & k) == 0 ? a < b : a > b) {
++                            buf[i] = b;
++                            buf[l] = a;
++                        }
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++            }
++        }
++        for (uint r = tid; r < need; r += 256)
++            out[above + r] = int(0xFFFFFFFFu - uint(buf[r] & 0xFFFFFFFFul));
++        return;
++    }
++    threadgroup uint prefix, remaining, greater[256], equal[256];
++    if (tid == 0) {
++        prefix = 0;
++        remaining = K;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (int shift = 24; shift >= 0; shift -= 8) {
++        atomic_store_explicit(hist + tid, 0, memory_order_relaxed);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint i = tid; i < n; i += 256) {
++            const uint key = v41_score_key(s[i]);
++            if (shift == 24 || (key >> (shift + 8)) == prefix)
++                atomic_fetch_add_explicit(
++                    hist + ((key >> shift) & 255u), 1, memory_order_relaxed);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid == 0) {
++            for (int b = 255; b >= 0; --b) {
++                const uint c = atomic_load_explicit(hist + b, memory_order_relaxed);
++                if (remaining > c) {
++                    remaining -= c;
++                } else {
++                    prefix = (prefix << 8) | uint(b);
++                    break;
++                }
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    // prefix is now the K-th largest key. Write greater keys, then equal keys
++    // by ascending id, using per-thread ranges for a stable order.
++    const uint first = (n * tid) / 256, last = (n * (tid + 1)) / 256;
++    uint ng = 0, ne = 0;
++    for (uint i = first; i < last; ++i) {
++        const uint key = v41_score_key(s[i]);
++        ng += key > prefix;
++        ne += key == prefix;
++    }
++    greater[tid] = ng;
++    equal[tid] = ne;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0) {
++        uint g = 0, e = 0;
++        for (uint t = 0; t < 256; ++t) {
++            const uint a = greater[t], b = equal[t];
++            greater[t] = g;
++            equal[t] = e;
++            g += a;
++            e += b;
++        }
++        remaining = g;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint g = greater[tid], e = equal[tid];
++    for (uint i = first; i < last; ++i) {
++        const uint key = v41_score_key(s[i]);
++        if (key > prefix) {
++            out[g++] = int(i);
++        } else if (key == prefix) {
++            if (remaining + e < K) out[remaining + e] = int(i);
++            ++e;
++        }
++    }
++"""
++
++# Below this many visible keys the tile sort is as fast.
++_RADIX_MIN_KEYS = 4096
++
++
++@cache
++def _radix_topk_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_radix_topk",
++        input_names=["scores", "meta"],
++        output_names=["ids"],
++        source=_RADIX_TOPK,
++        header=_RADIX_HEADER,
++    )
++
++
++def _radix_topk(scores, count):
++    """Unordered ids of each row's top ``count`` scores, ties by lower id."""
++    return _radix_topk_kernel()(
++        inputs=[scores, mx.array([count], mx.uint32)],
++        grid=(256 * scores.shape[0] * scores.shape[1], 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(*scores.shape[:2], count)],
++        output_dtypes=[mx.int32],
++    )[0]
++
++
++# Exact top K of each score row in one threadgroup, written the way the selection pipelines
++# return it: -1 for each selected -inf score (and for K beyond the row) first, then the
++# selected ids ascending (ids are row positions, or candidates[position], which ascend with
++# the position). Ties go to the lower position, as in a stable sort.
++# - Three histogram passes over key bits 31..20, 19..8 and 7..0 find the K-th largest key T.
++# - A last pass over contiguous per-thread ranges writes the keys above T and the first ties
++#   at T in position order.
++_INDEX_SELECT = r"""
++    constexpr uint TPG = 1024, BINS = 4096;
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup, row = threadgroup_position_in_grid.x;
++    const uint n = meta[0], K = meta[1], k = min(K, n);
++    const auto s = scores + size_t(row) * n;
++    device int* out = ids + size_t(row) * K;
++    threadgroup atomic_uint hist[BINS];
++    threadgroup uint part[32];
++    threadgroup uint found_bin, found_above;
++    uint prefix = 0, above = 0;
++    for (uint p = 0; p < 3; ++p) {
++        const uint shift = p == 0 ? 20u : p == 1 ? 8u : 0u, bits = p == 2 ? 8u : 12u, nb = 1u << bits;
++        for (uint b = tid; b < nb; b += TPG) atomic_store_explicit(hist + b, 0u, memory_order_relaxed);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint i = tid; i < n; i += TPG) {
++            const uint key = v41_score_key(s[i]);
++            if (p == 0 || (key >> (shift + bits)) == prefix)
++                atomic_fetch_add_explicit(hist + ((key >> shift) & (nb - 1u)), 1u, memory_order_relaxed);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        // Thread t owns bins counted down from the top: nb - 1 - (t * per) - j.
++        const uint per = nb / TPG > 0 ? nb / TPG : 1u;
++        uint local = 0;
++        if (tid * per < nb)
++            for (uint j = 0; j < per; ++j) local += atomic_load_explicit(hist + (nb - 1u - (tid * per + j)), memory_order_relaxed);
++        const uint incl = simd_prefix_inclusive_sum(local);
++        if (lane == 31) part[sg] = incl;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        uint before = incl - local;
++        for (uint q = 0; q < sg; ++q) before += part[q];
++        const uint want = k - above;
++        if (tid * per < nb && before < want && before + local >= want) {
++            uint acc = before;
++            for (uint j = 0; j < per; ++j) {
++                const uint bin = nb - 1u - (tid * per + j);
++                const uint c = atomic_load_explicit(hist + bin, memory_order_relaxed);
++                if (acc + c >= want) { found_bin = bin; found_above = acc; break; }
++                acc += c;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        prefix = (prefix << bits) | found_bin;
++        above += found_above;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    // prefix = T, the k-th largest key; above = keys > T; take k - above ties at T by position.
++    const uint kinf = v41_score_key(-INFINITY);
++    const uint ties = prefix == kinf ? 0u : k - above;
++    const uint lead = (K - k) + (prefix == kinf ? k - above : 0u);
++    const uint first = uint((ulong(n) * tid) / TPG), last = uint((ulong(n) * (tid + 1)) / TPG);
++    uint ng = 0, ne = 0;
++    for (uint i = first; i < last; ++i) {
++        const uint key = v41_score_key(s[i]);
++        ng += key > prefix;
++        ne += key == prefix;
++    }
++    const uint ig = simd_prefix_inclusive_sum(ng), ie = simd_prefix_inclusive_sum(ne);
++    threadgroup uint pg[32], pe[32];
++    if (lane == 31) { pg[sg] = ig; pe[sg] = ie; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint gb = ig - ng, eb = ie - ne;
++    for (uint q = 0; q < sg; ++q) { gb += pg[q]; eb += pe[q]; }
++    for (uint i = tid; i < lead; i += TPG) out[i] = -1;
++    uint o = lead + gb + min(eb, ties), r = eb;
++    for (uint i = first; i < last; ++i) {
++        const uint key = v41_score_key(s[i]);
++        const bool take = key > prefix || (key == prefix && r < ties);
++        r += key == prefix;
++        if (take) out[o++] = CAND ? cand[size_t(row) * n + i] : int(i);
++    }
++"""
++
++
++@cache
++def _index_select_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_index_select",
++        input_names=["scores", "cand", "meta"],
++        output_names=["ids"],
++        source=_INDEX_SELECT,
++        header=_RADIX_HEADER,
++    )
++
++
++def index_select(scores, count, candidates=None):
++    """Top ``count`` of each row of ``scores`` ([1, rows, n]) as the selection pipelines
++    give it: ``sort(where(selected score > -inf, id, -1))`` with ties to the lower position;
++    ids are positions, or ``candidates[position]`` (ascending in position)."""
++    rows, n = scores.shape[1], scores.shape[2]
++    if not min(n, count):
++        return mx.full((1, rows, count), -1, mx.int32)
++    return _index_select_kernel()(
++        inputs=[
++            scores.astype(mx.float32),
++            mx.zeros((8,), mx.int32) if candidates is None else candidates.astype(mx.int32),
++            mx.array([n, count, 0, 0, 0, 0, 0, 0], mx.uint32),
++        ],
++        template=[("CAND", candidates is not None)],
++        grid=(1024 * rows, 1, 1),
++        threadgroup=(1024, 1, 1),
++        output_shapes=[(1, rows, count)],
++        output_dtypes=[mx.int32],
++    )[0]
++
++
++
++def _radix_index_topk(
++    q, keys, weights, start, ratio, count, block_count=0, block_size=0
++):
++    """Score bounded query groups (sharing pre-decoded keys), then select with radix/index_select."""
++    # At most 64 MiB of FP32 scores per group.
++    group = min(1024, max(1, (64 << 20) // (4 * keys.shape[1])))
++    keys_dec = (
++        _decode_index_keys(keys, q.shape[-1])
++        if _can_use_decoded_index_mma(q, keys)
++        else None
++    )
++    results, block_results, pending = [], [], ()
++    for begin in range(0, q.shape[1], group):
++        end = min(begin + group, q.shape[1])
++        if keys_dec is not None and (end - begin) >= 4:
++            scores = _packed_index_scores_decoded(
++                q[:, begin:end], keys_dec, weights[:, begin:end], start + begin, ratio
++            )
++        else:
++            scores = packed_index_scores(
++                q[:, begin:end], keys, weights[:, begin:end], start + begin, ratio
++            )
++        ids = index_select(scores, count)
++        if block_count:
++            values, blocks = _tile_topk(
++                scores,
++                block_count,
++                block_size=block_size,
++                force_latest=True,
++                start=start + begin,
++                ratio=ratio,
++            )
++            blocks = mx.sort(mx.where(values > -float("inf"), blocks, -1), axis=-1)
++        else:
++            blocks = mx.zeros((1, end - begin, 0), mx.int32)
++        # Build the next group while this one runs; keep one group in flight.
++        if pending:
++            mx.eval(*pending)
++        pending = (ids, blocks)
++        mx.async_eval(*pending)
++        results.append(ids)
++        block_results.append(blocks)
++    if pending:
++        mx.eval(*pending)
++    return mx.concatenate(results, 1), mx.concatenate(block_results, 1)
++
++
+ def packed_index_topk(
+     q,
+     keys,
+@@ -756,9 +1289,19 @@
+     packed_index_scores(q, keys[:, :0], weights, start, ratio)
+     width = keys.shape[1]
+     count = min(count, width)
++    visible = min(width, (start + q.shape[1]) // ratio)
+     if block_count:
+         block_count = min(block_count, (width + block_size - 1) // block_size)
+         chunk_size = max(block_size, chunk_size // block_size * block_size)
++    if (
++        q.shape[1] > 16
++        and count
++        and block_count <= 2048
++        and visible >= max(_RADIX_MIN_KEYS, count, block_count * block_size)
++    ):
++        return _radix_index_topk(
++            q, keys[:, :visible], weights, start, ratio, count, block_count, block_size
++        )
+     results, block_results = [], []
+     batch_chunks = 1 if q.shape[1] == 1 else 2
+     pending = ()
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -8,6 +8,7 @@
+ 
+ import math
+ from contextlib import nullcontext
++from functools import cache, lru_cache
+ 
+ import mlx.core as mx
+ import mlx.nn as nn
+@@ -18,7 +19,11 @@
+ 
+ from ..deepseek_v4.switch_layers import _block_config, _build_mxfp4_blocks
+ from . import decode_fused, growth
+-from .activation import quantize_paired_swiglu_activation, quantize_swiglu_activation
++from .activation import (
++    quantize_paired_swiglu_activation,
++    quantize_swiglu_activation,
++    rope_activation,
++)
+ from .cache import DeepseekV41Cache
+ from .engram import Engram, NgramHash, build_compressed_token_map
+ from .head import project_logits
+@@ -28,7 +33,12 @@
+     fused_hc_projection,
+     sinkhorn,
+ )
+-from .kernels import packed_index_scores, packed_index_topk, packed_sparse_attention
++from .kernels import (
++    index_select,
++    packed_index_scores,
++    packed_index_topk,
++    packed_sparse_attention,
++)
+ from .mtp import DSparkMixin
+ from .quantization import QuantizedProjection, pack_activation, quantize_activation
+ from .routing import combine_sorted_experts
+@@ -52,11 +62,12 @@
+         return norm(x, self.weight, self.eps)
+ 
+ 
+-@mx.compile
+-def _rope(x, positions, params, compressed, inverse):
+-    d, base, original_seq_len, beta_fast, beta_slow, rope_factor = params
++@cache
++def _rope_freqs_mx(params):
++    """Cached fp32 inverse frequencies matching 0.7.0 language._rope & decode_fused._cos_sin bit-for-bit."""
++    d, base, original_seq_len, factor, beta_fast, beta_slow = params
+     freq = 1 / mx.power(base, mx.arange(0, d, 2).astype(mx.float32) / d)
+-    if compressed and original_seq_len:
++    if original_seq_len > 0:
+ 
+         def correction(rotations):
+             return (
+@@ -68,36 +79,125 @@
+         low = max(math.floor(correction(beta_fast)), 0)
+         high = min(math.ceil(correction(beta_slow)), d - 1)
+         smooth = 1 - mx.clip((mx.arange(d // 2) - low) / max(high - low, 1e-3), 0, 1)
+-        freq = freq / rope_factor * (1 - smooth) + freq * smooth
+-    angles = positions.astype(mx.float32)[:, None] * freq
+-    angles = angles.reshape(1, len(positions), *([1] * (x.ndim - 3)), d // 2)
++        freq = freq / factor * (1 - smooth) + freq * smooth
++    return freq
++
++
++@lru_cache(maxsize=64)
++def _rope_table(params, key):
++    freqs = _rope_freqs_mx(params)
++    pos = (
++        mx.arange(key[0], key[1], key[2]).astype(mx.float32)
++        if len(key) == 3
++        else mx.array(key, dtype=mx.int64).astype(mx.float32)
++    )
++    angles = pos[:, None] * freqs[None, :]
++    return mx.cos(angles), mx.sin(angles)
++
++
++@mx.compile
++def _rope_apply(x, cos, sin, inverse):
++    d = cos.shape[-1] * 2
++    shape = (1, cos.shape[0], *([1] * (x.ndim - 3)), d // 2)
++    cos, sin = cos.reshape(shape), sin.reshape(shape)
+     if inverse:
+-        angles = -angles
++        sin = -sin
+     tail = x[..., -d:].astype(mx.float32).reshape(*x.shape[:-1], d // 2, 2)
+     a, b = tail[..., 0], tail[..., 1]
+-    rotated = mx.stack(
+-        [
+-            a * mx.cos(angles) - b * mx.sin(angles),
+-            a * mx.sin(angles) + b * mx.cos(angles),
+-        ],
+-        -1,
+-    )
++    rotated = mx.stack([a * cos - b * sin, a * sin + b * cos], -1)
+     return mx.concatenate(
+         [x[..., :-d], rotated.reshape(*x.shape[:-1], d).astype(x.dtype)], -1
+     )
+ 
+ 
+-def rope(x, positions, config, compressed, inverse=False):
++def _pre_woa_fp8_enabled():
++    from ds41f_mlx.execution_identity import numerical_profile
++
++    profile = numerical_profile()
++    if profile == "flash-1017-pre-woa-fp8-v1":
++        return True
++    if profile == "flash-original-woa-v1":
++        return False
++    raise RuntimeError("unadmitted attention numerical profile")
++
++
++def rope(
++    x,
++    positions,
++    config,
++    compressed,
++    inverse=False,
++    quantize=False,
++    heads_major=False,
++    out_heads_major=False,
++    out_groups=0,
++):
+     params = (
+-        config.rope_head_dim,
+-        config.compress_rope_theta if compressed else config.rope_theta,
+-        config.original_seq_len,
+-        config.beta_fast,
+-        config.beta_slow,
+-        config.rope_factor,
++        int(config.rope_head_dim),
++        float(config.compress_rope_theta if compressed else config.rope_theta),
++        int(config.original_seq_len if compressed else 0),
++        float(config.rope_factor),
++        float(config.beta_fast),
++        float(config.beta_slow),
+     )
+-    return _rope(x, positions, params, compressed, inverse)
++    if isinstance(positions, range):
++        cos, sin = _rope_table(params, (positions.start, positions.stop, positions.step))
++    elif isinstance(positions, mx.array):
++        # Compute cos/sin directly on GPU without triggering a host sync.
++        angles = positions.astype(mx.float32)[:, None] * _rope_freqs_mx(params)[None, :]
++        cos, sin = mx.cos(angles), mx.sin(angles)
++    else:
++        values = np.asarray(positions, np.int64).reshape(-1)
++        if len(values) > 1 and np.all(np.diff(values) == values[1] - values[0]):
++            key = (
++                int(values[0]),
++                int(values[-1]) + int(values[1] - values[0]),
++                int(values[1] - values[0]),
++            )
++        else:
++            key = tuple(int(v) for v in values)
++        cos, sin = _rope_table(params, key)
++    use_fused_rope = (
++        mx.default_device() == mx.gpu
++        and x.size
++        and x.ndim >= 3
++        and (x.ndim == 4 or (not heads_major and not out_heads_major and not out_groups))
++        and x.shape[-1] % 32 == 0
++        and x.dtype in (mx.bfloat16, mx.float16, mx.float32)
++        and cos.shape[0] == x.shape[2 if heads_major else 1]
++        and (
++            cos.shape[0] > 16
++            or heads_major
++            or out_heads_major
++            or out_groups
++            or quantize
++        )
++    )
++    if use_fused_rope:
++        return rope_activation(
++            x,
++            cos,
++            sin,
++            inverse=inverse,
++            quantize=quantize,
++            heads_major=heads_major,
++            out_heads_major=out_heads_major,
++            out_groups=out_groups,
++        )
++    if heads_major:
++        x = x.transpose(0, 2, 1, 3)
++    out = _rope_apply(x, cos, sin, inverse)
++    if quantize == "fp4":
++        out = quantize_activation(out, bits=4)
++    elif quantize:
++        from ds41f_mlx.model_execution.activation import quantize_pre_woa
+ 
++        out = quantize_pre_woa(out)
++    if out_groups:
++        out = out.reshape(out.shape[0], out.shape[1], out_groups, -1).transpose(0, 2, 1, 3)
++    elif out_heads_major:
++        out = out.transpose(0, 2, 1, 3)
++    return out
+ 
+ def candidate_block_ids(scores, lengths, count, block):
+     width = scores.shape[-1]
+@@ -199,7 +299,9 @@
+                 )
+             )
+             if latent is not None:
+-                pos = mx.arange(kv_start // ratio, kv_end // ratio) * ratio
++                pos = range(
++                    kv_start // ratio * ratio, kv_end // ratio * ratio, ratio
++                )
+                 key = pack_activation(
+                     rope(self.k_norm(self.wk(latent)), pos, c, True), bits=4
+                 )
+@@ -207,7 +309,7 @@
+             shared["index_k"] = cache[3] = previous
+         key = shared["index_k"]
+         q = self.wq_b(qr).reshape(1, x.shape[1], c.index_n_heads, c.index_head_dim)
+-        q = quantize_activation(rope(q, mx.arange(start, end), c, True), bits=4)
++        q = rope(q, range(start, end), c, True, quantize="fp4")
+         weights = self.weights_proj(x).astype(mx.float32) * (
+             c.index_head_dim**-0.5 * c.index_n_heads**-0.5
+         )
+@@ -238,6 +340,8 @@
+             return idx
+         scores = packed_index_scores(q, key, weights, start, ratio, candidates)
+         count = min(c.index_topk, scores.shape[-1])
++        if mx.default_device() == mx.gpu:
++            return index_select(scores, count, candidates)
+         order = mx.argsort(-scores, axis=-1)[..., :count].astype(mx.int32)
+         valid = mx.take_along_axis(scores, order, axis=-1) > -float("inf")
+         idx = mx.take_along_axis(candidates, order, -1)
+@@ -280,15 +384,27 @@
+         c, layer = self._config, self._layer
+         ratio, length = c.compress_ratios[layer], x.shape[1]
+         positions = mx.arange(start, start + length)
++        rope_positions = range(start, start + length)
+         query, kv_input = self._input_projections(x)
+         qr = self.q_norm(query)
++        q_raw = self.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim)
++        use_glm_packed = (
++            length > 8
++            and c.n_heads == 64
++            and c.head_dim == 512
++            and q_raw.dtype == mx.bfloat16
++            and glm_fast.has_symbol("deepseek_v41_packed_attention")
++        )
+         q = rope(
+-            self.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim),
+-            positions,
++            q_raw,
++            rope_positions,
+             c,
+             bool(ratio),
++            out_heads_major=use_glm_packed,
+         )
+-        new = pack_activation(rope(self.kv_norm(kv_input), positions, c, bool(ratio)))
++        new = pack_activation(
++            rope(self.kv_norm(kv_input), rope_positions, c, bool(ratio))
++        )
+         old = cache[1]
+         # CED clears the stale window whenever bounded replay skips tokens.
+         old_len = min(start, c.window_size, 0 if old is None else int(old.shape[1]))
+@@ -330,8 +446,11 @@
+             if latent is not None:
+                 compressed = rope(
+                     latent,
+-                    mx.arange(kv_start // ratio, (kv_start + kv_x.shape[1]) // ratio)
+-                    * ratio,
++                    range(
++                        kv_start // ratio * ratio,
++                        (kv_start + kv_x.shape[1]) // ratio * ratio,
++                        ratio,
++                    ),
+                     c,
+                     True,
+                 )
+@@ -342,15 +461,9 @@
+                     cache, 2, shared["kv"], compressed, kv_start // ratio
+                 )
+             ci, pooled = shared["idx"], shared["kv"]
+-        if (
+-            length > 8
+-            and c.n_heads == 64
+-            and c.head_dim == 512
+-            and q.dtype == mx.bfloat16
+-            and glm_fast.has_symbol("deepseek_v41_packed_attention")
+-        ):
++        if use_glm_packed:
+             out = glm_fast.deepseek_v41_packed_attention(
+-                q.transpose(0, 2, 1, 3),
++                q,
+                 kv[:, None],
+                 pooled,
+                 ci[:, None].astype(mx.uint32),
+@@ -359,12 +472,27 @@
+                 start,
+                 max(ratio, 1),
+                 c.window_size,
+-            ).transpose(0, 2, 1, 3)
+-        else:
+-            out = packed_sparse_attention(
+-                q, kv, pooled, idx, ci, self.attn_sink, c.head_dim**-0.5
+             )
+-        out = rope(out, positions, c, bool(ratio), inverse=True)
++            grouped_gm = rope(
++                out,
++                rope_positions,
++                c,
++                bool(ratio),
++                inverse=True,
++                quantize=_pre_woa_fp8_enabled(),
++                heads_major=True,
++                out_groups=c.o_groups,
++            )
++            weight = self.wo_a.weight.reshape(c.o_groups, c.o_lora_rank, -1)
++            return self.wo_b(
++                mx.matmul(grouped_gm, weight.swapaxes(-1, -2))
++                .transpose(0, 2, 1, 3)
++                .flatten(-2)
++            )
++        out = packed_sparse_attention(
++            q, kv, pooled, idx, ci, self.attn_sink, c.head_dim**-0.5
++        )
++        out = rope(out, rope_positions, c, bool(ratio), inverse=True)
+         from ds41f_mlx.model_execution.activation import pre_woa
+         grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
+         weight = self.wo_a.weight.reshape(c.o_groups, c.o_lora_rank, -1)
+--- a/omlx/patches/deepseek_v41/packed_attention.py
++++ b/omlx/patches/deepseek_v41/packed_attention.py
+@@ -372,6 +372,12 @@
+     _, length, heads, dim = q.shape
+     window_slots, pooled_slots = wi.shape[-1], ci.shape[-1]
+     if heads >= 8 and dim <= 512 and window_slots + pooled_slots >= 512:
++        from . import fused_attention
++
++        if fused_attention.supported(q):
++            return fused_attention.fused_mma_attention(
++                q, window, pooled, wi, ci, sink, scale
++            )
+         return _mma_attention(q, window, pooled, wi, ci, sink, scale)
+     if window_slots + pooled_slots <= 2048:
+         return _fused_attention(q, window, pooled, wi, ci, sink, scale)
+--- /dev/null
++++ b/omlx/patches/deepseek_v41/packed_kv.py
+@@ -0,0 +1,108 @@
++# SPDX-License-Identifier: MIT
++"""Fused reference-format FP8/FP4 KV packing; preserve ds41f_mlx rounding boundaries."""
++
++from functools import cache
++
++import mlx.core as mx
++
++_SOURCE = r"""
++    const uint d = thread_position_in_grid.x;
++    const uint row = thread_position_in_grid.y;
++    if (d >= D) return;
++    const uint lane = thread_index_in_simdgroup;
++    const float v = float(x[row * D + d]);
++    auto power2 = [](int e) { return as_type<float>(uint(e + 127) << 23); };
++    auto round8 = [&](float a) {
++        float b = min(abs(a), 448.0f);
++        // E4M3 binade from exponent bits (exact), subnormal grid 2^-9 below 2^-6.
++        int e = max(int((as_type<uint>(b) >> 23) & 255u) - 127 - 3, -9);
++        float step = power2(e);
++        // MLX sign(-0.0) is +0.0.
++        float s = float(int(a > 0.0f) - int(a < 0.0f));
++        return s * min(rint(b / step) * step, 448.0f);
++    };
++    auto code8 = [](float q) {
++        uint b = as_type<uint>(q);
++        uchar s = uchar((b >> 31) << 7);
++        uint e = (b >> 23) & 255u;
++        if (e <= 120u) return uchar(s | uchar(int(rint(abs(q) * 512.0f))));
++        return uchar(s | uchar(((e - 120u) << 3) | ((b >> 20) & 7u)));
++    };
++    float amax = abs(v);
++    for (uint offset = G / 2; offset > 0; offset >>= 1)
++        amax = max(amax, simd_shuffle_xor(amax, offset));
++    constexpr float limit = BITS == 8 ? 448.0f : 6.0f;
++    amax = max(amax, as_type<float>(uint(MIN_BITS)));
++    float scale;
++    uchar sb;
++    if (E4S) {
++        scale = round8(amax / limit);
++        sb = code8(scale);
++    } else {
++        // Match baseline_quant: max(ceil(log2(amax / limit)), -126) using exact IEEE ratio bits.
++        const uint pb = as_type<uint>(amax / limit);
++        int e = max(int((pb >> 23) & 255u) - 127 + int((pb & 0x7FFFFFu) != 0u), -126);
++        scale = power2(e);
++        sb = uchar(e + 127);
++    }
++    float scaled = clamp(v / scale, -limit, limit);
++    constexpr uint BYTES = D * BITS / 8;
++    constexpr uint WIDTH = BYTES + D / G;
++    if (BITS == 8) {
++        y[row * WIDTH + d] = code8(round8(scaled));
++    } else {
++        float a = abs(scaled);
++        uchar code = uchar(a > 0.25f) + uchar(a >= 0.75f) + uchar(a > 1.25f)
++                   + uchar(a >= 1.75f) + uchar(a > 2.5f) + uchar(a >= 3.5f)
++                   + uchar(a > 5.0f);
++        code |= uchar(scaled < 0.0f) << 3;
++        uint other = simd_shuffle_xor(uint(code), 1);
++        if ((d & 1u) == 0u) y[row * WIDTH + d / 2] = code | uchar(other << 4);
++    }
++    if (lane % G == 0) y[row * WIDTH + BYTES + d / G] = sb;
++"""
++
++
++@mx.compile
++def _reference_minimum(x, bits, e4m3_scale):
++    limit = 448.0 if bits == 8 else 6.0
++    return mx.maximum(x, limit * (2.0**-9 if e4m3_scale else 2.0**-126))
++
++
++@cache
++def _minimum_bits(bits, e4m3_scale):
++    return int(
++        _reference_minimum(mx.zeros((1,), mx.float32), bits, e4m3_scale)
++        .view(mx.uint32)
++        .item()
++    )
++
++
++@cache
++def _kernel():
++    return mx.fast.metal_kernel(
++        name="v41_pack_kv_exact",
++        input_names=["x"],
++        output_names=["y"],
++        source=_SOURCE,
++    )
++
++
++def fused_pack_activation(x, bits=8, group_size=32, e4m3_scale=False):
++    dim = x.shape[-1]
++    rows = x.size // dim
++    width = dim * bits // 8 + dim // group_size
++    return _kernel()(
++        inputs=[x],
++        template=[
++            ("D", dim),
++            ("BITS", bits),
++            ("G", group_size),
++            ("E4S", e4m3_scale),
++            ("MIN_BITS", _minimum_bits(bits, e4m3_scale)),
++        ],
++        grid=(dim, rows, 1),
++        threadgroup=(min(256, dim), 1, 1),
++        output_shapes=[(*x.shape[:-1], width)],
++        output_dtypes=[mx.uint8],
++    )[0]
+--- a/omlx/patches/deepseek_v41/quantization.py
++++ b/omlx/patches/deepseek_v41/quantization.py
+@@ -11,7 +11,7 @@
+ from omlx.custom_kernels.glm_moe_dsa import fast as glm_fast
+ 
+ from ..deepseek_v4.switch_layers import _AFFINE_NATIVE_MIN_ROUTES, QuantizedSwitchLinear
+-from .activation import quantize_fp8_activation
++from .activation import quantize_fp4_activation, quantize_fp8_activation
+ from .gemv import mxfp8_gemv
+ 
+ 
+@@ -69,19 +69,21 @@
+ 
+ def quantize_activation(x, bits=8, group_size=32, e4m3_scale=False):
+     if (
+-        bits == 8
+-        and group_size == 32
++        group_size == 32
+         and not e4m3_scale
+         and x.shape[-1] % 32 == 0
+         and x.dtype in (mx.float32, mx.float16, mx.bfloat16)
+         and mx.default_device() != mx.cpu
+     ):
+-        return quantize_fp8_activation(x) if x.size else x
++        if bits == 8:
++            return quantize_fp8_activation(x) if x.size else x
++        if bits == 4:
++            return quantize_fp4_activation(x) if x.size else x
+     return _compiled_quantize_activation(x, bits, group_size, e4m3_scale)
+ 
+ 
+ @mx.compile
+-def pack_activation(x, bits=8, group_size=32, e4m3_scale=False):
++def _pack_activation_compiled(x, bits=8, group_size=32, e4m3_scale=False):
+     """Pack each row as value bytes followed by one scale byte per group."""
+     if bits not in (4, 8) or x.shape[-1] % group_size:
+         raise ValueError("Invalid packed activation geometry")
+@@ -122,6 +124,24 @@
+     return mx.concatenate([values, scale_bytes], -1)
+ 
+ 
++def pack_activation(x, bits=8, group_size=32, e4m3_scale=False):
++    """Pack each row as value bytes followed by one scale byte per group."""
++    if bits not in (4, 8) or x.shape[-1] % group_size:
++        raise ValueError("Invalid packed activation geometry")
++    if (
++        mx.default_device() == mx.gpu
++        and x.size
++        and x.shape[-1] % 32 == 0
++        and (bits, group_size, e4m3_scale)
++        in ((8, 32, False), (4, 32, False), (4, 16, True))
++        and x.dtype in (mx.float32, mx.float16, mx.bfloat16)
++    ):
++        from .packed_kv import fused_pack_activation
++
++        return fused_pack_activation(x, bits, group_size, e4m3_scale)
++    return _pack_activation_compiled(x, bits, group_size, e4m3_scale)
++
++
+ def unpack_activation(
+     packed, bits=8, group_size=32, e4m3_scale=False, dtype=mx.bfloat16
+ ):
