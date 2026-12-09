@@ -70,6 +70,22 @@ blocks / 30 attempts / 0 failures. The previous production venv is retained at
 `/Volumes/SDXC-512/ds41f-1017-mlx0322-rollback-20261205T034928Z/` (16,441
 files), and the Runtime is left running on `127.0.0.1:8000`; see the
 [promotion report](../artifacts/production-mlx0325-20261205T035222Z/report.md).
+The authorized **WP-A..E combined performance promotion** (`prod-2026-12-09-wpae`)
+then installed Runtime source **`ff9297e`** with the ten-overlay oMLX 0.7.0
+payload (`compressed-growth` through `prefill-fused`, oMLX wheel **`4289577e`**,
+ds41f wheel **`01b5d694`**, manifest **`26ddbe9f`**) on the unchanged MLX
+`0.33.0.dev20261205+f581aec`, mlx-lm, Recipe 0.2.0, native GLM, Flash-1017
+checkpoint and execution identity **`25a5352e…`**. The promotion gate was the
+30/30-seam H5 conformance receipt (`1f2348ce…`) and the 8K/32K cold smoke
+(`6b32910d…`: `40.154 / 40.313 tok/s`, TTFT `16.105 / 36.728 s`, peak
+`+0.290 / +0.428%`). After promotion the installed admission passes, `/health`
+reports `status: ready` with `glm_profile: native` and `DecodePipeline(8)`, three
+real Chat requests (including a 2,265-token paired-cache continuation) returned
+HTTP 200 with 1,240 blocks / 155 attempts / 0 failures, and the acceptance
+process gracefully retired via `SIGTERM`. The previous production venv is
+retained untouched at
+`/Volumes/SDXC-512/ds41f-1017-mlx0325-rollback-20261209T021656Z/` (16,519 files);
+see the [promotion report](../artifacts/production-wpae-20261209T021656Z/report.md).
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.
