@@ -17,27 +17,33 @@ receipts are not rewritten.
 
 ## Current public benchmark
 
-The README's current figures use the [2026-12-09 oMLX External
-Benchmark](../artifacts/omlx-external-benchmark-20261209/report.md) against
-Flash-1017 Production (`prod-2026-12-09-wpae`: `ds41f-mlx==0.23.0` from
-`ff9297e`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, ten ordered oMLX 0.7.0
-overlays `compressed-growth` through `prefill-fused`, E11 `DecodePipeline(8)`,
-identity `25a5352e…`): single requests, `code_python`, approximate 1K–200K prompt
-targets, 128 requested generation tokens, temperature 0 and reasoning none.
-External TTFT includes HTTP/delivery overhead; processing throughput is a
-TTFT-based estimate, not native prefill throughput. Generation uses the official
-external first-to-last-content span; MTP acceptance is not measured by the table,
+The README's current figures use the [2026-12-10 oMLX External
+Benchmark](../artifacts/omlx-external-benchmark-20261210/report.md) against
+Flash-1017 Production (`prod-2026-12-10-holistic`: `ds41f-mlx==0.23.0` from
+`1efdb01`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, eleven ordered oMLX
+0.7.0 overlays `compressed-growth` through `holistic-dspark-decode`, decode-only
+Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, identity `25a5352e…`): single
+requests, `code_python`, approximate 1K–200K prompt targets, 128 requested
+generation tokens, temperature 0 and reasoning none. External TTFT includes
+HTTP/delivery overhead; processing throughput is a TTFT-based estimate, not
+native prefill throughput. Generation uses the official external
+first-to-last-content span; MTP acceptance is not measured by the table,
 although the report retains the Runtime's per-request cycles and acceptance.
 
-Against the [2026-12-05 campaign](../artifacts/omlx-external-benchmark-20261205/report.md)
-(same client, settings, MLX build and execution identity), the promoted WP-A..E
-arm moves cold TTFT **−14.2 to −7.0 %** (median **−11.0 %**), processing
-estimate **+7.5 to +16.5 %** (median **+12.4 %**), generation **+41.3 to
-+97.6 %** (median **+83.6 %**, up to 58.9 tok/s at 16K and 51.0 tok/s at 200K),
-and end-to-end **−19.4 to −12.1 %** (median **−15.0 %**). That is a
-single-observation comparison, not a paired A/B; the [2026-12-05
-campaign](../artifacts/omlx-external-benchmark-20261205/report.md), the
-[2026-12-03 campaign](../artifacts/omlx-external-benchmark-20261203/report.md)
+Against the [2026-12-09 campaign](../artifacts/omlx-external-benchmark-20261209/report.md)
+(same client, settings, MLX build and execution identity), the promoted holistic
+arm moves cold TTFT **−2.1 to +0.5 %** (median **−1.4 %**), processing estimate
+**−0.5 to +2.2 %** (median **+1.4 %**, up to 905.3 tok/s at 64K), generation
+**+1.6 to +32.4 %** (median **+11.9 %**, faster on all 8/8 sizes, up to 68.1
+tok/s at 8K, 62.3 tok/s at 16K, 60.8 tok/s at 32K and 51.8 tok/s at 200K), and
+end-to-end **−4.6 to +0.2 %** (median **−2.0 %**); cumulatively against the
+[2026-12-05 campaign](../artifacts/omlx-external-benchmark-20261205/report.md),
+cold TTFT moves **−13.7 to −8.9 %** (median **−12.0 %**), generation **+48.6 to
++133.2 %** (median **+96.6 %**), and end-to-end **−22.2 to −12.6 %** (median
+**−17.0 %**). That is a single-observation comparison, not a paired A/B; the
+[2026-12-09 campaign](../artifacts/omlx-external-benchmark-20261209/report.md),
+the [2026-12-05 campaign](../artifacts/omlx-external-benchmark-20261205/report.md),
+the [2026-12-03 campaign](../artifacts/omlx-external-benchmark-20261203/report.md)
 and the [2026-11-01 campaign](../artifacts/omlx-external-benchmark/report.md)
 remain retained as historical series. The [2026-11-30 measured
 baseline](performance-baseline-20261130/README.md) records the earlier installed
