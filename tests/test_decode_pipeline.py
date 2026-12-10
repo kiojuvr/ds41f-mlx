@@ -177,7 +177,8 @@ def test_health_exposes_pipeline_activation_without_a_model():
         health = client.get('/health').json()
     assert health['status'] == 'alive'
     assert health['decode_pipeline'] == dict(
-        interval=8, installed=False, blocks=0, attempts=0, failures=0,
+        interval=8, max_decode_rows=16, resolved_layers=None,
+        installed=False, blocks=0, skipped_prefill=0, attempts=0, failures=0,
         first_error=None, threads={})
 
 
@@ -187,3 +188,53 @@ def test_backend_rejects_a_foreign_pipeline_object():
     backend = object.__new__(ProductionMTPBackend)
     with pytest.raises(TypeError, match='DecodePipeline'):
         ProductionMTPBackend.__init__(backend, decode_pipeline=object())
+
+
+def test_engram_aware_boundaries_for_flash_1017():
+    from ds41f_mlx.serving.decode_pipeline import engram_aware_boundaries
+
+    # Flash-1017: 40 layers, engram at (1, 14), interval 8 -> skip 15 (adjacent to 14) & 39 (final)
+    assert engram_aware_boundaries(40, 8, (1, 14)) == (7, 23, 31)
+    assert engram_aware_boundaries(40, 8, ()) == (7, 15, 23, 31)
+    assert engram_aware_boundaries(40, 10, (1, 14)) == (9, 19, 29)
+
+
+def test_decode_only_skips_prefill_and_aligns_to_engram_aware_layers(monkeypatch, language):
+    from types import SimpleNamespace
+
+    recorder = Recorder()
+    monkeypatch.setattr(mx, 'async_eval', recorder)
+
+    cfg = SimpleNamespace(n_layers=40, engram_layer_ids=(1, 14))
+
+    class LayeredBlock(FakeBlock):
+        def __init__(self, layer_id):
+            super().__init__(out='tuple')
+            self._config = cfg
+            self.attn = SimpleNamespace(_layer=layer_id)
+
+    monkeypatch.setattr(language, 'Block', LayeredBlock)
+    pipeline = DecodePipeline(interval=8, max_decode_rows=16).install()
+    blocks = [LayeredBlock(i) for i in range(40)]
+
+    # Wide prefill chunk (shape[1]=512 > 16) must never fire async_eval or drift blocks.
+    prefill_h = SimpleNamespace(shape=(1, 512, 4, 32))
+    for blk in blocks:
+        blk(prefill_h)
+    assert pipeline.skipped_prefill == 40
+    assert pipeline.blocks == 0
+    assert pipeline.attempts == 0
+    assert recorder.calls == []
+
+    # Decode verify chunk (shape[1]=6 <= 16) fires strictly at layers (7, 23, 31).
+    fired_layers = []
+    for i, blk in enumerate(blocks):
+        marker = SimpleNamespace(shape=(1, 6, 4, 32), layer=i)
+        blk(marker)
+        if len(recorder.calls) > len(fired_layers):
+            fired_layers.append(i)
+    assert fired_layers == [7, 23, 31]
+    assert pipeline.blocks == 40
+    assert pipeline.attempts == 3
+    assert pipeline.to_json()['resolved_layers'] == [7, 23, 31]
+    pipeline.uninstall()

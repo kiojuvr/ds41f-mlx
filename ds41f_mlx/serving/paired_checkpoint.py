@@ -4,6 +4,7 @@ There is no independent lookup, LRU, or conversation rewind here. Within the
 qualified context envelope every extendable checkpoint is an upstream root tail.
 The payload is memory-only: losing either owner is a miss, never unprimed MTP.
 """
+from collections import OrderedDict
 from dataclasses import dataclass
 from copy import deepcopy
 from typing import Any
@@ -24,6 +25,13 @@ def _copy(value, mx):
     # Pinned MLX arrays are functional values (setitem replaces the array
     # graph); mx.array is the upstream snapshot primitive on MLX 0.32.2.
     return copier() if copier is not None else mx.array(value)
+
+
+def _copy_if_mutable(value):
+    if value is None:
+        return None
+    copier = getattr(value, 'copy', None)
+    return copier() if copier is not None else value
 
 
 def pair_bytes(checkpoint):
@@ -162,12 +170,40 @@ class PairedCheckpoint:
     images: tuple = ()
 
     @classmethod
-    def capture(cls, identity, target, rings, tokens, mx, images=()):
+    def capture(cls, identity, target, rings, tokens, mx, images=(), *, transfer=False):
         tokens = tuple(map(int, tokens))
         validate_pair(target, rings, tokens)
         if any(s['start'] < len(tokens) < s['start'] + s['length'] for s in images):
             raise ValueError('paired frontier intersects image span')
         images = tuple(deepcopy(s) for s in images if s['start'] < len(tokens))
+        if transfer:
+            # Ownership transfer for an already-quiesced, soon-to-be-retired pair:
+            # immutable MLX array handles move directly into frozen snapshots without
+            # constructing temporary cache containers, and source containers are
+            # detached immediately so aliasing is structurally impossible.
+            mx.eval(*_arrays(target, rings))
+            target_snaps = tuple(
+                TargetSnapshot(
+                    type(c),
+                    tuple(_copy_if_mutable(v) for v in c.cache),
+                    tuple(c.meta_state),
+                    c.compress_ratio,
+                    _copy_if_mutable(getattr(c, 'left_padding', None)),
+                    _copy_if_mutable(getattr(c, 'lengths', None)),
+                )
+                for c in target
+            )
+            ring_snaps = tuple(
+                RingSnapshot(type(c), c.max_size, c.offset, _copy_if_mutable(c.keys))
+                for c in rings
+            )
+            for c in target:
+                if isinstance(c.cache, list):
+                    for idx in range(len(c.cache)):
+                        c.cache[idx] = None
+            for c in rings:
+                c.keys = None
+            return cls(identity, tokens, target_snaps, ring_snaps, images)
         target, rings = clone_pair(target, rings, mx)
         validate_pair(target, rings, tokens)
         return cls(identity, tokens,
@@ -188,15 +224,18 @@ class PairedCheckpoint:
 
 
 class PairedCheckpointAuthority:
-    def __init__(self, identity, mx, *, retained_checkpoints=4, context_tokens=TEXT_QUALIFIED_ENVELOPE):
+    def __init__(self, identity, mx, *, retained_checkpoints=4, context_tokens=TEXT_QUALIFIED_ENVELOPE,
+                 tail_index_limit=None):
         from omlx.cache.paged_cache import PagedCacheManager
         if not 3 <= context_tokens <= TEXT_QUALIFIED_ENVELOPE:
             raise ValueError('invalid paired context envelope')
         self.identity, self.mx = identity, mx
         self.context_tokens = context_tokens
+        self._retained_checkpoints = int(retained_checkpoints)
+        self._tail_index_limit = None if tail_index_limit is None else max(8, int(tail_index_limit))
         # Complete pairs are indivisible root tails, not token-grid KV blocks.
-        # The null block consumes one slot. Four immutable pairs remain bounded;
-        # live/restored handles are outside this reusable-state capacity.
+        # The null block consumes one slot. Live/restored handles are outside
+        # this reusable-state capacity.
         self.paged = PagedCacheManager(block_size=context_tokens, max_blocks=retained_checkpoints+1,
                                       initial_blocks=retained_checkpoints+1, model_name=identity)
         self._payloads = {}
@@ -208,10 +247,10 @@ class PairedCheckpointAuthority:
         if checkpoint is not None:
             self.paged.stats.total_tokens_cached -= len(checkpoint.tokens)
 
-    def capture(self, target, rings, tokens, images=()):
+    def capture(self, target, rings, tokens, images=(), *, transfer=False):
         if len(tokens) + 3 > self.context_tokens:
             raise ValueError('checkpoint cannot be extended within context envelope')
-        return PairedCheckpoint.capture(self.identity, target, rings, tokens, self.mx, images)
+        return PairedCheckpoint.capture(self.identity, target, rings, tokens, self.mx, images, transfer=transfer)
 
     def publish(self, checkpoint):
         if checkpoint.identity != self.identity or len(checkpoint.tokens) + 3 > self.context_tokens:
@@ -233,7 +272,34 @@ class PairedCheckpointAuthority:
             block.token_count = len(tokens)
             self._payloads[block.block_hash] = checkpoint
             self.paged.stats.total_tokens_cached += len(tokens)
+            # Upstream PagedCacheManager._TAIL_INDEX_PER_PARENT defaults to 8,
+            # which drops older root tails while retained_checkpoints (up to 18)
+            # still holds their live blocks in RAM. Scale the bounded FIFO hint
+            # to max(8, retained_checkpoints) while preserving upstream's exact
+            # bounded-hint eviction semantics under ordinary cache pressure.
+            tail_index = getattr(self.paged, '_tail_index', None)
+            lock = getattr(self.paged, '_lock', None)
+            prior_root = None
+            tail_limit = self._tail_index_limit
+            if tail_index is not None and lock is not None and tail_limit is not None and tail_limit > 8:
+                with lock:
+                    existing = tail_index.get(None)
+                    if existing:
+                        prior_root = list(existing.items())
             self.paged.register_tail_block(None, block.block_hash, len(tokens))
+            if prior_root is not None:
+                with lock:
+                    root = tail_index.setdefault(None, OrderedDict())
+                    rebuilt = OrderedDict()
+                    for h, length in prior_root:
+                        if h != block.block_hash:
+                            rebuilt[h] = length
+                    for h, length in root.items():
+                        rebuilt.pop(h, None)
+                        rebuilt[h] = length
+                    while len(rebuilt) > tail_limit:
+                        rebuilt.popitem(last=False)
+                    tail_index[None] = rebuilt
         finally:
             self.paged.release_for_eviction([block.block_id])
 

@@ -39,13 +39,28 @@ class ProductionScheduler(Scheduler):
         self.backend = backend
         from .production_sessions import ProductionSessions
         # One pin per retained logical conversation plus two publication slots.
-        # All pairs remain in the SAME upstream refcounted authority.
-        self.checkpoints = PairedCheckpointAuthority(backend.dependency_identity, mx,
-            retained_checkpoints=ProductionSessions.MAX_LIVE+2, context_tokens=backend.context_tokens)
+        # All pairs remain in the SAME upstream refcounted authority, with
+        # root-tail lookup capacity matched to retention so auxiliary /v1/messages
+        # calls cannot silently orphan still-retained conversation checkpoints.
+        retained = ProductionSessions.MAX_LIVE + 2
+        self.checkpoints = PairedCheckpointAuthority(
+            backend.dependency_identity, mx,
+            retained_checkpoints=retained, context_tokens=backend.context_tokens,
+            tail_index_limit=retained,
+        )
         self.paged_cache_manager = self.checkpoints.paged
         self._completed = []
+        self._pending_cache_clear = False
         self.last_settlement = None
         self.session_leases = {}
+
+    def flush_deferred_cache_clear(self):
+        if not getattr(self, '_pending_cache_clear', False):
+            return
+        self._pending_cache_clear = False
+        clear = getattr(self.backend, 'clear_mlx_cache', None)
+        if callable(clear):
+            clear()
 
     def _new_batch(self, *args, **kwargs):
         from mlx_lm.generate import BatchGenerator
@@ -80,6 +95,7 @@ class ProductionScheduler(Scheduler):
     def _schedule_waiting(self):
         if self.running or not self.waiting:
             return [], []
+        self.flush_deferred_cache_clear()
         request = self.waiting.popleft()
         rec, trace = request.execution, request.trace
         primary_failed = False
@@ -229,6 +245,9 @@ class ProductionScheduler(Scheduler):
             else:
                 error, primary_stage = exc, 'cleanup'
         publication = False
+        final_capture_s = 0.
+        publish_s = 0.
+        retire_s = 0.
         phase(self.backend, trace, 'SETTLING')
         try:
             if error is None:
@@ -244,12 +263,26 @@ class ProductionScheduler(Scheduler):
                     # and at least one output token. Keep the earlier prompt
                     # pair instead. This is extendability, not an 8K limit.
                     trace['failure_stage'] = 'publication'
-                    final = (self.checkpoints.capture(rec.cache, rec.rings, rec.canonical, request.image_identities)
-                             if len(rec.canonical) + 3 <= self.checkpoints.context_tokens else None)
+                    t_cap = perf_counter()
+                    if len(rec.canonical) + 3 <= self.checkpoints.context_tokens:
+                        if isinstance(self.checkpoints, PairedCheckpointAuthority):
+                            final = self.checkpoints.capture(
+                                rec.cache, rec.rings, rec.canonical, request.image_identities, transfer=True
+                            )
+                            rec.cache = rec.rings = None
+                        else:
+                            final = self.checkpoints.capture(
+                                rec.cache, rec.rings, rec.canonical, request.image_identities
+                            )
+                    else:
+                        final = None
+                    final_capture_s = perf_counter() - t_cap
+                    t_pub = perf_counter()
                     if request.prompt_checkpoint is not None:
                         self.checkpoints.publish(request.prompt_checkpoint)
                     if final is not None:
                         self.checkpoints.publish(final)
+                    publish_s = perf_counter() - t_pub
                     publication = True
                     logical = getattr(request, 'logical_session', None)
                     if logical is not None and final is not None:
@@ -266,6 +299,10 @@ class ProductionScheduler(Scheduler):
                 error, primary_stage = exc, trace.get('failure_stage', 'settlement')
             rec.poisoned = True
         finally:
+            t_ret = perf_counter()
+            defer_clear = isinstance(self.backend, InternalMTPQualificationBackend)
+            if defer_clear:
+                self.backend._defer_cache_clear = True
             try:
                 self.backend._retire(rec)
             except BaseException as exc:
@@ -273,6 +310,11 @@ class ProductionScheduler(Scheduler):
                     secondary.append(exc)
                 else:
                     error, primary_stage = exc, 'cleanup'
+            finally:
+                if defer_clear:
+                    self.backend._defer_cache_clear = False
+                    self._pending_cache_clear = True
+                retire_s = perf_counter() - t_ret
             # Even native retirement failure cannot leave an executable alias
             # eligible for the next request. Fail the engine, rather than replay.
             if error is not None and request.native_started:
@@ -304,6 +346,9 @@ class ProductionScheduler(Scheduler):
             self.total_completion_tokens += len(request.output_token_ids)
             trace.update(cancelled=cancelled, cache_published=publication,
                          native_started=request.native_started, canonical_settled='quiescence' in trace,
+                         final_checkpoint_capture_s=final_capture_s,
+                         checkpoint_publish_s=publish_s,
+                         retire_s=retire_s,
                          elapsed_s=perf_counter()-trace['t0'])
             self.last_settlement = trace
             if getattr(request, 'logical_session', None) is not None:
@@ -367,10 +412,16 @@ class ProductionScheduler(Scheduler):
                 output.error = str(error or trace.get('recovery_error') or 'Messages request cancelled')
             if output.error or cancelled:
                 output.recipe_events = ()
+                output.recipe_event_names = ()
             elif hasattr(rec, 'pending_delivery_slice'):
                 output.recipe_events = rec.pending_delivery_slice(request.delivery_cursor)
+                output.recipe_event_names = (
+                    rec.pending_delivery_names_slice(request.delivery_cursor)
+                    if hasattr(rec, 'pending_delivery_names_slice') else None
+                )
             else:
                 output.recipe_events = rec.pending_delivery[request.delivery_cursor:]
+                output.recipe_event_names = None
             output.recipe_response = trace.get('response')
             output.serving_trace = trace
             self._completed.append(output)
@@ -416,7 +467,28 @@ class ProductionScheduler(Scheduler):
                 rec = request.execution
                 try:
                     request.trace['failure_stage'] = 'native_execution'
-                    self.backend._advance_application(rec, request.trace)
+                    is_native_backend = isinstance(self.backend, InternalMTPQualificationBackend)
+                    if is_native_backend:
+                        self.backend._defer_step_metrics = True
+                        try:
+                            self.backend._advance_application(rec, request.trace)
+                            # Drain all already-committed tokens from this verify cycle's
+                            # queue in the same worker turn (zero extra GPU cycles,
+                            # avoiding m redundant threadpool/event-loop hops and
+                            # throttling observability.metrics to once per cycle).
+                            while not request.trace.get('application_terminal') and getattr(rec, 'owner', None) is not None:
+                                bg = getattr(rec.owner, '_bg', None)
+                                gb = getattr(bg, '_generation_batch', None)
+                                st = getattr(gb, '_omlx_mtp_state', None)
+                                if st is None or not getattr(st, 'queue', None):
+                                    break
+                                self.backend._advance_application(rec, request.trace)
+                        finally:
+                            self.backend._defer_step_metrics = False
+                        if not request.trace.get('application_terminal'):
+                            metrics(self.backend, request.trace)
+                    else:
+                        self.backend._advance_application(rec, request.trace)
                     if request.trace.get('application_terminal'):
                         self._retire(request)
                     else:
@@ -429,9 +501,16 @@ class ProductionScheduler(Scheduler):
                         if request.prepared.protocol == 'messages':
                             # A tool block stop is not effect authority. Hold the
                             # tool suffix until the SAME worker canonically settles.
-                            import json
+                            names_list = getattr(rec, '_pending_delivery_names', None)
                             for i in range(request.delivery_cursor, end):
-                                event = json.loads(raw_pending[i])
+                                if (names_list is not None and i < len(names_list)
+                                        and names_list[i] not in (None, 'content_block_start')):
+                                    continue
+                                raw_ev = raw_pending[i]
+                                if '"tool_use"' not in raw_ev:
+                                    continue
+                                import json
+                                event = json.loads(raw_ev)
                                 if event.get('content_block', {}).get('type') == 'tool_use':
                                     end = i
                                     break
@@ -440,9 +519,15 @@ class ProductionScheduler(Scheduler):
                             if hasattr(rec, 'pending_delivery_slice')
                             else raw_pending[request.delivery_cursor:end]
                         )
+                        event_names = (
+                            rec.pending_delivery_names_slice(request.delivery_cursor, end)
+                            if hasattr(rec, 'pending_delivery_names_slice')
+                            else None
+                        )
                         request.delivery_cursor = end
                         item = RequestOutput(request_id=request.request_id)
                         item.recipe_events, item.recipe_response = events, None
+                        item.recipe_event_names = event_names
                         output.outputs.append(item)
                 except BaseException as exc:
                     self._retire(request, error=exc)
@@ -600,6 +685,11 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
                         if hasattr(output, 'serving_trace'):
                             self.serving_traces.append(output.serving_trace)
                 if not self.scheduler.requests:
+                    if getattr(self.scheduler, '_pending_cache_clear', False):
+                        # Yield once so awaiting SSE coroutines flush [DONE] /
+                        # message_stop before freeing Metal cache buffers on idle.
+                        await asyncio.sleep(0)
+                        await self._call(self.scheduler.flush_deferred_cache_clear)
                     break
                 await asyncio.sleep(0)
         finally:
@@ -718,10 +808,15 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
                             break
                         completed = output.finished
                         raise RuntimeError(output.error)
-                    for event in output.recipe_events:
+                    event_names = getattr(output, 'recipe_event_names', None)
+                    for idx, event in enumerate(output.recipe_events):
                         if prepared.protocol == 'messages':
-                            import json
-                            name = json.loads(event)['type']  # Native serialized event, unchanged.
+                            name = (event_names[idx]
+                                    if (event_names is not None and idx < len(event_names))
+                                    else None)
+                            if name is None:
+                                import json
+                                name = json.loads(event)['type']  # Native serialized event, unchanged.
                         else:
                             name = None
                         yield sse_frame(name, event)

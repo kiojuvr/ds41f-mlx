@@ -1,0 +1,542 @@
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -81,3 +81,240 @@
+     first = _launch(x_flat[:half], weight, rows, width, half, (half, rows))
+     second = _launch(x_flat[half:], weight, rows, width, nq - half, (nq - half, rows))
+     return mx.concatenate([first, second], axis=0).reshape(*x.shape[:-1], rows)
++
++
++# Narrow-K (MarkovHead, K=256) vectorized projection: 128-bit uint4 BF16 loads
++# (8 weights/load), shared-memory input cache xs[K], optional fused bias add,
++# and a two-pass fused argmax variant for greedy DSpark draft steps.
++_MARKOV_PROJ_SOURCE = r"""
++    threadgroup float xs[K];
++    const uint tid = thread_index_in_threadgroup;
++    for (uint k = tid; k < uint(K); k += TPG) xs[k] = x[k];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint row = (threadgroup_position_in_grid.x * TPG + tid) / KL;
++    if (row >= N) return;
++    const uint lane = tid % KL;
++    float sum = 0.0f;
++    const device uint4* wr = reinterpret_cast<const device uint4*>(w + size_t(row) * K);
++    for (uint k8 = lane; k8 < (K / 8); k8 += KL) {
++        const uint4 raw = wr[k8];
++        const uint k = k8 * 8;
++        const float4 a0 = float4(
++            as_type<bfloat16_t>(ushort(raw.x & 0xffffu)),
++            as_type<bfloat16_t>(ushort(raw.x >> 16)),
++            as_type<bfloat16_t>(ushort(raw.y & 0xffffu)),
++            as_type<bfloat16_t>(ushort(raw.y >> 16))
++        );
++        const float4 a1 = float4(
++            as_type<bfloat16_t>(ushort(raw.z & 0xffffu)),
++            as_type<bfloat16_t>(ushort(raw.z >> 16)),
++            as_type<bfloat16_t>(ushort(raw.w & 0xffffu)),
++            as_type<bfloat16_t>(ushort(raw.w >> 16))
++        );
++        const float4 b0 = float4(xs[k], xs[k + 1], xs[k + 2], xs[k + 3]);
++        const float4 b1 = float4(xs[k + 4], xs[k + 5], xs[k + 6], xs[k + 7]);
++        sum += dot(a0, b0) + dot(a1, b1);
++    }
++    for (uint offset = KL / 2; offset > 0; offset /= 2) {
++        sum += simd_shuffle_down(sum, offset);
++    }
++    if (lane == 0) {
++        y[row] = HAS_BIAS ? (sum + bias[row]) : sum;
++    }
++"""
++
++_MARKOV_ARGMAX_P1_SOURCE = r"""
++    threadgroup float xs[K];
++    threadgroup float sg_val[TPG / 32];
++    threadgroup int sg_idx[TPG / 32];
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    for (uint k = tid; k < uint(K); k += TPG) xs[k] = x[k];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint tg_id = threadgroup_position_in_grid.x;
++    const uint rows_per_tg = TPG / KL;
++    const uint row = tg_id * rows_per_tg + (tid / KL);
++    const uint rlane = tid % KL;
++    float best_v = -INFINITY;
++    int best_i = 0x7fffffff;
++    if (row < N) {
++        float sum = 0.0f;
++        const device uint4* wr = reinterpret_cast<const device uint4*>(w + size_t(row) * K);
++        for (uint k8 = rlane; k8 < (K / 8); k8 += KL) {
++            const uint4 raw = wr[k8];
++            const uint k = k8 * 8;
++            const float4 a0 = float4(
++                as_type<bfloat16_t>(ushort(raw.x & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.x >> 16)),
++                as_type<bfloat16_t>(ushort(raw.y & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.y >> 16))
++            );
++            const float4 a1 = float4(
++                as_type<bfloat16_t>(ushort(raw.z & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.z >> 16)),
++                as_type<bfloat16_t>(ushort(raw.w & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.w >> 16))
++            );
++            const float4 b0 = float4(xs[k], xs[k + 1], xs[k + 2], xs[k + 3]);
++            const float4 b1 = float4(xs[k + 4], xs[k + 5], xs[k + 6], xs[k + 7]);
++            sum += dot(a0, b0) + dot(a1, b1);
++        }
++        for (uint offset = KL / 2; offset > 0; offset /= 2) {
++            sum += simd_shuffle_down(sum, offset);
++        }
++        if (rlane == 0) {
++            best_v = sum + bias[row];
++            best_i = int(row);
++        }
++    }
++    for (uint off = 16; off > 0; off >>= 1) {
++        const float ov = simd_shuffle_xor(best_v, off);
++        const int oi = simd_shuffle_xor(best_i, off);
++        if (ov > best_v || (ov == best_v && oi < best_i)) { best_v = ov; best_i = oi; }
++    }
++    if (lane == 0) { sg_val[sg] = best_v; sg_idx[sg] = best_i; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0) {
++        constexpr uint NSG = TPG / 32;
++        float v = (lane < NSG) ? sg_val[lane] : -INFINITY;
++        int ix = (lane < NSG) ? sg_idx[lane] : 0x7fffffff;
++        for (uint off = 16; off > 0; off >>= 1) {
++            const float ov = simd_shuffle_xor(v, off);
++            const int oi = simd_shuffle_xor(ix, off);
++            if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
++        }
++        if (lane == 0) { part_val[tg_id] = v; part_idx[tg_id] = ix; }
++    }
++"""
++
++_MARKOV_ARGMAX_P2_SOURCE = r"""
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint tid = thread_index_in_threadgroup;
++    threadgroup float sg_val[8];
++    threadgroup int sg_idx[8];
++    float v = -INFINITY;
++    int ix = 0x7fffffff;
++    for (uint i = tid; i < NTG; i += 256u) {
++        const float cv = part_val[i];
++        const int ci = part_idx[i];
++        if (cv > v || (cv == v && ci < ix)) { v = cv; ix = ci; }
++    }
++    for (uint off = 16; off > 0; off >>= 1) {
++        const float ov = simd_shuffle_xor(v, off);
++        const int oi = simd_shuffle_xor(ix, off);
++        if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
++    }
++    if (lane == 0) { sg_val[sg] = v; sg_idx[sg] = ix; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0) {
++        float tv = (lane < 8) ? sg_val[lane] : -INFINITY;
++        int ti = (lane < 8) ? sg_idx[lane] : 0x7fffffff;
++        for (uint off = 4; off > 0; off >>= 1) {
++            const float ov = simd_shuffle_xor(tv, off);
++            const int oi = simd_shuffle_xor(ti, off);
++            if (ov > tv || (ov == tv && oi < ti)) { tv = ov; ti = oi; }
++        }
++        if (lane == 0) out_tok[0] = uint(ti);
++    }
++"""
++
++
++@cache
++def _markov_proj_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_bf16_markov_proj_fp32",
++        input_names=["x", "w", "bias"],
++        output_names=["y"],
++        source=_MARKOV_PROJ_SOURCE,
++    )
++
++
++@cache
++def _markov_argmax_kernels():
++    p1 = mx.fast.metal_kernel(
++        name="v41_bf16_markov_argmax_p1",
++        input_names=["x", "w", "bias"],
++        output_names=["part_val", "part_idx"],
++        source=_MARKOV_ARGMAX_P1_SOURCE,
++    )
++    p2 = mx.fast.metal_kernel(
++        name="v41_bf16_markov_argmax_p2",
++        input_names=["part_val", "part_idx"],
++        output_names=["out_tok"],
++        source=_MARKOV_ARGMAX_P2_SOURCE,
++    )
++    return p1, p2
++
++
++@cache
++def _dummy_bias():
++    a = mx.zeros((8,), mx.float32)
++    mx.eval(a)
++    return a
++
++
++def _markov_kernel_eligible(x, weight):
++    rows, width = weight.shape
++    return (
++        weight.dtype == mx.bfloat16
++        and x.shape[-1] == width
++        and x.size == width
++        and 64 <= width <= 1024
++        and width % 8 == 0
++        and rows >= 4096
++        and mx.default_device() != mx.cpu
++    )
++
++
++def markov_project_logits(x, weight, bias=None):
++    """Single-query narrow-K BF16 vocabulary projection with optional fused FP32 bias add."""
++    rows, width = weight.shape
++    if not _markov_kernel_eligible(x, weight):
++        out = project_logits(x, weight)
++        if bias is not None:
++            out = out + bias.reshape(*((1,) * (out.ndim - 1)), rows)
++        return out
++    tpg, kl = 256, 8
++    has_bias = bias is not None
++    bias_in = bias.reshape(rows).astype(mx.float32) if has_bias else _dummy_bias()
++    grid_x = ((rows * kl + tpg - 1) // tpg) * tpg
++    return _markov_proj_kernel()(
++        inputs=[x.reshape(width).astype(mx.float32), weight, bias_in],
++        template=[("N", rows), ("K", width), ("KL", kl), ("TPG", tpg), ("HAS_BIAS", has_bias)],
++        grid=(grid_x, 1, 1),
++        threadgroup=(tpg, 1, 1),
++        output_shapes=[(*x.shape[:-1], rows)],
++        output_dtypes=[mx.float32],
++    )[0]
++
++
++def markov_argmax(x, weight, bias):
++    """Fused greedy argmax(x @ weight.T + bias) without materializing full vocab logits."""
++    rows, width = weight.shape
++    if not _markov_kernel_eligible(x, weight):
++        logits = markov_project_logits(x, weight, bias=bias)
++        return mx.argmax(logits, axis=-1).reshape(1).astype(mx.uint32)
++    tpg, kl = 256, 8
++    rows_per_tg = tpg // kl
++    ntg = (rows + rows_per_tg - 1) // rows_per_tg
++    p1, p2 = _markov_argmax_kernels()
++    pv, pi = p1(
++        inputs=[x.reshape(width).astype(mx.float32), weight, bias.reshape(rows).astype(mx.float32)],
++        template=[("N", rows), ("K", width), ("KL", kl), ("TPG", tpg)],
++        grid=(ntg * tpg, 1, 1),
++        threadgroup=(tpg, 1, 1),
++        output_shapes=[(ntg,), (ntg,)],
++        output_dtypes=[mx.float32, mx.int32],
++    )
++    return p2(
++        inputs=[pv, pi],
++        template=[("NTG", ntg)],
++        grid=(256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(1,)],
++        output_dtypes=[mx.uint32],
++    )[0]
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -11,7 +11,9 @@
+ import mlx.nn as nn
+ 
+ from ..mlx_lm_mtp.deepseek_v4_dspark import DSparkContextCache
+-from .head import project_logits
++from . import decode_fused as DF
++from . import decode_moe as DM
++from .head import markov_argmax, markov_project_logits, project_logits
+ from .language import Attention, Block, RMSNorm, hc_mixes, hc_post, hc_pre, rope
+ from .quantization import quantize_activation
+ 
+@@ -20,7 +22,7 @@
+     def append_context(self, main_x, cache, *, start_offset=None):
+         c = self._config
+         start = cache.offset if start_offset is None else start_offset
+-        positions = mx.arange(start, start + main_x.shape[1])
++        positions = range(start, start + main_x.shape[1])
+         kv = quantize_activation(
+             rope(self.kv_norm(self.wkv(main_x)), positions, c, False)
+         )
+@@ -29,7 +31,7 @@
+     def __call__(self, x, cache):
+         c = self._config
+         batch, length, _ = x.shape
+-        positions = mx.arange(cache.offset, cache.offset + length)
++        positions = range(cache.offset, cache.offset + length)
+         q = rope(
+             self.wq_b(self.q_norm(self.wq_a(x))).reshape(
+                 batch, length, c.n_heads, c.head_dim
+@@ -70,14 +72,21 @@
+         self.embed = nn.Embedding(c.vocab_size, c.dspark_markov_rank)
+         self.head = nn.Linear(c.dspark_markov_rank, c.vocab_size, bias=False)
+ 
+-    def __call__(self, ids):
++    def __call__(self, ids, bias=None):
+         embedding = self.embed(ids)
+         return (
+-            project_logits(embedding, self.head.weight),
++            markov_project_logits(embedding, self.head.weight, bias=bias),
+             embedding,
+         )
+ 
++    def argmax(self, ids, bias):
++        embedding = self.embed(ids)
++        return (
++            markov_argmax(embedding, self.head.weight, bias),
++            embedding,
++        )
+ 
++
+ class ConfidenceHead(nn.Module):
+     def __init__(self, c):
+         super().__init__()
+@@ -88,6 +97,57 @@
+         return (joined @ self.proj.weight.astype(mx.float32).T).squeeze(-1)
+ 
+ 
++def decode_dspark_block(blk, h, pre, cache, c):
++    """Fused DSpark stage forward reusing decode_fused + decode_moe Metal kernels.
++
++    Preserves exact FP32 SDPA with learned attn_sink, flash-1017 pre_woa FP8
++    boundary, and MXFP8/MXFP4 weight arithmetic (within 1 BF16 ULP of unfused
++    DSparkBlock, matching WP-C decode_block_verify on target layers).
++    """
++    r_n = h.shape[1]
++    hc, dim = c.hc_mult, c.dim
++    att = blk.attn
++    hf = h.reshape(r_n, hc * dim)
++    coef_a, _, xq, _ = DF.mix_nb(blk, "attn", c, hf, pre.reshape(r_n, hc))
++    ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
++    qa, kv_in = DF.gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=True)
++    pos_range = range(cache.offset, cache.offset + r_n)
++    cos, sin = DF._cos_sin_nb(c, False, pos_range)
++    _, qrq, _ = DF.attn_mid_nb(att, qa, kv_in, cos, sin, c)
++    q = DF.wqb_rope_nb(att, qrq, cos, sin, c, True).reshape(1, r_n, c.n_heads, c.head_dim)
++    draft_kv = quantize_activation(
++        rope(att.kv_norm(kv_in.reshape(1, r_n, -1)), pos_range, c, False)
++    )
++    kv = mx.concatenate([cache.keys[:, 0], draft_kv], axis=1)
++    sdpa = mx.fast.scaled_dot_product_attention(
++        q.astype(mx.float32).transpose(0, 2, 1, 3),
++        kv[:, None].astype(mx.float32),
++        kv[:, None].astype(mx.float32),
++        scale=c.head_dim**-0.5,
++        sinks=att.attn_sink.astype(mx.float32),
++    )
++    oq = (
++        rope(
++            sdpa.astype(q.dtype),
++            pos_range,
++            c,
++            False,
++            inverse=True,
++            quantize=True,
++            heads_major=True,
++        )
++        .reshape(r_n, c.n_heads * c.head_dim)
++        .astype(mx.float32)
++    )
++    yq = DF.woa_nb(att, oq, c, True)
++    a = DF.gemv_fp8_nb(yq, att.wo_b, mma=True)[0]
++    coef_f, x2, _, h2 = DF.mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
++    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
++    f = DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=True)[0]
++    h3 = DF.hc_post_nb(f, h2, fo, fc, c)
++    return h3.reshape(1, r_n, hc, dim), fp.reshape(1, r_n, hc)
++
++
+ class DSparkBlock(Block):
+     def __init__(self, c, stage):
+         experts, active = c.get_moe_config(c.n_layers + stage)
+@@ -111,6 +171,12 @@
+             self.confidence_head = ConfidenceHead(c)
+ 
+     def __call__(self, h, pre, cache):
++        if (
++            h.shape[0] == 1
++            and 1 <= h.shape[1] <= 8
++            and DF.supported(self, self._config)
++        ):
++            return decode_dspark_block(self, h, pre, cache, self._config)
+         ap, ao, ac = hc_mixes(
+             h, self.hc_attn_fn, self.hc_attn_scale, self.hc_attn_base, self._config
+         )
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -97,7 +97,21 @@
+ 
+     def dspark_append_context(self, main_hidden, cache, *, start_offset=None):
+         first = self.mtp[0]
+-        projected = first.main_norm(first.main_proj(main_hidden))
++        from . import decode_fused as DF
++        from .quantization import quantize_activation
++        if (
++            main_hidden.ndim == 3
++            and main_hidden.shape[0] == 1
++            and 1 <= main_hidden.shape[1] <= 8
++            and mx.default_device() != mx.cpu
++            and DF._fused_projection(first.main_proj)
++        ):
++            r_n = main_hidden.shape[1]
++            xq = quantize_activation(main_hidden.reshape(r_n, -1)).astype(mx.float32)
++            proj = DF.gemv_fp8_nb(xq, first.main_proj, mma=True)[0].reshape(1, r_n, -1)
++        else:
++            proj = first.main_proj(main_hidden)
++        projected = first.main_norm(proj)
+         for stage, item in zip(self.mtp, cache):
+             stage.attn.append_context(projected, item, start_offset=start_offset)
+ 
+@@ -108,9 +122,12 @@
+         self.dspark_append_context(main_hidden, cache)
+         return proposal_forward(self, anchor_ids, cache, draft_length)
+ 
+-    def dspark_markov(self, token_ids):
+-        return self.mtp[-1].markov_head(token_ids)
++    def dspark_markov(self, token_ids, bias=None):
++        return self.mtp[-1].markov_head(token_ids, bias=bias)
+ 
++    def dspark_markov_argmax(self, token_ids, bias):
++        return self.mtp[-1].markov_head.argmax(token_ids, bias)
++
+     def dspark_confidence(self, hidden, markov_embeddings):
+         head = getattr(self.mtp[-1], "confidence_head", None)
+         if head is None:
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -19,7 +19,8 @@
+ from . import decode_layer as DL
+ from . import decode_moe as DM
+ from . import growth
+-from .kernels import packed_index_scores, packed_index_topk
++from .gemv import mxfp8_gemv_each
++from .kernels import index_select, packed_index_scores, packed_index_topk
+ from .quantization import QuantizedProjection, pack_activation, quantize_activation
+ 
+ 
+@@ -60,6 +61,8 @@
+     k = min(count, scores.shape[-1])
+     if not k:
+         return mx.full((1, scores.shape[1], 0), -1, mx.int32)
++    if mx.default_device() == mx.gpu:
++        return index_select(scores, k, candidates)
+     order = mx.argsort(-scores, axis=-1)[..., :k].astype(mx.int32)
+     valid = mx.take_along_axis(scores, order, axis=-1) > -float("inf")
+     idx = mx.take_along_axis(candidates, order, -1)
+@@ -281,6 +284,18 @@
+ def _rows(p, v):
+     """p applied to each row of v ([1, R, K]) on its own, as when each token decodes alone
+     (a multi-row MLX GEMV rounds its fp32 sums differently)."""
++    if (
++        isinstance(p, QuantizedProjection)
++        and p.mode == "mxfp8"
++        and v.ndim == 3
++        and v.shape[0] == 1
++        and 2 <= v.shape[1] <= 8
++        and mx.default_device() == mx.gpu
++    ):
++        x = quantize_activation(v[0]) if p.quantize_input else v[0]
++        y = mxfp8_gemv_each(x, p.weight, p.scales)
++        if y is not None:
++            return y[None]
+     return mx.concatenate([p(v[:, j : j + 1]) for j in range(v.shape[1])], 1)
+ 
+ 
+@@ -341,13 +356,13 @@
+             else pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
+         )
+         if latent is not None:
+-            pos = mx.arange(start // ratio * ratio, end // ratio * ratio, ratio, dtype=mx.int32)
++            pos = range(start // ratio * ratio, end // ratio * ratio, ratio)
+             key = pack_activation(rope(idx.k_norm(_rows(idx.wk, latent)), pos, c, True), bits=4)
+             previous = growth.append(cache, 3, previous, key, start // ratio)
+         shared["block_index_k"] = cache[3] = previous
+     key = shared["block_index_k"]
+     q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
+-    q = quantize_activation(rope(q, mx.arange(start, end, dtype=mx.int32), c, True), bits=4)
++    q = rope(q, range(start, end), c, True, quantize="fp4")
+     weights = _rows(idx.weights_proj, x).astype(mx.float32) * (
+         c.index_head_dim**-0.5 * c.index_n_heads**-0.5
+     )
+@@ -392,7 +407,7 @@
+         shared["block_idx"] = _index_block(att.indexer, x3, qr.reshape(1, r_n, -1), latent, cache, shared, start, ratio)
+     if latent is not None:
+         first = start // ratio
+-        compressed = rope(latent, mx.arange(first * ratio, (start + r_n) // ratio * ratio, ratio, dtype=mx.int32), c, True)
++        compressed = rope(latent, range(first * ratio, (start + r_n) // ratio * ratio, ratio), c, True)
+         compressed = pack_activation(compressed, bits=4, group_size=16, e4m3_scale=True)
+         shared["block_kv"] = cache[2] = growth.append(cache, 2, shared["block_kv"], compressed, first)
+     kv, idx = shared["block_kv"], shared["block_idx"]
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -2941,6 +2941,11 @@
+ 
+     sampler = _resolve_sampler(gen_batch)
+     procs = _proc_list(gen_batch)
++    is_greedy = _is_greedy(gen_batch)
++    markov_argmax_fn = getattr(host, "dspark_markov_argmax", None)
++    use_greedy_argmax = (
++        is_greedy and procs is None and callable(markov_argmax_fn)
++    )
+     draft_toks: List[Any] = []
+     draft_lps: List[Any] = []
+     draft_accept_lps: List[Any] = []
+@@ -2953,23 +2958,36 @@
+     # before the loop and rewind after.
+     snap = _snap_snapshotable(procs)
+ 
+-    for idx in range(depth):
+-        bias, embedding = host.dspark_markov(previous)
+-        if use_conf:
+-            markov_embs.append(embedding)
+-        logits_2d = logits[:, idx, :] + bias
+-        if procs is not None and prev_buf is not None:
+-            prefix = mx.concatenate(
+-                [prev_buf.astype(mx.int32), anchor.reshape(1).astype(mx.int32)]
+-                + [token.reshape(1).astype(mx.int32) for token in draft_toks]
+-            )
+-            logits_2d = _apply_processors(procs, prefix, logits_2d)
+-        lp_2d = _logprobs(logits_2d)
+-        token = _ensure_uint32(sampler(lp_2d))
+-        draft_toks.append(token)
+-        draft_lps.append(lp_2d.squeeze(0))
+-        draft_accept_lps.append(_accept_lp_for(sampler, lp_2d).squeeze(0))
+-        previous = token.reshape(1)
++    if use_greedy_argmax:
++        for idx in range(depth):
++            token, embedding = markov_argmax_fn(previous, logits[0, idx])
++            if use_conf:
++                markov_embs.append(embedding)
++            token = _ensure_uint32(token)
++            draft_toks.append(token)
++            previous = token.reshape(1)
++    else:
++        for idx in range(depth):
++            try:
++                logits_2d, embedding = host.dspark_markov(previous, bias=logits[0, idx])
++            except TypeError:
++                bias, embedding = host.dspark_markov(previous)
++                logits_2d = logits[:, idx, :] + bias
++            if use_conf:
++                markov_embs.append(embedding)
++            if procs is not None and prev_buf is not None:
++                prefix = mx.concatenate(
++                    [prev_buf.astype(mx.int32), anchor.reshape(1).astype(mx.int32)]
++                    + [token.reshape(1).astype(mx.int32) for token in draft_toks]
++                )
++                logits_2d = _apply_processors(procs, prefix, logits_2d)
++            lp_2d = _logprobs(logits_2d)
++            token, accept_lp = _sample_draft_with_logprobs(sampler, lp_2d)
++            token = _ensure_uint32(token)
++            draft_toks.append(token)
++            draft_lps.append(lp_2d.squeeze(0))
++            draft_accept_lps.append(accept_lp.squeeze(0))
++            previous = token.reshape(1)
+ 
+     _restore_snapshotable(procs, snap)
+ 

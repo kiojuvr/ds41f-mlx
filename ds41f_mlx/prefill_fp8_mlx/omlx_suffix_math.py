@@ -56,7 +56,9 @@ class OmlxV41SuffixMath:
         c = self.language_model._config
         x = lang.hc_pre_norm(h_rows, pre_rows, layer.attn_norm.weight, layer.attn_norm.eps)
         _, kv_input = attn._input_projections(x)
-        new = lang.pack_activation(lang.rope(attn.kv_norm(kv_input), mx.arange(absolute_start, absolute_start + rows), c, bool(c.compress_ratios[layer_id])))
+        pos = (range(absolute_start, absolute_start + rows)
+               if hasattr(lang, "_rope_table") else mx.arange(absolute_start, absolute_start + rows))
+        new = lang.pack_activation(lang.rope(attn.kv_norm(kv_input), pos, c, bool(c.compress_ratios[layer_id])))
         # Rebuild, not append: previous-sweep rows are not contiguous with this cone.
         cache[1] = new[:, -c.window_size:]
 
@@ -81,7 +83,11 @@ class OmlxV41SuffixMath:
             previous = lang.pack_activation(mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True)
         previous = previous[:, :absolute_start // ratio]
         if latent is not None:
-            pos = mx.arange(absolute_start // ratio, (absolute_start + rows) // ratio) * ratio
+            pos = (
+                range((absolute_start // ratio) * ratio, ((absolute_start + rows) // ratio) * ratio, ratio)
+                if hasattr(lang, "_rope_table")
+                else mx.arange(absolute_start // ratio, (absolute_start + rows) // ratio) * ratio
+            )
             compressed = lang.pack_activation(lang.rope(latent, pos, c, True), bits=4, group_size=16, e4m3_scale=True)
             previous = mx.concatenate([previous, compressed], 1)
         shared["kv"] = cache[2] = previous
@@ -123,7 +129,10 @@ class OmlxV41SuffixMath:
             raise SuffixMathError("suffix index query requires published/private index K")
         end = start + x.shape[1]
         q = indexer.wq_b(qr).reshape(1, x.shape[1], c.index_n_heads, c.index_head_dim)
-        q = lang.quantize_activation(lang.rope(q, mx.arange(start, end), c, True), bits=4)
+        if hasattr(lang, "rope_activation"):
+            q = lang.rope(q, range(start, end), c, True, quantize="fp4")
+        else:
+            q = lang.quantize_activation(lang.rope(q, mx.arange(start, end), c, True), bits=4)
         weights = indexer.weights_proj(x).astype(mx.float32) * (c.index_head_dim**-0.5 * c.index_n_heads**-0.5)
         if not (0 <= c.candidate_source_layer < layer):
             idx, blocks = lang.packed_index_topk(q, key, weights, start, ratio, c.index_topk, block_count=c.candidate_topk_blocks if layer == c.candidate_source_layer else 0, block_size=c.candidate_block_size)
@@ -135,6 +144,8 @@ class OmlxV41SuffixMath:
         candidates = mx.where(blocks[..., None] >= 0, candidates, -1).reshape(1, x.shape[1], blocks.shape[-1] * c.candidate_block_size)
         scores = lang.packed_index_scores(q, key, weights, start, ratio, candidates)
         count = min(c.index_topk, scores.shape[-1])
+        if hasattr(lang, "index_select"):
+            return lang.index_select(scores, count, candidates)
         order = mx.argsort(-scores, axis=-1)[..., :count].astype(mx.int32)
         valid = mx.take_along_axis(scores, order, axis=-1) > -float("inf")
         idx = mx.take_along_axis(candidates, order, -1)
@@ -144,10 +155,11 @@ class OmlxV41SuffixMath:
         c = self.language_model._config
         ratio, length = c.compress_ratios[layer], x.shape[1]
         positions = mx.arange(start, start + length)
+        pos_rope = range(start, start + length) if hasattr(lang, "_rope_table") else positions
         query, kv_input = attn._input_projections(x)
         qr = attn.q_norm(query)
-        q = lang.rope(attn.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim), positions, c, bool(ratio))
-        new = lang.pack_activation(lang.rope(attn.kv_norm(kv_input), positions, c, bool(ratio)))
+        q = lang.rope(attn.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim), pos_rope, c, bool(ratio))
+        new = lang.pack_activation(lang.rope(attn.kv_norm(kv_input), pos_rope, c, bool(ratio)))
         old = cache[1]
         old_len = min(start, c.window_size, 0 if old is None else int(old.shape[1]))
         self.query_old_lengths.append((layer, start, old_len))
@@ -172,8 +184,23 @@ class OmlxV41SuffixMath:
         # Official sparse implementation consumes explicit local indices. The fused
         # long-prefill kernel assumes a full old window and is not used here.
         out = lang.packed_sparse_attention(q, kv, pooled, idx, ci, attn.attn_sink, c.head_dim**-0.5)
+        weight = attn.wo_a.weight.reshape(c.o_groups, c.o_lora_rank, -1)
+        if hasattr(lang, "rope_activation") and hasattr(lang, "_pre_woa_fp8_enabled"):
+            grouped_gm = lang.rope(
+                out,
+                pos_rope,
+                c,
+                bool(ratio),
+                inverse=True,
+                quantize=lang._pre_woa_fp8_enabled(),
+                out_groups=c.o_groups,
+            )
+            return attn.wo_b(
+                mx.matmul(grouped_gm, weight.swapaxes(-1, -2))
+                .transpose(0, 2, 1, 3)
+                .flatten(-2)
+            )
         out = lang.rope(out, positions, c, bool(ratio), inverse=True)
         from ds41f_mlx.model_execution.activation import pre_woa
         grouped = pre_woa(out.reshape(1, length, c.o_groups, -1))
-        weight = attn.wo_a.weight.reshape(c.o_groups, c.o_lora_rank, -1)
         return attn.wo_b(mx.einsum("bsgd,grd->bsgr", grouped, weight).flatten(-2))

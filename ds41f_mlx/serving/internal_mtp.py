@@ -46,6 +46,7 @@ class QualificationSession:
     # Backed by an append-only list to avoid O(G^2) tuple concatenation during
     # long generations while preserving the immutable tuple property interface.
     _pending_delivery_list: list[str] = field(default_factory=list, init=False, repr=False)
+    _pending_delivery_names: list[str | None] = field(default_factory=list, init=False, repr=False)
     _pending_delivery_tuple: tuple[str, ...] | None = field(default=(), init=False, repr=False)
     _cached_certificates_src: Any = field(default=None, init=False, repr=False)
     _cached_certificates_val: tuple[dict[str, Any], ...] = field(default=(), init=False, repr=False)
@@ -60,15 +61,21 @@ class QualificationSession:
     def pending_delivery(self, value) -> None:
         if isinstance(value, tuple):
             self._pending_delivery_list = list(value)
+            self._pending_delivery_names = [None] * len(self._pending_delivery_list)
             self._pending_delivery_tuple = value
         else:
             items = list(value)
             self._pending_delivery_list = items
+            self._pending_delivery_names = [None] * len(items)
             self._pending_delivery_tuple = tuple(items)
 
-    def append_pending_delivery(self, items) -> None:
+    def append_pending_delivery(self, items, names=None) -> None:
         if items:
             self._pending_delivery_list.extend(items)
+            if names is None:
+                self._pending_delivery_names.extend([None] * len(items))
+            else:
+                self._pending_delivery_names.extend(names)
             self._pending_delivery_tuple = None
 
     def pending_delivery_len(self) -> int:
@@ -76,6 +83,9 @@ class QualificationSession:
 
     def pending_delivery_slice(self, start: int, end: int | None = None) -> tuple[str, ...]:
         return tuple(self._pending_delivery_list[start:end])
+
+    def pending_delivery_names_slice(self, start: int, end: int | None = None) -> tuple[str | None, ...]:
+        return tuple(self._pending_delivery_names[start:end])
 
     def to_json(self):
         return dict(id=self.session_id, state='closed' if self.closed else
@@ -222,6 +232,13 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             if self._model is not None:
                 prompt_priming.drop_ctx(self._model.language_model)
             mx.synchronize(generation_stream)
+            if not getattr(self, '_defer_cache_clear', False):
+                mx.clear_cache()
+
+    def clear_mlx_cache(self):
+        import mlx.core as mx
+        from mlx_lm.generate import generation_stream
+        with mx.stream(generation_stream):
             mx.clear_cache()
 
     def _encode_new_images(self, multimodal, frontier):
@@ -401,7 +418,8 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                 trace['first_canonical_s'] = perf_counter()-trace['t0']
                 trace['total_ttft_s'] = trace['first_canonical_s']
             trace['canonical_emitted'] = len(rec.owner.history.canonical_generated_tokens)
-            metrics(self, trace)
+            if not getattr(self, '_defer_step_metrics', False):
+                metrics(self, trace)
             return token
 
     def _advance_application(self, rec, trace):
@@ -439,12 +457,14 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
         already = rec.pending_delivery_len() if hasattr(rec, 'pending_delivery_len') else len(rec.pending_delivery)
         new_events = rec.guard.events[already:]
         import deepseek_recipe as d
-        if trace.get('protocol') != 'messages' and any(d.ChatCompletionResponse.sse_event_name(event) is not None for event in new_events):
+        is_messages = trace.get('protocol') == 'messages'
+        if not is_messages and any(d.ChatCompletionResponse.sse_event_name(event) is not None for event in new_events):
             raise RuntimeError('unexpected named Chat Completions SSE event')
         if new_events:
             encoded = [event.to_json() for event in new_events]
+            names = [d.MessagesResponse.sse_event_name(event) for event in new_events] if is_messages else None
             if hasattr(rec, 'append_pending_delivery'):
-                rec.append_pending_delivery(encoded)
+                rec.append_pending_delivery(encoded, names)
             else:
                 rec.pending_delivery += tuple(encoded)
         if rec.guard.finished or token is None:
@@ -461,7 +481,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             # Active cancellation removes the native row during quiescence;
             # retain only its existing stats owner for post-settlement telemetry.
             active_state = getattr(rec.owner._bg._generation_batch, '_omlx_mtp_state', None)
+            t_q = perf_counter()
             quiet = rec.owner.quiesce()
+            trace['quiesce_s'] = perf_counter() - t_q
             quiet.counters.require_m28_zeroes()
             rec.cache, rec.rings = quiet.target_cache, list(quiet.dspark_context.caches)
             rec.canonical = list(quiet.canonical_tokens)
@@ -503,7 +525,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             if hasattr(rec, 'append_pending_delivery') and rec.pending_delivery_len() <= len(rec.guard.events):
                 tail = rec.guard.events[rec.pending_delivery_len():]
                 if tail:
-                    rec.append_pending_delivery([e.to_json() for e in tail])
+                    is_messages = trace.get('protocol') == 'messages'
+                    tail_names = [d.MessagesResponse.sse_event_name(e) for e in tail] if is_messages else None
+                    rec.append_pending_delivery([e.to_json() for e in tail], tail_names)
                 encoded_events = rec.pending_delivery
             else:
                 encoded_events = tuple(e.to_json() for e in rec.guard.events)
@@ -529,6 +553,14 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                     rec.poisoned = True  # legacy containment/retirement label, not internal-failure outcome
                     trace['recovery_error'] = 'no official-recipe reconstruction certificate; DELETE required'
             self._finalize_application_certificate(rec, trace)
+            if hasattr(rec.guard, 'stats'):
+                gstats = rec.guard.stats()
+                trace['guard_stats'] = gstats
+                trace['guard_preview_s'] = gstats['preview_s']
+                trace['guard_preview_native_s'] = gstats['preview_native_s']
+                trace['guard_preview_calls'] = gstats['preview_calls']
+                trace['guard_preview_forks'] = gstats['preview_forks']
+                trace['guard_emit_s'] = gstats['emit_s']
             rec.guard.close(); rec.processor = None
             trace['cleanup_s'] = perf_counter()-t0
             # Single immutable application authority, published on the consuming

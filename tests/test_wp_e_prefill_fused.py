@@ -26,7 +26,7 @@ def _extract_all_overlays(root: Path) -> None:
 
 
 def test_prefill_fused_overlay_receipt_and_chain(tmp_path):
-    assert OVERLAYS[-1] == 'prefill-fused'
+    assert 'prefill-fused' in OVERLAYS
     assert OVERLAYS.index('prefill-fused') == OVERLAYS.index('wide-verify-copy') + 1
     _extract_all_overlays(tmp_path)
     receipt = json.loads((SOURCES / 'prefill-fused.json').read_text())

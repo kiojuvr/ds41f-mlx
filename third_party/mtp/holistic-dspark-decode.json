@@ -1,0 +1,48 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "holistic-dspark-decode",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/head.py",
+      "omlx/patches/deepseek_v41/dspark.py",
+      "omlx/patches/deepseek_v41/mtp.py",
+      "omlx/patches/deepseek_v41/decode_fused.py",
+      "omlx/patches/mlx_lm_mtp/batch_generator.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy and prefill-fused",
+  "scope": "Holistic post-WP-A..E decode & DSpark optimization preserving official DeepSeek-V4.1-Flash-1017 target semantics, flash-1017-pre-woa-fp8-v1, and R=1..16 bit-exact target invariance: (1) fuse 3-layer DSparkBlock forward and main_proj onto existing decode_fused + decode_moe Metal kernels; (2) add 128-bit uint4 shared-memory markov_project_logits (fused bias add) and two-pass greedy markov_argmax in head.py; (3) eliminate greedy _logprobs/vocab-buffer traffic and duplicate stochastic 129280-vocab top_p sorts in _dspark_next_drafts; (4) complete decode_fused.py bit-exact wiring (kernels.index_select, fused Q RoPE+FP4, _rope_table ranges, MXFP8 mxfp8_gemv_each in _rows).",
+  "patch_sha256": "a3e3795513e838e742992417d515ad589f079fe6768271400412483fee621c96",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "291f823d728f881585e318f64e16b17862c24f6f63f0e4ba81bd1e57470c1e12",
+      "after": "7fe0697f7f4d07ed6ad74f3756da42c9e9e7f592f14c949b0bf76e9fc21baab7"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "eaf27747cdb0a84c17ef21ca6b2dbbbcbec2dd84f3cc6b8e9a0e544acf3d5d62",
+      "after": "c6b5c81bed8704d3004c8d0f72fd1bb29a9de369cfac09d4b03477fe37c7a36d"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "97c358f43287d8e4b5eb0437a6e59b4ff0bf59de371aca34d499c3ad6a499e2d",
+      "after": "66a6c3762296e2163fbc3eec385e1d67ef443d7b3a7cb9b90fb681bec0dcae2e"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "26985dc32e773fe77ae703aba782327be8f8a842d478ea0231b4d5539c825de4",
+      "after": "71247c5da07dea5b55da39d8c0e694fc99f47a6395d02bc0ca0bbc2d5e05c748"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "d2b0d61103d81ee875346d58915fe9bde174d3837655f705999e4ec7a803f3b9",
+      "after": "d5a500766ff77f465ace892f80d0a66dac2f2987ef9e2c4c2d60a35483be13f8"
+    }
+  },
+  "adaptations": [
+    "Keep target project_logits(x, weight) untouched (100% bit-exact to head-weight-once / head-wide-rows).",
+    "Add markov_project_logits and markov_argmax in head.py for narrow-K BF16 MarkovHead with clean fallback.",
+    "Wire DSparkBlock (batch=1, 1<=length<=8) and DSparkMixin.dspark_append_context (main_proj) onto decode_fused + decode_moe guarded by DF.supported().",
+    "Update _dspark_next_drafts to use markov_argmax for processor-free greedy drafts and _sample_draft_with_logprobs + fused bias add for stochastic/processor drafts.",
+    "Wire decode_fused._index_select to WP-E bit-exact kernels.index_select, _index_block to fused rope(quantize=\"fp4\") + range() _rope_table, and _rows to bit-exact mxfp8_gemv_each."
+  ]
+}
