@@ -86,6 +86,24 @@ process gracefully retired via `SIGTERM`. The previous production venv is
 retained untouched at
 `/Volumes/SDXC-512/ds41f-1017-mlx0325-rollback-20261209T021656Z/` (16,519 files);
 see the [promotion report](../artifacts/production-wpae-20261209T021656Z/report.md).
+The authorized **holistic optimization promotion** (`prod-2026-12-10-holistic`)
+then installed Runtime source **`1efdb01`** with the eleven-overlay oMLX 0.7.0
+payload (`compressed-growth` through `holistic-dspark-decode`, oMLX wheel
+**`592b686d`**, ds41f wheel **`185b1db9`**, manifest **`9e522146`**) on the
+unchanged MLX `0.33.0.dev20261205+f581aec`, mlx-lm, Recipe 0.2.0, native GLM,
+Flash-1017 checkpoint and execution identity **`25a5352e…`**. The promotion gate
+was the 30/30-seam H5 conformance receipt (`4ee676bb…`) and the 8K/32K cold
+smoke (`e5f72029…`: `44.498 / 44.579 tok/s`, TTFT `16.038 / 36.479 s`, peak
+`+0.034 / +0.033%` vs `prod-2026-12-09-wpae`). After promotion the installed
+admission passes, `/health` reports `status: ready` with `glm_profile: native`
+and decode-only Engram-aware `DecodePipeline(8)` (`resolved_layers: [7, 23, 31]`),
+four real requests (three Chat requests including a 2,163-token paired-cache
+continuation plus a `/v1/messages` check) returned HTTP 200 with 1,600 blocks /
+40 skipped prefill blocks / 120 attempts / 0 failures, and the acceptance
+process gracefully retired via `SIGTERM`. The previous production venv is
+retained untouched at
+`/Volumes/SDXC-512/ds41f-1017-wpae-rollback-20261210T052448Z/` (16,528 files);
+see the [promotion report](../artifacts/production-holistic-20261210T052448Z/report.md).
 Standard-OFF production startup, admission and provisioning are retired. Historical
 release receipts remain source-scoped evidence; the obsolete installations were
 removed during the approved 2026-10-22 cleanup, not migrated or requalified.

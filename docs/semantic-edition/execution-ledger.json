@@ -7,7 +7,7 @@
     "display": "<checkpoint-variant>-<date>-<feature-tag>",
     "rule": "A new arm is named only when adopted. identity_sha256 from mtp_identity.inspect is the authoritative key; the display name is convenience. An identity-preserving rebuild adds a new arm and retires the previous current arm; it does not create a new semantic edition."
   },
-  "current_arm": "prod-2026-12-09-wpae",
+  "current_arm": "prod-2026-12-10-holistic",
   "arms": [
     {
       "id": "prod-2026-12-03-capacity-freeze",
@@ -91,7 +91,7 @@
     },
     {
       "id": "prod-2026-12-09-wpae",
-      "status": "current",
+      "status": "retired",
       "recorded": "2026-12-09",
       "identity_sha256": "25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
       "checkpoint_variant": "flash-1017",
@@ -120,6 +120,39 @@
       "source_commit": "ff9297e32e3d74c64cd5d28b0ee56b4f58b39e4c",
       "execution_manifest_sha256": "26ddbe9f7e284cd73e8afa2741b7eda6c8d40fe3c605c9fcd80bcff9e12cab22",
       "evidence": "artifacts/production-wpae-20261209T021656Z/report.md"
+    },
+    {
+      "id": "prod-2026-12-10-holistic",
+      "status": "current",
+      "recorded": "2026-12-10",
+      "identity_sha256": "25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
+      "checkpoint_variant": "flash-1017",
+      "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+      "mlx": "0.33.0.dev20261205+f581aec",
+      "mlx_metal": "0.33.0.dev20261205+f581aec",
+      "mlx_lm": "0.31.4.dev132+g94cdcae13",
+      "omlx": "0.7.0",
+      "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+      "omlx_wheel_sha256": "592b686dd14236f6cba27605067bb012f022c7aa5e1e6125ecc98cc2163adb15",
+      "omlx_head_sha256": "7fe0697f7f4d07ed6ad74f3756da42c9e9e7f592f14c949b0bf76e9fc21baab7",
+      "overlays": [
+        "compressed-growth",
+        "bit-exact-kernels",
+        "template-reuse",
+        "context-copy",
+        "head-weight-once",
+        "head-wide-rows",
+        "dspark-confidence-cut",
+        "decode-fused",
+        "wide-verify-copy",
+        "prefill-fused",
+        "holistic-dspark-decode"
+      ],
+      "glm_native_archive_sha256": "9c09503a06efc12ee08b72c19fc4a4c3a6addefd51bc8c997491606429351e5c",
+      "wheel_sha256": "185b1db9f6470f1efc39742d87361c28dccb41900f1ace54ed741f8b0a60b45b",
+      "source_commit": "1efdb0108f3b7198c04494866ff47d31745cccd0",
+      "execution_manifest_sha256": "9e5221462c2c00cd963446e926e81ceca54ab31056e251f93d4930ceaf8464d5",
+      "evidence": "artifacts/production-holistic-20261210T052448Z/report.md"
     }
   ],
   "performance_series": [
@@ -191,13 +224,13 @@
   "adoption": {
     "policy": "baseline-adoption-v5",
     "reason": "upstream-tracking",
-    "recorded": "2026-12-09",
+    "recorded": "2026-12-10",
     "upstream": {
       "repository": "ml-explore/mlx",
       "commit": "f581aec46495d8a3a95d2c01f46e0b8b9faf842d",
       "release": "v0.32.5",
       "release_commit": "cfc675e9e59cb6ee29a647cf8fe87ef844eff879",
-      "relation": "same pinned MLX platform base plus combined WP-A..E host/overlay ports (10 ordered overlays on oMLX 0.7.0)"
+      "relation": "same pinned MLX platform base plus holistic Phases 0-4 host/control-plane/suffix optimizations and 11 ordered overlays on oMLX 0.7.0 (holistic-dspark-decode)"
     },
     "verification": {
       "checks": [
@@ -208,20 +241,20 @@
         "wheel-install",
         "seams"
       ],
-      "conformance_receipt": "docs/semantic-edition/receipts/prod-2026-12-09-wpae-conforms.json",
-      "conformance_receipt_sha256": "1f2348ce71f2a8e20f3c64de5419a3b372e457992bbcc41b310507f980a51bdc",
+      "conformance_receipt": "docs/semantic-edition/receipts/prod-2026-12-10-holistic-conforms.json",
+      "conformance_receipt_sha256": "4ee676bb60d4932994e7a3f722cf24c947dc8932f4c3ec5eefbe71cffe922ad7",
       "evidence": {
         "1017-mtp": "conformance receipt seam hc-ffn-moe-subblock-runtime: actual 1017 MTP layer-24 MoE output and routing",
         "index": "conformance receipt seam indexer-index-k-publication (index-publication-1017 gate)",
         "conformance": "30/30 required seams, edition flash-1017-sem-v5, adoption_eligible",
         "identity": "ds41f inspect PASS identity 25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
-        "wheel-install": ".deploy/candidate-wpae/installation-wheels.json wheel 01b5d694d7b8513b3b209508fcbf975de9489aef1b0e02236e01202a2d94df33",
-        "seams": "30 seam receipts under .deploy/candidate-wpae/seams"
+        "wheel-install": ".deploy/candidate-holistic/installation-wheels.json wheel 185b1db9f6470f1efc39742d87361c28dccb41900f1ace54ed741f8b0a60b45b",
+        "seams": "30 seam receipts under .deploy/candidate-holistic/seams"
       }
     },
     "smoke": {
-      "receipt": "docs/semantic-edition/receipts/prod-2026-12-09-wpae-smoke.json",
-      "sha256": "6b32910d553e5b821b8d43547dcec6b67ec2da948da39ab3b7c0c5a84c36969f",
+      "receipt": "docs/semantic-edition/receipts/prod-2026-12-10-holistic-smoke.json",
+      "sha256": "e5f720298ca3bbb2e7f9bcc22657b102bdd0c9ed095813b3d8fe92f906f429d0",
       "design": "one discarded warm-up then 8K and 32K cold, 256 generated tokens, ordinary defaults"
     }
   }

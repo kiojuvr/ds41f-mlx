@@ -1,0 +1,410 @@
+{
+  "adoption_eligible": true,
+  "counts": {
+    "failed": 0,
+    "not_run": 0,
+    "optional_failures": 0,
+    "passed": 30,
+    "required": 30
+  },
+  "coverage_complete": true,
+  "coverage_gaps": [
+    {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "fixture:attention-output-projection-1017"
+      ],
+      "closure": "The tracked 1017 projection fixture starts at the official inverse-RoPE output and composes pre_woa with the unchanged wo_a/wo_b stages; the native gate observes pre_woa bit-exact and all in-scope projection stages within tolerance. The candidate inverse RoPE is outside this gate.",
+      "description": "The retained projection/subblock fixtures were derived from the original-Flash reference and omit the 1017 pre_woa act_quant. The added arithmetic is covered by pre-woa-act-quant, but no full official-reference projection fixture exists at e5decd76.",
+      "evidence": [
+        "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+        "tools/run_official_attention_output_projection_1017_fixture.py",
+        "tools/run_native_attention_output_projection_1017_against_official_reference.py"
+      ],
+      "id": "gap-attention-output-projection-1017",
+      "resolution": "Re-derive the projection fixture against the 1017 reference, or add a bounded 1017-specific projection gate, before treating the full projection path as fixture-conformant.",
+      "seams": [
+        "fixture:attention-output-projection",
+        "fixture:hc-attention-subblock"
+      ],
+      "status": "closed"
+    },
+    {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "indexer-index-k-publication"
+      ],
+      "closure": "The isolated source gate requires the publication outside every latent guard and before the shared index read in both the official 1017 Indexer.forward and the installed oMLX overlay; both arms pass.",
+      "description": "The retained indexer fixture pins the original-Flash Indexer source and does not isolate the 1017 index_k publication move. Source-span-only fixtures (candidate-block, candidate-consumer, compressed-sparse-attn) also carry stale source spans.",
+      "evidence": [
+        "tests/test_index_publication_1017.py"
+      ],
+      "id": "gap-indexer-publication",
+      "resolution": "Add an isolated 1017 index-publication gate (complete and incomplete compression group) and reconcile the source spans.",
+      "seams": [
+        "fixture:indexer-topk"
+      ],
+      "status": "closed"
+    }
+  ],
+  "coverage_gaps_open": [],
+  "evidence_verified": true,
+  "execution": {
+    "admission_evidence": [
+      {
+        "path": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/admission.json",
+        "sha256": "7d5c0ead5e07b42f5483d63efbc13adb47c4ded3be9e7fa927b6f3b41c00f0c0"
+      }
+    ],
+    "checkpoint_variant": "flash-1017",
+    "identity_sha256": "25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
+    "mlx": "0.33.0.dev20261205+f581aec",
+    "mlx_lm": "0.31.4.dev132+g94cdcae13",
+    "mlx_metal": "0.33.0.dev20261205+f581aec",
+    "name": "prod-2026-12-10-holistic",
+    "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+    "omlx": "0.7.0",
+    "overlays": [
+      "compressed-growth",
+      "bit-exact-kernels",
+      "template-reuse",
+      "context-copy",
+      "head-weight-once",
+      "head-wide-rows",
+      "dspark-confidence-cut",
+      "decode-fused",
+      "wide-verify-copy",
+      "prefill-fused",
+      "holistic-dspark-decode"
+    ],
+    "wheel_sha256": "185b1db9f6470f1efc39742d87361c28dccb41900f1ace54ed741f8b0a60b45b"
+  },
+  "execution_ledger_sha256": "6d2177b64f58e56c15a3a1d01599b8007dea6f317bcc2eaecfcaac1fe8906d5a",
+  "numerical_violation": false,
+  "optional_failures": [],
+  "recorded_utc": "2026-12-10T05:19:46+00:00",
+  "reference_arm": {
+    "id": "prod-2026-12-09-wpae",
+    "identity_sha256": "25a5352e5cad4afaf5c1c6efd9c2c3043655307c7ed1762df5a402e4aff916fe",
+    "mlx": "0.33.0.dev20261205+f581aec",
+    "omlx": "0.7.0",
+    "wheel_sha256": "01b5d694d7b8513b3b209508fcbf975de9489aef1b0e02236e01202a2d94df33"
+  },
+  "results": [
+    {
+      "evidence_count": 1,
+      "kind": "exact",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-checkpoint-inventory.json",
+      "receipt_sha256": "d39ef56dbfb50d07070f3a31f249c94d222efc13bd54e09807ecd6b751e396d9",
+      "required_for_conformance": true,
+      "seam": "checkpoint-inventory",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "exact",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-tokenizer-serialization.json",
+      "receipt_sha256": "198818766f3cf195d03618f6e29c8cd8f75c2cb7f2ac60f7d97a24dfe19d40bc",
+      "required_for_conformance": true,
+      "seam": "tokenizer-serialization",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "specified",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-pre-woa-act-quant.json",
+      "receipt_sha256": "27de3f1abb11a24758b9ef755c732f3cae5b72e6570dda9f97fa6d5b1decfe1f",
+      "required_for_conformance": true,
+      "seam": "pre-woa-act-quant",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "specified",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-hc-sinkhorn-order.json",
+      "receipt_sha256": "6ba3c11b91a7924a803944e27473b12255ba9298a3ed6c59eb47855df9521cf4",
+      "required_for_conformance": true,
+      "seam": "hc-sinkhorn-order",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "specified",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-indexer-index-k-publication.json",
+      "receipt_sha256": "3626bd9e0267c227c3b5fcbdd8483c93401f68aadf2b883f10af81ab7e267549",
+      "required_for_conformance": true,
+      "seam": "indexer-index-k-publication",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "exact",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fp8-finite-code-decoding.json",
+      "receipt_sha256": "136b2c813831525a02aa5e5476940e4dcc67a52c956b68e6c68c1fb773dcfb95",
+      "required_for_conformance": true,
+      "seam": "fp8-finite-code-decoding",
+      "status": "pass"
+    },
+    {
+      "kind": "compatibility",
+      "required_for_conformance": false,
+      "seam": "fp8-reserved-code-mapping",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-greedy-determinism.json",
+      "receipt_sha256": "e50ec43d85a07c6e299bb204c1d1ac731a49d926f6bdfb3256256b488920113a",
+      "required_for_conformance": true,
+      "seam": "greedy-determinism",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-dspark-verify-state.json",
+      "receipt_sha256": "20abbe22eb4fb64497090413d9865bc06a0f5b6883faccdf30a7a1ee59a03051",
+      "required_for_conformance": true,
+      "seam": "dspark-verify-state",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-paired-cache-publication.json",
+      "receipt_sha256": "0c77160a5ec4d34a96fbe458cb26477d6908270b0258bb6f9535cc1850de6017",
+      "required_for_conformance": true,
+      "seam": "paired-cache-publication",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "distributional",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-exp1-sampling.json",
+      "receipt_sha256": "ac4ebf1ebcc9086c4d0c1c8256ea4074f4d550a1c994d5c4d40f1634195eb9ee",
+      "required_for_conformance": true,
+      "seam": "exp1-sampling",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-vision-capacity-policy.json",
+      "receipt_sha256": "3a180d36a95e7eb5753ac385af98667487c822bb2966a9506e1f5939e65eac70",
+      "required_for_conformance": true,
+      "seam": "vision-capacity-policy",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-hc-ffn-moe-subblock-runtime.json",
+      "receipt_sha256": "aca071134f32ac612992c135ef7be607bc3b8773258763ee3863b7b46f2a3dff",
+      "required_for_conformance": true,
+      "seam": "hc-ffn-moe-subblock-runtime",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:attention-output-projection",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_attention-q-prelude.json",
+      "receipt_sha256": "b4c78c869e859215ffa0821d8f213c527a49249e457d335dce496f3517c23e0b",
+      "required_for_conformance": true,
+      "seam": "fixture:attention-q-prelude",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_bf16-linear.json",
+      "receipt_sha256": "c34fd2b4d145edf6de89a17d187995b2357e36a392dff88b5167ee5fc7a8bf54",
+      "required_for_conformance": true,
+      "seam": "fixture:bf16-linear",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_candidate-block.json",
+      "receipt_sha256": "76c1aeac54b876fe27bafa0dcedb0e8b08c2d74c4bffc57261ebfc5d4ea5c498",
+      "required_for_conformance": true,
+      "seam": "fixture:candidate-block",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_candidate-consumer.json",
+      "receipt_sha256": "e8aace908ec999cafefcdec6927362a87fb0051ef495401e62f63ed50d3dd6f5",
+      "required_for_conformance": true,
+      "seam": "fixture:candidate-consumer",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_compressed-kv.json",
+      "receipt_sha256": "3c408ab6b7e15b7b1435f2df71edbdf506eefc510b0e461d4b55cddc5f8bf4c1",
+      "required_for_conformance": true,
+      "seam": "fixture:compressed-kv",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_compressed-sparse-attn.json",
+      "receipt_sha256": "d01398d5f727ec28ce12c7a11daa95bfc80fb30fefd50c333cee3b601f4aa8d3",
+      "required_for_conformance": true,
+      "seam": "fixture:compressed-sparse-attn",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_fp8-linear.json",
+      "receipt_sha256": "64639d91f2f711bfa1d12a367aa6d107a60838ef1329ba1caa31c62587da3ac4",
+      "required_for_conformance": true,
+      "seam": "fixture:fp8-linear",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:hc-attention-subblock",
+      "status": "not_run"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:hc-ffn-moe-subblock",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_hyper-connections.json",
+      "receipt_sha256": "0e56a4bece88cb8cea08a0adccfb02d324c0976f246434603e0e58be5f73cc32",
+      "required_for_conformance": true,
+      "seam": "fixture:hyper-connections",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:indexer-topk",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_moe-gate-expert.json",
+      "receipt_sha256": "4ea63b09b3a03aa225b4d41e15184666f51e565266f57ae2f370da1ff2e03ecd",
+      "required_for_conformance": true,
+      "seam": "fixture:moe-gate-expert",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_moe-routed-reduction.json",
+      "receipt_sha256": "11aa7e77fa610c280619ee3b5daa527d623e0c6c107075d67a06fb222a8c521a",
+      "required_for_conformance": true,
+      "seam": "fixture:moe-routed-reduction",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_moe-shared-merge.json",
+      "receipt_sha256": "43cc483efeb83e06d2cc447cf760a5e5631a2da66991c7db4368dcbbb96d28b2",
+      "required_for_conformance": true,
+      "seam": "fixture:moe-shared-merge",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_parallel-embedding.json",
+      "receipt_sha256": "83e66859ead82cfbc3f82525eb715ecc8dc043adb5dfb38f855effc73f970163",
+      "required_for_conformance": true,
+      "seam": "fixture:parallel-embedding",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_parallel-head.json",
+      "receipt_sha256": "c99ee9567158bc98dbca58dd163b4bfd9b2e4f3d9fa78ecfb17cca141b6605e0",
+      "required_for_conformance": true,
+      "seam": "fixture:parallel-head",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_rmsnorm.json",
+      "receipt_sha256": "1d27335b0c078c703ff1aa5f538df852da1f5e1266a79aefc5bece26b9b0ffff",
+      "required_for_conformance": true,
+      "seam": "fixture:rmsnorm",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_rotary.json",
+      "receipt_sha256": "c39a27a86459305e5488320c07a5a6d4aef431165bff1306b008030a6e4bafce",
+      "required_for_conformance": true,
+      "seam": "fixture:rotary",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:rotary-yarn",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_sparse-attn.json",
+      "receipt_sha256": "5483918eb2d518cbd09d8a2a1cdd133e7b72fc79e49746c67bf600d1ce477044",
+      "required_for_conformance": true,
+      "seam": "fixture:sparse-attn",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_window-kv-prelude.json",
+      "receipt_sha256": "fb7c29624774082102d4eb36837f2b4a431272fd14700ccc36e9968ec9852071",
+      "required_for_conformance": true,
+      "seam": "fixture:window-kv-prelude",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": "/Volumes/SDXC-512/ds41f-mlx/.deploy/candidate-holistic/seams/receipt-fixture_attention-output-projection-1017.json",
+      "receipt_sha256": "85585fb3a1a04c9dfda45a85e6ef709993b5a4aca4851e7f348e3e3f55d30d05",
+      "required_for_conformance": true,
+      "seam": "fixture:attention-output-projection-1017",
+      "status": "pass"
+    }
+  ],
+  "schema": "ds41f.semantic-conformance.v1",
+  "semantic_edition": "flash-1017-sem-v5",
+  "semantic_edition_sha256": "0be2c75044beefbe406fe1c50342a40d75e95ebacd311b366aabd0704ba01f50",
+  "semantic_violation": false,
+  "verdict": "conforms",
+  "violations": {
+    "numerical": [],
+    "semantic": []
+  }
+}
