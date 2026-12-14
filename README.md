@@ -25,26 +25,23 @@ and draft-model state reuse. There is no supported non-MTP production fallback.
 
 ## Why ds41f-mlx?
 
-oMLX already provides a strong MLX implementation of DeepSeek-V4.1-Flash decode
-and MTP. `ds41f-mlx` does not replace that work; its ordinary MTP path deliberately
-retains the qualified oMLX physical decode topology.
+**High-performance inference. Official model fidelity. Correct long-lived agent sessions.**
 
-The focus is the **runtime around the model**: keeping very long sessions correct
-across prefill, continuation, paired target/draft state reuse, branching,
-cancellation and canonical settlement—without hidden history replay or silent
-reconstruction of retained model state.
+`ds41f-mlx` is built around the idea that inference performance, model fidelity, and runtime correctness should not come at the expense of one another.
 
-`ds41f-mlx` therefore combines:
+Purpose-built for DeepSeek-V4.1-Flash on the Mac Studio M3 Ultra, it combines proven upstream technologies with cross-runtime and holistic execution optimizations.
 
-- **DeepSeek's official checkpoint and recipe semantics**,
-- **DwarfStar-derived long-context prefill topology**,
-- **oMLX's qualified MLX/MTP decode topology**,
-- and **its own state, lifecycle, admission and application contracts**.
+- **Model fidelity** — Runs the original official checkpoints without weight requantization, preserving DeepSeek's model semantics and official Recipe behavior.
+- **High-performance inference** — Optimizes prefill, speculative decoding, Metal kernels, memory access, and host-side orchestration as a coordinated execution system.
+- **Long-lived agent sessions** — Maintains coherent target/draft state across continuation, branching, tool calls, cancellation, and canonical settlement, without hidden history replay or silent state reconstruction.
+- **Native DeepSeek compatibility** — Supports native Messages, reasoning controls, tool semantics, multimodal inputs, and DeepSeek Harness workflows within its qualified scope.
+- **Continuous optimization** — Uses a verified semantic baseline to evolve execution independently of model semantics, adopting proven techniques from upstream and other inference runtimes.
 
-The goal is not another generic MLX server. It is a **DeepSeek-V4.1-Flash runtime
-built for correct long-lived local sessions on the M3 Ultra**. See
-[Architecture](docs/architecture.md) for execution ownership and
-[Acknowledgements](#acknowledgements) for the upstream foundations.
+Built on the foundations of DeepSeek, DwarfStar, oMLX, and MLX, `ds41f-mlx` brings these technologies together into a specialized runtime optimized for real-world local agent workloads.
+
+The goal is not another general-purpose inference server. It is to deliver high-performance, faithful DeepSeek inference for sustained local agent operation.
+
+See [Architecture](docs/architecture.md), [Measured performance](#measured-performance), and [Acknowledgements](#acknowledgements).
 
 ## Highlights and key specifications
 
