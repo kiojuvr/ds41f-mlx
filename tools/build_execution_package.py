@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from ds41f_mlx.mtp_setup import sha, OVERLAYS
 from ds41f_mlx.mtp_identity import (
-    DEFAULT_VARIANT, VARIANTS, checkpoint_variant, flash_1017_inventory,
+    DEFAULT_VARIANT, VARIANTS, checkpoint_variant, flash_1017_inventory, flash_1214_inventory,
 )
 
 
@@ -51,7 +51,8 @@ def mtp_manifest(old, glm_profile, variant=DEFAULT_VARIANT):
     """Ordinary delivery metadata: locked versions plus genuine native/asset pins."""
     from ds41f_mlx.glm_profile import bundle_authority
     selected = VARIANTS[variant]
-    checkpoint = flash_1017_inventory(old['checkpoint']) if variant == 'flash-1017' else old['checkpoint']
+    inventory = {'flash-1017': flash_1017_inventory, 'flash-1214': flash_1214_inventory}.get(variant)
+    checkpoint = inventory(old['checkpoint']) if inventory else old['checkpoint']
     selection = dict(checkpoint_variant=selected.name, numerics=selected.numerics,
                      checkpoint=checkpoint, checkpoint_metadata=old['checkpoint_metadata'])
     checkpoint_variant(selection)

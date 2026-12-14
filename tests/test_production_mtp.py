@@ -110,7 +110,7 @@ def test_checkpoint_variants_have_distinct_execution_and_paired_identities(monke
     monkeypatch.setattr(mtp_identity, 'admit_checkpoint', lambda root, authority: authority['checkpoint'])
     cfg = SimpleNamespace(checkpoint_path=Path('/fixture'), to_json=lambda: {})
     identities = []
-    for name in ('flash', 'flash-1017'):
+    for name in ('flash', 'flash-1017', 'flash-1214'):
         authority = mtp_manifest(old, 'portable', name)
         monkeypatch.setattr(execution_identity, 'inspect_payload', lambda: (authority, {'glm_profile': 'portable'}))
         report = mtp_identity.inspect(cfg)

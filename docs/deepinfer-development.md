@@ -77,6 +77,95 @@ subsequent predecessor seals or the old generated package inventory. That was a
 delivery architecture problem, not a request to regenerate the registries. The
 simplification below replaces that architecture for ordinary MTP permanently.
 
+## Flash-1214 development baseline selection
+
+### References and decision
+
+- Official release: 2026-12-14, `deepseek-ai/DeepSeek-V4.1-Flash-1214` on Hugging
+  Face and the DeepSeek API change log; the API model name (`deepseek-flash`) and
+  pricing are unchanged.
+- Recorded snapshot: `/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1214`,
+  Hugging Face revision `8108c1f477ea07125394e8be834696f6f9b13cfe`, 48 shards and
+  510,296,712,944 weight bytes. The HF download receipts name the same revision
+  and LFS SHA-256 for every shard.
+- Select Flash-1214 as the next checkpoint variant only. `DEFAULT_VARIANT` and
+  Production remain Flash-1017 until a Flash-1214 semantic edition, candidate
+  conformance receipt and promotion exist.
+
+### Official-reference delta from Flash-1017
+
+- Byte-identical metadata and model semantics: `config.json` (`8be45ce0…`),
+  `tokenizer.json` (`c90dfa01…`), `tokenizer_config.json` (`6ac8c8dc…`),
+  `inference/model.py` (`e5decd76…`), `inference/kernel.py` (`1236c350…`),
+  `inference/engram.py` (`11f35ceb…`), `inference/vision.py` (`5d49edc1…`),
+  `inference/config.json`, `inference/convert.py`, `inference/requirements.txt`,
+  `inference/run.sh` and `inference/README.md`.
+- The 48-shard weight layout is different: `model.safetensors.index.json`
+  changes to `defec104…`, shard byte sizes differ, and every shard LFS hash
+  differs. The 96085-tensor index total is 510,286,023,000 bytes.
+- `inference/generate.py` (`6ebc1484…`) tokenizes interactive prompts with
+  `tokenize_prompt` and appends the EOS token to returned completion tokens.
+- `inference/image_processor.py` (`a7879f4e…`) uses `tokenize_prompt` for an
+  intact `_Prompt`; a plain preformatted string keeps the legacy path.
+- `encoding/encoding.py` (`bd194ea0…`) introduces explicit special-token
+  boundaries. Template control tokens and the eight polygon/point/box/ref markers
+  in assistant content, reasoning and tool arguments stay control tokens; their
+  spellings in user and tool-result text are ordinary text. `tokenize_prompt`
+  consumes the intact prompt and rejects a converted or serialized string.
+- The snapshot adds a reference `chat_template.jinja` (`fdcec095…`); the model
+  card states the `encoding` implementation is authoritative over it.
+
+### Changes
+
+- Register `flash-1214` in `mtp_identity.VARIANTS` with its own revision, the
+  48-shard inventory digest `79520550…`, `CHECKPOINT_1214` metadata and the
+  required `chat_template.jinja` pin. The numerical profile remains
+  `flash-1017-pre-woa-fp8-v1`: `model.py` and `kernel.py` are byte-identical to
+  Flash-1017 and only the weights changed.
+- Extend `CheckpointVariant` with per-variant metadata, required templates and
+  auxiliary JSON files. `admit_checkpoint` selects them by variant instead of
+  naming `flash-1017` in a literal branch, and rejects a missing, unexpected or
+  altered chat template.
+- Add `flash_1214_inventory`; `build_execution_package.mtp_manifest` selects it
+  for `--checkpoint-variant flash-1214`.
+- Compare the edition's model data against the selected variant's own revision,
+  metadata, templates and shard-hash count in `runtime_cross_checks`.
+- Extend the focused admission, packaging, kernel, compressed-growth and
+  production identity tests to `flash-1214`; add
+  `tools/probe_flash_1214_prompt_parity.py` for the official prompt-format
+  reference against Recipe 0.2.0.
+
+### Verification and open gap
+
+- `pytest tests/test_flash_1017_qualification.py tests/test_mtp_packaging.py`:
+  **30 passed** (installed disposable test variant Flash-1017).
+- Variant-affected suite: **93 passed**, with three pre-existing
+  `test_gate_integration.py` failures (v1 edition emitted against the v5 gate
+  default); recorded as a separate finding.
+- `test_semantic_baseline.py` registration/edition checks and
+  `test_recipe02_chat_boundary.py`: **11 passed**.
+- `tools/probe_flash_1214_prompt_parity.py`: 4 of 5 cases have equal prompt text
+  and token IDs. The `assistant_tool_argument_grounding_markers` case renders
+  equal text but differs in tokenization (57 model tokens vs 59 Recipe tokens,
+  15 vs 14 special ranges): Recipe 0.2.0 does not mark the grounding markers
+  inside assistant tool-call arguments as control tokens. Full Flash-1214
+  prompt-format conformance is therefore not claimed until Recipe or the local
+  prompt path covers that case.
+- All 48 shards were rehashed from the recorded snapshot and every SHA-256
+  matched the HF LFS receipt (`ok=48 bad=0`). A separate admission dry run over
+  the real snapshot verified the 48 shard names/sizes, the four metadata files
+  (including the new index), and the `chat_template.jinja` pin before the byte
+  check (the 48-shard byte verification is the same full-byte contract).
+
+### Next
+
+- Pin Flash-1214 as a new semantic edition with its model data, model semantics
+  and reference delta, preserve the Flash-1017 v5 edition/ledger pair, and add
+  the checkpoint/tokenizer seams for the new variant.
+- Build a candidate wheel (`--checkpoint-variant flash-1214`), run the required
+  conformance seams against the edition, then promote and append the execution
+  ledger arm only after the receipt.
+
 ## Ordinary MTP delivery simplification
 
 ### Decision and architecture

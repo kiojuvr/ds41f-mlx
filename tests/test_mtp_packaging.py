@@ -167,7 +167,7 @@ def test_staged_build_does_not_rewrite_checkout(tmp_path, monkeypatch):
         packaging.build_wheel(manifest, tmp_path)
 
 
-@pytest.mark.parametrize('name', ['flash', 'flash-1017'])
+@pytest.mark.parametrize('name', ['flash', 'flash-1017', 'flash-1214'])
 def test_package_fixed_variant(name):
     from ds41f_mlx.mtp_identity import VARIANTS, checkpoint_variant
     old = json.loads((SOURCES/'normal-local.json').read_text())

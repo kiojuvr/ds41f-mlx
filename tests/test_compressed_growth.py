@@ -108,7 +108,7 @@ def small_model():
         compress_ratios=(0, 2, 2, 1, 1, 0, 0, 0)))
 
 
-@pytest.mark.parametrize('variant', ['flash', 'flash-1017'])
+@pytest.mark.parametrize('variant', ['flash', 'flash-1017', 'flash-1214'])
 def test_logits_verify_rollback_continuation_equal(monkeypatch, variant):
     from ds41f_mlx import execution_identity
     from ds41f_mlx.mtp_identity import VARIANTS

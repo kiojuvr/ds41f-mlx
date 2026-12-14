@@ -20,7 +20,21 @@ from .mtp_profile import PROFILE, LIMITS, WEATHER
 from .execution_identity import MANIFEST
 
 CHECKPOINT_CACHE = Path(sys.prefix)/'share/ds41f-mtp/checkpoint-bytes.json'
+# Flash-1017 revision retained for the historical R1 lane and the v1-v5 editions.
 CHECKPOINT_REVISION = '1bae0e1088993b9b82de08f59de5be5a34e42170'
+FLASH_1214_REVISION = '8108c1f477ea07125394e8be834696f6f9b13cfe'
+
+CHECKPOINT = {'config.json':'8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879',
+    'model.safetensors.index.json':'74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8',
+    'tokenizer.json':'c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b'}
+# Flash-1214 keeps the tokenizer and model configuration bytes; its 48-shard
+# weight layout changes the index and every shard digest.
+CHECKPOINT_1214 = {**CHECKPOINT,
+    'model.safetensors.index.json':'defec104573adef334cdd62afa003f4b939dbfdd5b027c1b429b040a6972e05e'}
+FLASH_1017_AUXILIARY = {'configuration.json':
+    '563571360b3c5a4cf9b14b09732f686a8ed9da2d0dfcd1728d72140b4aeb1467'}
+FLASH_1214_TEMPLATES = {'chat_template.jinja':
+    'fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910'}
 
 
 @dataclass(frozen=True)
@@ -43,18 +57,34 @@ class CheckpointVariant:
     numerics: str
     inventory_sha256: str
     vision: ImageCapability
+    metadata: dict
+    templates: dict = None
+    auxiliary: dict = None
+
+    def __post_init__(self):
+        if self.templates is None:
+            object.__setattr__(self, 'templates', {})
+        if self.auxiliary is None:
+            object.__setattr__(self, 'auxiliary', {})
+
+
+IMAGE_FLASH = ImageCapability(sequential_pixels=False, historical_patch_discount=False)
+IMAGE_PRE_WOA = ImageCapability(sequential_pixels=True, historical_patch_discount=True)
 
 
 # Exact retained checkpoint inventories, not executable/source seals.
 VARIANTS = {
     'flash': CheckpointVariant('flash', 'dba1be0a40aa45a94ad051997016db3960a90277',
         'flash-original-woa-v1', '2255235524fc9bece85f2cda7f002bb0e15fc4aa69f95e24b29b86f2a87a442b',
-        ImageCapability(sequential_pixels=False, historical_patch_discount=False)),
+        IMAGE_FLASH, CHECKPOINT),
     'flash-1017': CheckpointVariant('flash-1017', CHECKPOINT_REVISION,
         'flash-1017-pre-woa-fp8-v1', '6f72f6259eae6d8ae64eb4d2c6707f9c6568b1b146e672f9a953570756c7c1d6',
-        ImageCapability(sequential_pixels=True, historical_patch_discount=True)),
+        IMAGE_PRE_WOA, CHECKPOINT, auxiliary=FLASH_1017_AUXILIARY),
+    'flash-1214': CheckpointVariant('flash-1214', FLASH_1214_REVISION,
+        'flash-1017-pre-woa-fp8-v1', '795205505b90326f27c34209acc52bf565c092dcf63fe8d334124c6c690eafb2',
+        IMAGE_PRE_WOA, CHECKPOINT_1214, templates=FLASH_1214_TEMPLATES),
 }
-DEFAULT_VARIANT = 'flash-1017'
+DEFAULT_VARIANT = 'flash-1017'  # promoted only with a conforming Flash-1214 edition
 
 
 def image_capability(profile=None):
@@ -93,11 +123,6 @@ def checkpoint_variant(authority):
             'tokenizer_config.json': '6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547'}:
         raise ValueError('unapproved checkpoint metadata authority')
     return variant
-
-CHECKPOINT = {'config.json':'8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879',
-    'model.safetensors.index.json':'74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8',
-    'tokenizer.json':'c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b'}
-
 
 # Transferred from DeepSeek-V4.1-Flash-1017 at 166a211fa98f86f223aa346b67a4c5a16f775696.
 # Shard names/sizes and model metadata are identical to the inherited authority.
@@ -151,8 +176,69 @@ d37ee013b805344619536e299c73adf92df03744aa0a242f2c5465590015e5be
 76a05106ece259be83d1bfea0dcb54f23377864ee60fd321690f35e6698a2af5
 9dc51433e195bc78b5ad846b68643cc0351d3b174e5e4309222d3b7402c83afd
 '''.split())
-FLASH_1017_AUXILIARY = {'configuration.json':
-    '563571360b3c5a4cf9b14b09732f686a8ed9da2d0dfcd1728d72140b4aeb1467'}
+
+# DeepSeek-V4.1-Flash-1214 at revision 8108c1f4...; the HF LFS receipts of the
+# 48 shards and their exact byte sizes, in shard-name order.
+FLASH_1214_HASHES = tuple('''
+17a6baca72a616b1de7f0764b0a28795d8478f4e87542b98a3255916963afab5
+c388fc7b24d9ebb91ce7867ddb3209aa3f198313b0db24f9f393ede6f1b9ada6
+d21bd1bb0ff01b653ff96d485b87cde9ad04d1d79dd9b601deb4a8c6ab3e9eab
+df9647aaa1024f208a66fd2cbdab56988667a95570400642f5d89a79d5adc941
+a9e7c1cb22dbd26e8445bbd0eca09fcfc3aa7b18da6ec61a12f7ff27fa7dd1d9
+49d6fa14c06071d4cddd2968172b786c748f803ea0077e60123c257552153111
+35b724ce3b1b892b623b4f12905d82a0334d823db60c631ff8473d574fe32d7b
+d48a9f1e7bcbf5e3ea84cdfa5aea50f294dce0b940d4c886045db6edebee2854
+3abbfa827334ceff204f34b96068d67f0495a08e0b9f3262229d90d9b9dc2ab7
+dc7810691df8e6e93b3a64da50ca5d97ad4319b3bb846871a6dae1d487e3e7fa
+38b50133df308b1d4d2a77f85d3ee26daf5fff2f1249eaa3dbe3ba364d2cfb5f
+1b27622a7f1740771435df52274a57f3d7226b47c0b85966254457001064057c
+035360a9e75f801a36cdc8d058a8fc50c4ac6fee870d00abb15c5d6b71bbf95b
+902a296d88fcfd3ff2045ccaf4f6b4079383288ccd5f73d472771cde330fe79d
+cb6b96588fc0d1d69c70522dd264fe7b82bf9815446c241a7cfd58355f5918c8
+a3a0be365f5b8e2789fff0915aebbb3d091c26a25cfce172b9065650dd0ac7d4
+c425b56d0f3fc631689c87df2d3bc2698f570cfa8da4b61106bdbb5d32fc4e05
+ebc86dbca50f58b4913008f7c3c3b3069c98464c539e60c0d3bcb185852ef426
+d4d69bff568a4a2c1d3381fabd6f6b473c5d942d53500fe6639e05ec2e5b4f20
+f1d8459d40f458730329d52b1a2453c999129439e2f4716a267096f805f61503
+ebb3febc8a9b83c6fd2a84d7374fc8657b48ef246e27c1aa009bbd6e408eba71
+9cc069f5cbacfa90873483c0094f99e0f66a69b9d87c6065e9ff9c0e7135f528
+e41cbabe3a0e796035d06a56a25800e7d1695f99ac23a46f651493b61fb0638f
+93bee8dc4c173c30dd9088c07ec045e000d3db6b67b2085b6096917d26d2f174
+ae6b2c82e2767ab5358c6f1d89bb18e1759a378c6ecf069131841d3a67949ba2
+3d976961df8dea1e120b0b16954560e65e29075bd7ad2b9dcf604b4191292d44
+37f8a31b4028620c4d13ba8456b06b7991e0b50f139a5d7373bfd68193d7a21c
+d69164c929011de01fd056e00085aa2ebf0084306e150ced1bbcfd41c8bb1de8
+71511f688a5cfa15a658c81b0f0df0edf53d3ae8ac3c54e83e4f3d874a913472
+73831510b67f22b373741becaa685ee8080db9fadfac703704349601cbae7fc6
+8f9680c45c0e87def7de7468b28d343b77af7a0ada07e10d1ade1dcfc88f1606
+a13ade4ee9a7b4c6baa8d4a7bc204ed5b914fedbf6a7e45703f3fee4d319477d
+a5211d61171414008446586a32192e49a1bd0f36e79e91ea549401c3e96ea241
+979583c805734a65876758e27746b424d7f9c70c7809d50d20c853968d3aa72b
+7049e2aa8f5794c49594f8bb701ed3411c11756927414afc4f666d4afd1b0089
+cb01af9751c156588ccd9f0898ff361595e185cd9663b071a10037c5c752f133
+e95b4431c7ea5829119b98d8d68426046106cad4b2ad5a493402f3c386624ee0
+1edf55fee4499cff6fef73c341526c4bc6b76cf2ee20942f35bfa76734913bf6
+53bd0e3ede2b51a2699ec143dd871fe3c6bd565c063585ab363cb2b2308036ab
+376d9b32f3cd9de363dd0e66fb62b9cb4c6c1e3c0a7241cd7b5eeecbff66fb3e
+71d18457aaf48c60dd75b32baf6f550530edc30f0d7505e2311d44cc8480708a
+85330b69167dabf8e01c94210f2eec692a97c78709f5435610bc99b552c8e880
+e9de22078362651dfacdf0ecebff2699c33653983446eef678b522227479dedc
+bcd15715bae3ddf00fd24d85e3291785a61de8bedaf987edc0ee44c7ca70baf1
+03776448a589f3c54040c13992d6861c9a97863c06f9e3e1e6594bc789b51d6e
+2e165d944b2cbec1792e8187f938c2e14fdb4e8e38c6361b989050702e1914d1
+d2f2b00b1913d0c508acee1c04051c648ce9dcf4e0328702fc5f0ed4d14dc7bf
+56f2a0e34e77d02ced3a9a25569283b1836dd0480faeb5c26811d9fdb70e9ead
+'''.split())
+FLASH_1214_BYTES = (
+    148030088, 1323858272, 7415462408, 7415462408, 7431657144, 7415462408,
+    7415462408, 7415462408, 7415462408, 7415462408, 7431657144, 7415462408,
+    7415464752, 7415464752, 7415464752, 7415464752, 7431659496, 7415464752,
+    7415464752, 7415464752, 7415464752, 7415464752, 7426416464, 7415464752,
+    7415464752, 7415464752, 7421040776, 7415464752, 7415464752, 7415464752,
+    7421040776, 7415464752, 7415464752, 7415464752, 7395337384, 7389761368,
+    7389761368, 7389761368, 7395337384, 7389761368, 7389761368, 7389761368,
+    1323837624, 2652728736, 2573998176, 2706402896, 101535150936, 101537926640,
+)
 
 
 def flash_1017_inventory(original):
@@ -160,6 +246,18 @@ def flash_1017_inventory(original):
         raise ValueError('official 48-shard authority required')
     return dict(original, shards=[dict(s, source_revision=CHECKPOINT_REVISION, lfs_sha256=h)
                                   for s, h in zip(original['shards'], FLASH_1017_HASHES)])
+
+
+def flash_1214_inventory(original):
+    names = [f'model-{i:05d}-of-00048.safetensors' for i in range(1, 49)]
+    if (len(original['shards']) != 48 or len(FLASH_1214_HASHES) != 48
+            or len(FLASH_1214_BYTES) != 48
+            or [s['name'] for s in original['shards']] != names):
+        raise ValueError('official 48-shard authority required')
+    return dict(original, metadata=CHECKPOINT_1214,
+                shards=[dict(name=name, bytes=size, source_revision=FLASH_1214_REVISION,
+                             lfs_sha256=digest)
+                        for name, size, digest in zip(names, FLASH_1214_BYTES, FLASH_1214_HASHES)])
 
 
 def admit_checkpoint(root, authority):
@@ -170,13 +268,17 @@ def admit_checkpoint(root, authority):
     """
     variant = checkpoint_variant(authority)
     assets = authority['checkpoint']
-    auxiliary = FLASH_1017_AUXILIARY if variant.name == 'flash-1017' else {}
-    metadata = {**CHECKPOINT, **authority['checkpoint_metadata']}
+    metadata = {**variant.metadata, **authority['checkpoint_metadata']}
     names = {p.name for p in root.glob('*.json')}
-    if names not in (set(metadata), set(metadata) | set(auxiliary)) or any(
-            (root/name).exists() for name in ('chat_template.jinja', 'chat_templates')):
+    if names not in (set(metadata), set(metadata) | set(variant.auxiliary)):
         raise ValueError('unqualified checkpoint/tokenizer configuration files')
-    for name, digest in {**metadata, **{k:v for k,v in auxiliary.items() if k in names}}.items():
+    observed = {name for name in ('chat_template.jinja', 'chat_templates') if (root/name).exists()}
+    if observed != set(variant.templates):
+        raise ValueError('unqualified checkpoint/tokenizer configuration files')
+    checked = {**metadata,
+               **{k: v for k, v in variant.auxiliary.items() if k in names},
+               **variant.templates}
+    for name, digest in checked.items():
         if sha(root/name) != digest:
             raise ValueError(f'unqualified checkpoint metadata: {name}')
     for shard in assets['shards']:

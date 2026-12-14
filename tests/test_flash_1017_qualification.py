@@ -36,6 +36,27 @@ def test_selected_inventory_replaces_original_without_changing_layout():
         flash_1017_inventory(dict(original, shards=[]))
 
 
+def test_selected_1214_inventory_replaces_weights_and_index():
+    from ds41f_mlx.mtp_identity import FLASH_1214_REVISION, VARIANTS, flash_1214_inventory
+    root = Path(__file__).resolve().parents[1]
+    original = json.loads((root/'third_party/mtp/normal-local.json').read_text())['checkpoint']
+    actual = flash_1214_inventory(original)
+    assert len(actual['shards']) == 48
+    assert FLASH_1214_REVISION == '8108c1f477ea07125394e8be834696f6f9b13cfe'
+    assert all(s['source_revision'] == FLASH_1214_REVISION for s in actual['shards'])
+    assert [s['name'] for s in actual['shards']] == [s['name'] for s in original['shards']]
+    assert [s['bytes'] for s in actual['shards']] != [s['bytes'] for s in original['shards']]
+    assert actual['metadata']['model.safetensors.index.json'] != original['metadata']['model.safetensors.index.json']
+    assert actual['metadata']['config.json'] == original['metadata']['config.json']
+    assert actual['metadata']['tokenizer.json'] == original['metadata']['tokenizer.json']
+    import hashlib
+    digest = hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()
+    assert digest == VARIANTS['flash-1214'].inventory_sha256
+    assert flash_1214_inventory(actual) == actual
+    with pytest.raises(ValueError, match='48-shard'):
+        flash_1214_inventory(dict(original, shards=[]))
+
+
 def test_pinned_target_and_dspark_use_the_shared_boundary(tmp_path):
     """Inspect development source in scratch, not installed admission or sealing."""
     import subprocess
@@ -75,7 +96,7 @@ def test_checkpoint_byte_cache_rejects_replacement(tmp_path, monkeypatch):
         identity.verify_checkpoint_bytes(tmp_path, assets)
 
 
-@pytest.mark.parametrize('variant', ['flash', 'flash-1017'])
+@pytest.mark.parametrize('variant', ['flash', 'flash-1017', 'flash-1214'])
 @pytest.mark.parametrize('receipts', [False, True])
 def test_checkpoint_selection_requires_exact_assets(tmp_path, monkeypatch, receipts, variant):
     import hashlib
@@ -91,7 +112,8 @@ def test_checkpoint_selection_requires_exact_assets(tmp_path, monkeypatch, recei
         verification='metadata/source inventory only; weights not freshly rehashed')
     # Tiny asset fixture; production fingerprints are tested separately below.
     selected = replace(selected, inventory_sha256=hashlib.sha256(
-        json.dumps(expected, sort_keys=True).encode()).hexdigest())
+        json.dumps(expected, sort_keys=True).encode()).hexdigest(),
+        metadata=identity.CHECKPOINT, templates={}, auxiliary={})
     monkeypatch.setitem(identity.VARIANTS, variant, selected)
     metadata = {'tokenizer_config.json': '6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547'}
     (tmp_path/'tokenizer_config.json').write_bytes(b'{}')
@@ -131,6 +153,47 @@ def test_checkpoint_selection_requires_exact_assets(tmp_path, monkeypatch, recei
         identity.admit_checkpoint(tmp_path, authority)
 
 
+def test_flash_1214_admission_requires_the_pinned_chat_template(tmp_path, monkeypatch):
+    import hashlib
+    from dataclasses import replace
+    from ds41f_mlx import mtp_identity as identity
+    variant = identity.VARIANTS['flash-1214']
+    metadata = {name: hashlib.sha256(b'{}').hexdigest() for name in variant.metadata}
+    template = '{%- set IMG = "<｜deepseek_image｜>" -%}'.encode()
+    template_name = 'chat_template.jinja'
+    selected = replace(variant, metadata=metadata,
+                       templates={template_name: hashlib.sha256(template).hexdigest()})
+    expected = dict(metadata=metadata, shards=[
+        dict(name=f'model-{i:05d}-of-00048.safetensors', bytes=1,
+             source_revision=selected.revision,
+             lfs_sha256=hashlib.sha256(b'x').hexdigest()) for i in range(48)],
+        verification='metadata/source inventory only; weights not freshly rehashed')
+    selected = replace(selected, inventory_sha256=hashlib.sha256(
+        json.dumps(expected, sort_keys=True).encode()).hexdigest())
+    monkeypatch.setitem(identity.VARIANTS, 'flash-1214', selected)
+    for name in metadata:
+        (tmp_path/name).write_bytes(b'{}')
+    (tmp_path/template_name).write_bytes(template)
+    (tmp_path/'tokenizer_config.json').write_bytes(b'{}')
+    for shard in expected['shards']:
+        (tmp_path/shard['name']).write_bytes(b'x')
+    metadata_authority = {'tokenizer_config.json':
+        '6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547'}
+    real_sha = identity.sha
+    monkeypatch.setattr(identity, 'sha', lambda path:
+        metadata_authority['tokenizer_config.json'] if path.name == 'tokenizer_config.json' else real_sha(path))
+    monkeypatch.setattr(identity, 'verify_checkpoint_bytes', lambda root, assets: None)
+    authority = dict(checkpoint=expected, checkpoint_metadata=metadata_authority,
+                     checkpoint_variant='flash-1214', numerics=selected.numerics)
+    assert identity.admit_checkpoint(tmp_path, authority) == expected
+    (tmp_path/template_name).unlink()
+    with pytest.raises(ValueError, match='configuration files'):
+        identity.admit_checkpoint(tmp_path, authority)
+    (tmp_path/template_name).write_bytes(template + b' ')
+    with pytest.raises(ValueError, match='checkpoint metadata'):
+        identity.admit_checkpoint(tmp_path, authority)
+
+
 def test_pre_woa_metal_boundary_is_distinct_from_generic_quantization():
     import sys
     if sys.platform != 'darwin':
@@ -155,12 +218,16 @@ def test_pre_woa_metal_boundary_is_distinct_from_generic_quantization():
         quantize_pre_woa(a.astype(mx.float32))
 
 
-@pytest.mark.parametrize('name', ['flash', 'flash-1017'])
+@pytest.mark.parametrize('name', ['flash', 'flash-1017', 'flash-1214'])
 def test_approved_manifest_tuple_rejects_mixed_or_foreign_inventory(name):
     from copy import deepcopy
-    from ds41f_mlx.mtp_identity import VARIANTS, checkpoint_variant, flash_1017_inventory
+    from ds41f_mlx.mtp_identity import (
+        VARIANTS, checkpoint_variant, flash_1017_inventory, flash_1214_inventory,
+    )
     old = json.loads((Path(__file__).resolve().parents[1]/'third_party/mtp/normal-local.json').read_text())
-    assets = old['checkpoint'] if name == 'flash' else flash_1017_inventory(old['checkpoint'])
+    assets = {'flash': lambda: old['checkpoint'],
+              'flash-1017': lambda: flash_1017_inventory(old['checkpoint']),
+              'flash-1214': lambda: flash_1214_inventory(old['checkpoint'])}[name]()
     authority = dict(checkpoint_variant=name, numerics=VARIANTS[name].numerics,
                      checkpoint=assets, checkpoint_metadata=old['checkpoint_metadata'])
     assert checkpoint_variant(authority) is VARIANTS[name]

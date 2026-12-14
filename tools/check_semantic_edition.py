@@ -1442,22 +1442,24 @@ def runtime_cross_checks(edition: dict[str, Any]) -> list[str]:
     except Exception as exc:  # pragma: no cover - environment dependent
         return [f'runtime identity import failed: {exc}']
     model_data = edition['authorities']['model_data']
-    if model_data.get('revision') != identity.CHECKPOINT_REVISION:
-        problems.append('checkpoint revision differs from mtp_identity.CHECKPOINT_REVISION')
     variant = identity.VARIANTS.get(model_data.get('checkpoint_variant'))
     if variant is None:
         problems.append('checkpoint variant is not registered in mtp_identity.VARIANTS')
     else:
+        if model_data.get('revision') != variant.revision:
+            problems.append('checkpoint revision differs from the registered variant')
         if variant.inventory_sha256 != model_data.get('inventory_sha256'):
             problems.append('inventory_sha256 differs from the registered variant')
         if variant.numerics != edition['numerical_contract'].get('profile'):
             problems.append('numerical profile differs from the registered variant')
-    if len(identity.FLASH_1017_HASHES) != model_data.get('shard_count'):
-        problems.append('FLASH_1017_HASHES length differs from shard_count')
-    metadata = model_data.get('metadata') or {}
-    for name in ('config.json', 'model.safetensors.index.json', 'tokenizer.json'):
-        if identity.CHECKPOINT.get(name) != metadata.get(name):
-            problems.append(f'{name} hash differs from mtp_identity.CHECKPOINT')
+        metadata = model_data.get('metadata') or {}
+        for name, digest in {**variant.metadata, **variant.templates}.items():
+            if metadata.get(name) != digest:
+                problems.append(f'{name} hash differs from the registered variant')
+        hashes = {'flash-1017': identity.FLASH_1017_HASHES,
+                  'flash-1214': identity.FLASH_1214_HASHES}.get(variant.name)
+        if hashes is not None and len(hashes) != model_data.get('shard_count'):
+            problems.append(f'{variant.name} shard hashes length differs from shard_count')
     return problems
 
 
