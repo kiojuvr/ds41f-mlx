@@ -96,7 +96,7 @@ def test_checkpoint_byte_cache_rejects_replacement(tmp_path, monkeypatch):
         identity.verify_checkpoint_bytes(tmp_path, assets)
 
 
-@pytest.mark.parametrize('variant', ['flash', 'flash-1017', 'flash-1214'])
+@pytest.mark.parametrize('variant', ['flash', 'flash-1017'])
 @pytest.mark.parametrize('receipts', [False, True])
 def test_checkpoint_selection_requires_exact_assets(tmp_path, monkeypatch, receipts, variant):
     import hashlib

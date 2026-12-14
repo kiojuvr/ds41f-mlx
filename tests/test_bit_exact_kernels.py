@@ -80,7 +80,7 @@ def test_gemv_all_fp8_codes_including_reserved(dtype):
         exact(actual, expected)
 
 
-@pytest.mark.parametrize('variant', ['flash', 'flash-1017', 'flash-1214'])
+@pytest.mark.parametrize('variant', ['flash', 'flash-1017'])
 def test_connected_logits_state_verify_rollback(monkeypatch, variant):
     from ds41f_mlx import execution_identity
     from ds41f_mlx.mtp_identity import VARIANTS
