@@ -1,0 +1,37 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "target-proj-bfx-fused",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/decode_moe.py",
+      "omlx/patches/deepseek_v41/decode_layer.py",
+      "omlx/patches/deepseek_v41/decode_fused.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused and target-attn-fused",
+  "scope": "Saturate cold-DRAM bandwidth on the 40-layer Target MXFP8 attention projections (wq_a+wkv, wq_b+rope, wo_a, wo_b) and DSpark projections while preserving 100% R=1..16 bit-exact invariance, 283-slot checkpoint bit-exactness, and official flash-1017-pre-woa-fp8-v1 rounding points: (1) decode_moe.py + decode_layer.py + decode_fused.py: store act_quant activations (xq, qrq, oq, yq) losslessly as bfloat16_t (every FP8 E4M3 * 2^e value has <=3 mantissa bits and 8 exponent bits, 100% bit-exact in bfloat16_t), halving activation traffic and register footprint across all 160 MXFP8 projection calls via overloaded load_x4(float* / bfloat16_t*) in fp8_mma8 and fp8_mma16; (2) decode_moe.py: rewrite fp8_mma16 to reuse a single `part` and `xa/xb` register set sequentially across tile0 and tile1 (single `x` base pointer, single weight decode), eliminating register spills at R=9..16 (100% bit-identical to fp8_mma8); (3) decode_fused.py: tune fixed per-matrix _mma_split (KS=8 for tiles<2048 -> wq_a+wkv & wo_b, KS=2 for tiles>=2048 -> wq_b), skip unused FFN xq computation/writes in mix_final (NEED_XQ=False), and cache flat block_candidates across layers 24/28/32/36; (4) decode_layer.py + decode_fused.py: vectorize hc_post/hc_post_b with packed_bfloat4 reading res[0..HC-1] and sub once across all 4 streams (100% bit-identical no-FMA math).",
+  "patch_sha256": "f9483029f1bf63a05511531ff9437a39293a1f7f9e06b48b3181fcfd89f81ef1",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_moe.py": {
+      "before": "9e36c23f5eb212e9a7c52e775aa875d2853d75c99eba81b69873ccfeea40d853",
+      "after": "a56c67702a4036323825d1c8cae2610f58309fae56d511917d8a3607a6f22357"
+    },
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": "042ea4a347883a3eb0c7d8426a6fecb5e6fc21ae31a6a5d7b4cfdf65ac25d547",
+      "after": "0e847f93497f447cece737c8e117853a3c021eaa88ad73f7a9164a2ba62a9251"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "d6c70b36eae5149ae773a988a2cdfceed49f2fec974be291e99d2af6f9578f77",
+      "after": "f3586e43bdc1e93ac8cef0098887b6fc57363ca5f6287da0560e1dc5f599c57a"
+    }
+  },
+  "adaptations": [
+    "Store act_quant outputs of mix_final (attn), attn_mid, o_merge_flash, and woa* losslessly as bfloat16_t while keeping overloaded load_x4(const device float*) / load_x4(const device bfloat16_t*) in decode_moe.py so existing fp32 callers (DSpark SDPA, legacy o_merge, tests) remain 100% compatible.",
+    "Keep fixed per-matrix K-splits in _mma_split (KS=8 for tiles<2048, KS=2 for tiles>=2048) independent of batch size R so decode_block (R=1) and decode_block_verify (R=2..16) stay 100% bit-identical.",
+    "Skip unused FFN xq computation and DRAM writes in mix_final via NEED_XQ template bool and vectorize hc_post/hc_post_b across all 4 streams with exact #pragma clang fp contract(off) rounding.",
+    "Cache flattened candidate block indices in shared['_block_candidates_flat'] keyed by source block array identity to avoid redundant 16K-element candidate expansion across layers 24/28/32/36."
+  ]
+}

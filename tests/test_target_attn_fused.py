@@ -28,11 +28,19 @@ def _extract_all_overlays(root: Path) -> None:
 def test_target_attn_fused_overlay_receipt_and_chain(tmp_path):
     assert 'target-attn-fused' in OVERLAYS
     assert OVERLAYS.index('target-attn-fused') == OVERLAYS.index('dspark-head-fused') + 1
-    _extract_all_overlays(tmp_path)
+    with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
+        archive.extractall(tmp_path, filter='data')
     receipt = json.loads((SOURCES / 'target-attn-fused.json').read_text())
     assert _sha256(SOURCES / 'target-attn-fused.patch') == receipt['patch_sha256']
-    for rel, entry in receipt['files'].items():
-        assert _sha256(tmp_path / rel) == entry['after'], rel
+    for label in OVERLAYS:
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(SOURCES / f'{label}.patch')],
+            cwd=tmp_path,
+            check=True,
+        )
+        if label == 'target-attn-fused':
+            for rel, entry in receipt['files'].items():
+                assert _sha256(tmp_path / rel) == entry['after'], rel
 
 
 def test_target_attn_fused_metal_parity_invariance_and_contracts(tmp_path):
