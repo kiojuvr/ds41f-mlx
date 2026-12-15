@@ -1,0 +1,516 @@
+--- a/omlx/patches/deepseek_v41/decode_layer.py
++++ b/omlx/patches/deepseek_v41/decode_layer.py
+@@ -316,6 +316,57 @@
+         }
+     }
+ }
++
++// Decode 32 contiguous dims [g32*32 .. g32*32+31] of one packed KV row directly into bf16 TG memory.
++// Every representable FP8*2^e window value and FP4*FP8 compressed value is 100% bit-exact in bfloat16_t.
++inline void decode_kv_32_direct(
++    const device uchar* old_win,
++    const device uchar* packed_new,
++    const device uchar* pooled,
++    int row,
++    int old_len,
++    uint g32,
++    uint dim,
++    bool compressed,
++    threadgroup bfloat16_t* dst
++) {
++    if (row < 0) {
++        threadgroup uint4* d4 = (threadgroup uint4*)dst;
++        d4[0] = uint4(0u); d4[1] = uint4(0u); d4[2] = uint4(0u); d4[3] = uint4(0u);
++        return;
++    }
++    if (compressed) {
++        const size_t base = size_t(row) * (dim / 2u + dim / 16u);
++        const device uint* c = (const device uint*)(pooled + base + g32 * 16u);
++        const float sc0 = rounded_fp8(pooled[base + dim / 2u + g32 * 2u]) * 0x1p14f;
++        const float sc1 = rounded_fp8(pooled[base + dim / 2u + g32 * 2u + 1u]) * 0x1p14f;
++        #pragma unroll
++        for (uint h = 0; h < 2u; ++h) {
++            const float sc = (h == 0u) ? sc0 : sc1;
++            #pragma unroll
++            for (uint w = 0; w < 2u; ++w) {
++                float v[8];
++                fp4_decode8(c[h * 2u + w], v);
++                *(threadgroup packed_bfloat4*)(dst + (h * 2u + w) * 8u) = packed_bfloat4(
++                    bfloat16_t(v[0] * sc), bfloat16_t(v[1] * sc), bfloat16_t(v[2] * sc), bfloat16_t(v[3] * sc));
++                *(threadgroup packed_bfloat4*)(dst + (h * 2u + w) * 8u + 4u) = packed_bfloat4(
++                    bfloat16_t(v[4] * sc), bfloat16_t(v[5] * sc), bfloat16_t(v[6] * sc), bfloat16_t(v[7] * sc));
++            }
++        }
++    } else {
++        const device uchar* src_buf = (row < old_len) ? old_win : packed_new;
++        const size_t r_off = size_t(row < old_len ? row : (row - old_len)) * (dim + dim / 32u);
++        const float sc = as_type<float>(uint(src_buf[r_off + dim + g32] + 8u) << 23);
++        const device uint* c = (const device uint*)(src_buf + r_off + g32 * 32u);
++        #pragma unroll
++        for (uint w = 0; w < 8u; ++w) {
++            float v[4];
++            fp8_decode4(c[w], v);
++            *(threadgroup packed_bfloat4*)(dst + w * 4u) = packed_bfloat4(
++                bfloat16_t(v[0] * sc), bfloat16_t(v[1] * sc), bfloat16_t(v[2] * sc), bfloat16_t(v[3] * sc));
++        }
++    }
++}
+ """
+ 
+ 
+@@ -697,6 +748,199 @@
+     auto oq = oq_all + size_t(REQ) * size_t(NH * HD);
+ """ + _O_MERGE
+ 
++# 2-pass Block-Split BF16-MMA Flash-Sparse Attention (H=64, D=512, CHUNK=128):
++# Pass 1 (_ATTN_FLASH_BLK_P1): 8 heads x 1 query x CHUNK keys per TG (256t, 40*R TGs for 640 keys),
++# Q held in BF16 MMA registers, single coalesced KV decode into bank-conflict-free bf16 TG memory
++# (DS=D+8), native BF16->FP32 MMA for both QK^T and bf16(p) @ V, writing partial (PV, BMAX, DEN)
++# with ZERO S_all scratch and 2x smaller PV traffic than 64-key split-K.
++# WIN_MODE: 0 = explicit wi[j] (split_attention), 1 = per-request win[REQ][j] (window_attention_bq),
++#           2 = direct zero-copy sliding verify window (old_win + packed_new, row = REQ + 1 + j).
++_ATTN_FLASH_BLK_P1 = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint hg = threadgroup_position_in_grid.x;
++    const uint blk = threadgroup_position_in_grid.y;
++    const uint REQ = threadgroup_position_in_grid.z;
++
++    const device int* meta = meta_all + REQ * 8;
++    const int W = meta[0], C = meta[1], NW = meta[2], NC = meta[3], NB = meta[4];
++    const int NBMAX = meta[6], CMAX = meta[7];
++    if (int(blk) >= NB) return;
++
++    const int count = W + C;
++    const int k_start = int(blk) * CHUNK;
++    const int k_end = min(k_start + CHUNK, count);
++
++    const device uchar* win_ptr = (WIN_MODE == 1)
++        ? (old_win + size_t(REQ) * size_t(WSTRIDE))
++        : old_win;
++    const int old_len = (WIN_MODE == 2) ? W : NW;
++    const device uchar* pooled = pooled_all + size_t(meta[5]) * size_t(D / 2 + D / 16);
++    const device int* wi = wi_all + size_t(REQ) * size_t(WIS);
++    const device int* ci = ci_all + size_t(REQ) * size_t(CMAX);
++    const device bfloat16_t* qbase = q_all + (size_t(REQ) * H + hg * 8u) * D;
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++    constexpr uint DS = D + 8u;
++    constexpr uint DP = D / 8u;
++    constexpr uint VT = DP / 8u;
++    const uint d_off = sg * DP;
++
++    simdgroup_matrix<bfloat16_t, 8, 8> qa[VT];
++    #pragma unroll
++    for (uint j = 0; j < VT; ++j) simdgroup_load(qa[j], qbase + d_off + j * 8u, D);
++
++    threadgroup bfloat16_t kvt[16 * DS];
++    threadgroup float qk_part[8 * 128];
++    threadgroup bfloat16_t p_tile[128];
++    threadgroup float m_run[8], d_run[8], alpha_t[8];
++    threadgroup int rowidx[16];
++
++    if (tid < 8u) { m_run[tid] = -1e30f; d_run[tid] = 0.0f; }
++    simdgroup_matrix<float, 8, 8> pv[VT];
++    #pragma unroll
++    for (uint v = 0; v < VT; ++v) { pv[v].thread_elements()[0] = 0.0f; pv[v].thread_elements()[1] = 0.0f; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const float scale = scalep[0];
++    const uint dec_k = tid / (D / 32u);
++    const uint dec_g = tid % (D / 32u);
++
++    for (int kt = k_start; kt < k_end; kt += 16) {
++        const int j_dec = kt + int(dec_k);
++        const bool cmp_dec = j_dec >= W;
++        int r_dec = -1;
++        if (j_dec < k_end) {
++            if (cmp_dec) r_dec = ci[j_dec - W];
++            else if (WIN_MODE == 2) r_dec = int(REQ) + 1 + j_dec;
++            else if (WIN_MODE == 1) r_dec = j_dec;
++            else r_dec = wi[j_dec];
++        }
++        const bool ok_dec = r_dec >= 0 && r_dec < (cmp_dec ? NC : NW);
++        if (dec_g == 0u) rowidx[dec_k] = ok_dec ? r_dec : -1;
++        decode_kv_32_direct(win_ptr, packed_new, pooled, ok_dec ? r_dec : -1, old_len, dec_g, D, cmp_dec,
++                            kvt + dec_k * DS + dec_g * 32u);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        simdgroup_matrix<float, 8, 8> sc0, sc1;
++        sc0.thread_elements()[0] = 0.0f; sc0.thread_elements()[1] = 0.0f;
++        sc1.thread_elements()[0] = 0.0f; sc1.thread_elements()[1] = 0.0f;
++        simdgroup_matrix<bfloat16_t, 8, 8> kb0, kb1;
++        #pragma unroll
++        for (uint j = 0; j < VT; ++j) {
++            simdgroup_load(kb0, kvt + d_off + j * 8u, DS, ulong2(0, 0), true);
++            simdgroup_load(kb1, kvt + 8u * DS + d_off + j * 8u, DS, ulong2(0, 0), true);
++            simdgroup_multiply_accumulate(sc0, qa[j], kb0, sc0);
++            simdgroup_multiply_accumulate(sc1, qa[j], kb1, sc1);
++        }
++        qk_part[sg * 128u + fm * 16u + fn] = sc0.thread_elements()[0];
++        qk_part[sg * 128u + fm * 16u + fn + 1u] = sc0.thread_elements()[1];
++        qk_part[sg * 128u + fm * 16u + 8u + fn] = sc1.thread_elements()[0];
++        qk_part[sg * 128u + fm * 16u + 8u + fn + 1u] = sc1.thread_elements()[1];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        if (tid < 128u) {
++            const uint hh = tid / 16u, kk = tid % 16u;
++            float dot_v = 0.0f;
++            #pragma unroll
++            for (uint s = 0; s < 8u; ++s) dot_v += qk_part[s * 128u + hh * 16u + kk];
++            const bool ok = rowidx[kk] >= 0;
++            const float sv = ok ? (dot_v * scale) : -INFINITY;
++            float row_m = sv;
++            row_m = max(row_m, simd_shuffle_xor(row_m, 8u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 4u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 2u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 1u));
++            const float m_old = m_run[hh];
++            const float m_new = max(m_old, row_m);
++            const float alpha = (m_old > -1e29f) ? exp(m_old - m_new) : 0.0f;
++            const float p = ok ? exp(sv - m_new) : 0.0f;
++            p_tile[hh * 16u + kk] = bfloat16_t(p);
++            float p_sum = p;
++            p_sum += simd_shuffle_xor(p_sum, 8u);
++            p_sum += simd_shuffle_xor(p_sum, 4u);
++            p_sum += simd_shuffle_xor(p_sum, 2u);
++            p_sum += simd_shuffle_xor(p_sum, 1u);
++            if (kk == 0u) {
++                alpha_t[hh] = alpha;
++                m_run[hh] = m_new;
++                d_run[hh] = d_run[hh] * alpha + p_sum;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        const float al = alpha_t[fm];
++        simdgroup_matrix<bfloat16_t, 8, 8> pa0, pa1, vb0, vb1;
++        simdgroup_load(pa0, p_tile, 16);
++        simdgroup_load(pa1, p_tile + 8, 16);
++        #pragma unroll
++        for (uint v = 0; v < VT; ++v) {
++            pv[v].thread_elements()[0] *= al;
++            pv[v].thread_elements()[1] *= al;
++            const uint col = d_off + v * 8u;
++            simdgroup_load(vb0, kvt + col, DS);
++            simdgroup_load(vb1, kvt + 8u * DS + col, DS);
++            simdgroup_multiply_accumulate(pv[v], pa0, vb0, pv[v]);
++            simdgroup_multiply_accumulate(pv[v], pa1, vb1, pv[v]);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++
++    #pragma unroll
++    for (uint v = 0; v < VT; ++v) {
++        const size_t o = ((size_t(REQ) * H + hg * 8u + fm) * NBMAX + blk) * D + d_off + v * 8u + fn;
++        PV_all[o] = pv[v].thread_elements()[0];
++        PV_all[o + 1u] = pv[v].thread_elements()[1];
++    }
++    if (tid < 8u) {
++        const size_t bidx = (size_t(REQ) * H + hg * 8u + tid) * NBMAX + blk;
++        BMAX_all[bidx] = m_run[tid];
++        DEN_all[bidx] = d_run[tid];
++    }
++"""
++
++# Pass 2 (_O_MERGE_FLASH_B): merge independent per-block (PV, BMAX, DEN) states with safe sink
++# rescaling (handles empty blocks and extreme sink logits without overflow), then bf16 + inv-RoPE
++# + pre-wo_a act_quant epilogue.
++_O_MERGE_FLASH_B = r"""
++    const uint REQ = threadgroup_position_in_grid.y;
++    const device int* meta = meta_all + REQ * 8;
++    const int NB = meta[4], NBMAX = meta[6];
++    const uint lane = thread_index_in_simdgroup;
++    const uint grp = threadgroup_position_in_grid.x * (TPG / 32) + simdgroup_index_in_threadgroup;
++    if (grp * 32u >= uint(NH * HD)) return;
++    const uint idx = grp * 32u + lane, head = idx / HD, d = idx % HD;
++    const size_t hbase = (size_t(REQ) * NH + head) * NBMAX;
++    float m = -1e30f, den = 0.0f, acc = 0.0f;
++    for (int b = 0; b < NB; ++b) {
++        const float bm = BMAX_all[hbase + b];
++        if (bm <= -1e29f) continue;
++        const float mb = max(m, bm);
++        const float corr = (m > -1e29f) ? exp(m - mb) : 0.0f;
++        const float corr_b = exp(bm - mb);
++        den = den * corr + DEN_all[hbase + b] * corr_b;
++        acc = acc * corr + PV_all[(hbase + b) * HD + d] * corr_b;
++        m = mb;
++    }
++    const float sk = float(sink[head]);
++    const float mmax = max(m, sk);
++    const float crun = (m > -1e29f) ? exp(m - mmax) : 0.0f;
++    const float csk = exp(sk - mmax);
++    float v = float(bfloat16_t((acc * crun) / (den * crun + csk)));
++    const float partner = simd_shuffle_xor(v, 1u);
++    if (d >= uint(HD - RD)) {
++        const uint p = (d - uint(HD - RD)) / 2u;
++        const float cs = cosv_all[REQ * (RD / 2u) + p], sn = -sinv_all[REQ * (RD / 2u) + p];
++        const float a = (lane & 1u) ? partner : v, b = (lane & 1u) ? v : partner;
++        v = float(bfloat16_t((lane & 1u) ? a * sn + b * cs : a * cs - b * sn));
++    }
++    const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++    oq_all[size_t(REQ) * (NH * HD) + idx] = act_quant_value(v, s);
++"""
++
+ # Per-request kernels in a batch: request b = threadgroup_position_in_grid.y reads and writes
+ # its own slice (stride per buffer) and otherwise runs the single-request source unchanged.
+ _BATCHED_STRIDES = {
+@@ -739,6 +983,16 @@
+                        ["PV_all", "DEN_all"], _ATTN_PV_B),
+         "o_merge_bq": (["PV_all", "DEN_all", "BMAX_all", "sink", "meta_all", "cosv_all", "sinv_all"],
+                        ["oq_all"], _O_MERGE_B),
++        "attn_flash_blk_p1": (
++            ["q_all", "old_win", "packed_new", "pooled_all", "wi_all", "ci_all", "meta_all", "scalep"],
++            ["PV_all", "BMAX_all", "DEN_all"],
++            _ATTN_FLASH_BLK_P1,
++        ),
++        "o_merge_flash": (
++            ["PV_all", "DEN_all", "BMAX_all", "sink", "meta_all", "cosv_all", "sinv_all"],
++            ["oq_all"],
++            _O_MERGE_FLASH_B,
++        ),
+     }
+     batched = name.endswith("_b") and name[:-2] in _BATCHED_STRIDES
+     base = name[:-2] if batched else name
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -229,16 +229,47 @@
+         output_shapes=[(hc * dim,)], output_dtypes=[mx.bfloat16])[0]
+ 
+ 
++_FLASH_BLK_CHUNK = 128
++
++
++def _flash_blk_ok(c):
++    """Whether 2-pass 128-key block-split BF16-MMA Flash-Sparse Attention applies."""
++    return (
++        mx.default_device() != mx.cpu
++        and c.head_dim == 512
++        and c.n_heads % 8 == 0
++        and c.rope_head_dim % 2 == 0
++    )
++
++
+ def split_attention(q, window, pooled, wi, ci, sink, cos, sin, c):
+-    """Single-query sparse attention + o epilogue (see decode_layer._ATTN_SCORES / _ATTN_PV /
+-    _O_MERGE). q: [H*D] bf16; window / pooled: packed rows; wi / ci: [1, 1, W] / [1, 1, C]."""
++    """Single-query sparse attention + o epilogue (see decode_layer._ATTN_FLASH_BLK_P1 /
++    _O_MERGE_FLASH_B / _ATTN_SCORES / _ATTN_PV / _O_MERGE). q: [H*D] bf16; window / pooled:
++    packed rows; wi / ci: [1, 1, W] / [1, 1, C]."""
+     h, d = c.n_heads, c.head_dim
+     nw, nc, w, cc = window.shape[1], pooled.shape[1], wi.shape[-1], ci.shape[-1]
+-    nb = max(1, (w + cc + 63) // 64)
+     wi = wi.reshape(-1).astype(mx.int32) if wi.size else _dummy(mx.int32)
+     ci = ci.reshape(-1).astype(mx.int32) if ci.size else _dummy(mx.int32)
+     window = window.reshape(-1) if window.size else _dummy(mx.uint8)
+     pooled = pooled.reshape(-1) if pooled.size else _dummy(mx.uint8)
++    if _flash_blk_ok(c):
++        nb = max(1, (w + cc + _FLASH_BLK_CHUNK - 1) // _FLASH_BLK_CHUNK)
++        cmax = max(cc, 1)
++        meta = mx.array([w, cc, nw, nc, nb, 0, nb, cmax], mx.int32)
++        pv, bmax, den = DL.kernel("attn_flash_blk_p1")(
++            inputs=[q, window, _dummy(mx.uint8), pooled, wi, ci, meta, _const((d**-0.5,))],
++            template=[("D", d), ("H", h), ("CHUNK", _FLASH_BLK_CHUNK), ("WSTRIDE", 0), ("WIS", 0), ("WIN_MODE", 0)],
++            grid=(h // 8 * 256, nb, 1), threadgroup=(256, 1, 1),
++            output_shapes=[(h * nb * d,), (h * nb,), (h * nb,)],
++            output_dtypes=[mx.float32, mx.float32, mx.float32],
++        )
++        return DL.kernel("o_merge_flash")(
++            inputs=[pv, den, bmax, sink, meta, cos, sin],
++            template=[("NH", h), ("HD", d), ("RD", c.rope_head_dim), ("TPG", 256)],
++            grid=((h * d // 32 + 7) // 8 * 256, 1, 1), threadgroup=(256, 1, 1),
++            output_shapes=[(h * d,)], output_dtypes=[mx.float32],
++        )[0]
++    nb = max(1, (w + cc + 63) // 64)
+     meta = mx.array([w, cc, nw, nc, nb], mx.int32)
+     grid = (h // 8 * 1024, nb, 1)
+     s, bmax = DL.kernel("attn_scores")(
+@@ -289,13 +320,24 @@
+         and p.mode == "mxfp8"
+         and v.ndim == 3
+         and v.shape[0] == 1
+-        and 2 <= v.shape[1] <= 8
++        and 2 <= v.shape[1] <= 16
+         and mx.default_device() == mx.gpu
+     ):
+         x = quantize_activation(v[0]) if p.quantize_input else v[0]
+-        y = mxfp8_gemv_each(x, p.weight, p.scales)
+-        if y is not None:
+-            return y[None]
++        if x.shape[0] <= 8:
++            y = mxfp8_gemv_each(x, p.weight, p.scales)
++            if y is not None:
++                return y[None]
++        else:
++            parts = []
++            for i in range(0, x.shape[0], 8):
++                part = mxfp8_gemv_each(x[i : i + 8], p.weight, p.scales)
++                if part is None:
++                    parts = None
++                    break
++                parts.append(part)
++            if parts is not None:
++                return mx.concatenate(parts, axis=0)[None]
+     return mx.concatenate([p(v[:, j : j + 1]) for j in range(v.shape[1])], 1)
+ 
+ 
+@@ -433,7 +475,12 @@
+     """Attention.__call__ for one token. x: [dim] bf16 (attn_norm output), xq: act_quant(x)."""
+     ratio = c.compress_ratios[att._layer]
+     qa, kv_in = gemv_fp8(xq, att.wq_a, att.wkv, tiles)
+-    cos, sin = _cos_sin(c, bool(ratio), start)
++    cs_key = ("_cos_sin", bool(ratio), start)
++    cs_pair = shared.get(cs_key)
++    if cs_pair is None:
++        cs_pair = _cos_sin(c, bool(ratio), start)
++        shared[cs_key] = cs_pair
++    cos, sin = cs_pair
+     qr, qrq, packed = attn_mid(att, qa, kv_in, cos, sin, c)
+     q = wqb_rope(att, qrq, cos, sin, c, tiles)
+     oq = attention_core(att, x, qr, q, packed, cache, shared, start, cos, sin, c)
+@@ -649,13 +696,13 @@
+     return window_attention_bq(att, q, win, parts, shareds[0], cos, sin, c)
+ 
+ 
+-def window_attention_bq(att, q, win, parts, memo, cos, sin, c):
++def window_attention_bq(att, q, win, parts, memo, cos, sin, c, *, old_win=None, packed_new=None):
+     """Split attention of B queries with a query grid axis: query b attends to the full
+     window win[b] ([B, window_size, row bytes], oldest first) and to its compressed rows and
+     selected indices parts[b] (None for a layer without compression). Per query the keys,
+-    their order and the arithmetic are attention_core's. memo (a dict that lives for the
+-    forward) keeps the concatenated compressed rows for the layers that reuse a source
+-    layer's arrays. Returns act_quant(o) [B, H*D]."""
++    their order and the arithmetic are attention_core's. When old_win and packed_new are given
++    on the D=512 block-split Flash path, query b reads (old_win + packed_new)[b+1 .. b+W]
++    directly with zero window concatenation. Returns act_quant(o) [B, H*D]."""
+     b_n, w = q.shape[0], c.window_size
+     h, d = c.n_heads, c.head_dim
+     if parts is not None:
+@@ -683,6 +730,32 @@
+         _, pooled, ncs, cs_, offs, ci, cmax = cat
+     else:
+         pooled, ncs, cs_, offs, ci, cmax = _dummy(mx.uint8), [0] * b_n, [0] * b_n, [0] * b_n, _dummy(mx.int32), 1
++    if _flash_blk_ok(c):
++        win_mode = 2 if (old_win is not None and packed_new is not None) else 1
++        nw_eff = (w + b_n) if win_mode == 2 else w
++        nbs = [max(1, (w + cr + _FLASH_BLK_CHUNK - 1) // _FLASH_BLK_CHUNK) for cr in cs_]
++        nbmax = max(nbs)
++        mkey = (w, tuple(cs_), nw_eff, tuple(ncs), tuple(nbs), tuple(offs), nbmax, cmax)
++        mcache = memo.setdefault("_flash_meta", {})
++        meta = mcache.get(mkey)
++        if meta is None:
++            meta = mx.array([[w, cs_[r], nw_eff, ncs[r], nbs[r], offs[r], nbmax, cmax] for r in range(b_n)], mx.int32)
++            mcache[mkey] = meta
++        w_arg = old_win.reshape(-1) if win_mode == 2 else win.reshape(-1)
++        p_arg = packed_new.reshape(-1) if win_mode == 2 else _dummy(mx.uint8)
++        pv, bmax, den = DL.kernel("attn_flash_blk_p1")(
++            inputs=[q, w_arg, p_arg, pooled, _dummy(mx.int32), ci, meta, _const((d**-0.5,))],
++            template=[("D", d), ("H", h), ("CHUNK", _FLASH_BLK_CHUNK), ("WSTRIDE", w * (d + d // 32)), ("WIS", 0), ("WIN_MODE", win_mode)],
++            grid=(h // 8 * 256, nbmax, b_n), threadgroup=(256, 1, 1),
++            output_shapes=[(b_n * h * nbmax * d,), (b_n * h * nbmax,), (b_n * h * nbmax,)],
++            output_dtypes=[mx.float32, mx.float32, mx.float32],
++        )
++        return DL.kernel("o_merge_flash")(
++            inputs=[pv, den, bmax, att.attn_sink, meta, cos, sin],
++            template=[("NH", h), ("HD", d), ("RD", c.rope_head_dim), ("TPG", 256)],
++            grid=((h * d // 32 + 7) // 8 * 256, b_n, 1), threadgroup=(256, 1, 1),
++            output_shapes=[(b_n * h * d,)], output_dtypes=[mx.float32],
++        )[0].reshape(b_n, h * d)
+     nbs = [max(1, (w + cr + 63) // 64) for cr in cs_]
+     nbmax = max(nbs)
+     meta = mx.array([[w, cs_[r], w, ncs[r], nbs[r], offs[r], nbmax, cmax] for r in range(b_n)], mx.int32)
+@@ -764,7 +837,12 @@
+     tiles = bool(getattr(blk, "_omlx_verify_exact", False))
+     all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
+     qa, kv_in = gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=all_mma)
+-    cos, sin = _cos_sin_nb(c, bool(ratio), range(start, start + r_n))
++    cs_key = ("_cos_sin_nb", bool(ratio), start, r_n)
++    cs_pair = shared.get(cs_key)
++    if cs_pair is None:
++        cs_pair = _cos_sin_nb(c, bool(ratio), range(start, start + r_n))
++        shared[cs_key] = cs_pair
++    cos, sin = cs_pair
+     qr, qrq, packed = attn_mid_nb(att, qa, kv_in, cos, sin, c)
+     q = wqb_rope_nb(att, qrq, cos, sin, c, all_mma)
+     state = getattr(cache, "_mtp_verify_state", None)
+@@ -776,11 +854,12 @@
+         pending = [(cache[4][:, :rem], cache[5][:, :rem])] if rem else []
+     tokens = shared.setdefault("_verify_tokens", [{} for _ in range(r_n)])
+     w = c.window_size
++    full = None
+     if old_len == w:
+         # Full window: token j attends to rows j+1 .. j+w of (kept window + block rows), the
+         # window attention_core builds for it; one dispatch set serves the whole block.
+-        full = mx.concatenate([old[:, :old_len], packed.reshape(1, r_n, -1)], 1)
+-        win = mx.concatenate([full[:, j + 1 : j + 1 + w] for j in range(r_n)], 0)
++        old_w = old[:, :w]
++        full = mx.concatenate([old_w, packed.reshape(1, r_n, -1)], 1)
+         cache[1] = full[:, -w:]
+         parts = None
+         if ratio and block_index_ok(c, start):
+@@ -795,7 +874,11 @@
+                     # Compressor.__call__ recorded (pending rows + this token's projection).
+                     kv, gate = state["compressor"]
+                     pending.append((kv[:, -1:], gate[:, -1:]))
+-        oq = window_attention_bq(att, q, win, parts, tokens[0], cos, sin, c)
++        if _flash_blk_ok(c):
++            oq = window_attention_bq(att, q, None, parts, tokens[0], cos, sin, c, old_win=old_w, packed_new=packed)
++        else:
++            win = mx.concatenate([full[:, j + 1 : j + 1 + w] for j in range(r_n)], 0)
++            oq = window_attention_bq(att, q, win, parts, tokens[0], cos, sin, c)
+     else:
+         oq = []
+         for j in range(r_n):
+@@ -805,9 +888,12 @@
+                 pending.append((kv[:, -1:], gate[:, -1:]))
+         oq = mx.stack(oq)
+     if state is not None:
+-        # Attention.__call__'s verify-block window: the kept rows, then the block's rows.
+-        new = packed.reshape(1, r_n, -1)
+-        state["window"] = mx.concatenate([old[:, :old_len], new], 1) if old_len else new
++        # Attention.__call__'s verify-block window: reuse `full` when already built above.
++        if full is not None:
++            state["window"] = full
++        else:
++            new = packed.reshape(1, r_n, -1)
++            state["window"] = mx.concatenate([old[:, :old_len], new], 1) if old_len else new
+         if pooling:
+             state["compressor"] = tuple(mx.concatenate([p[i] for p in pending], 1) for i in (0, 1))
+     yq = woa_nb(att, oq, c, tiles or all_mma)
+--- a/omlx/patches/deepseek_v41/engram.py
++++ b/omlx/patches/deepseek_v41/engram.py
+@@ -272,19 +272,18 @@
+             kv = kv.reshape(*rows.shape[:-1], -1)
+         else:
+             kv = self.wkv(rows)
+-            if (
+-                count > _ROWWISE_ROWS
+-                and mx.default_device() == mx.gpu
+-                and h.ndim == 4
+-                and h.shape[-2] == c.hc_mult
+-                and h.shape[-1] == c.dim
+-                and kv.dtype == h.dtype
+-                and h.dtype in (mx.bfloat16, mx.float16, mx.float32)
+-                and self.q_weight.dtype == self.k_weight.dtype
+-            ):
+-                return fused_engram_gate(
+-                    h, kv, self.q_weight, self.k_weight, image_mask, c.norm_eps
+-                )
++        if (
++            mx.default_device() == mx.gpu
++            and h.ndim == 4
++            and h.shape[-2] == c.hc_mult
++            and h.shape[-1] == c.dim
++            and kv.dtype == h.dtype
++            and h.dtype in (mx.bfloat16, mx.float16, mx.float32)
++            and self.q_weight.dtype == self.k_weight.dtype
++        ):
++            return fused_engram_gate(
++                h, kv, self.q_weight, self.k_weight, image_mask, c.norm_eps
++            )
+         key, value = mx.split(kv, [c.dim * c.hc_mult], axis=-1)
+         key = key.astype(mx.float32).reshape(*h.shape)
+         x = h.astype(mx.float32)

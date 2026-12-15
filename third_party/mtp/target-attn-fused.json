@@ -1,0 +1,37 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "target-attn-fused",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/decode_layer.py",
+      "omlx/patches/deepseek_v41/decode_fused.py",
+      "omlx/patches/deepseek_v41/engram.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup and dspark-head-fused",
+  "scope": "Accelerate the dominant non-MoE Target 40-layer decode backbone bottlenecks while preserving 100% R=1..16 bit-exact row invariance (decode_block == decode_block_verify), 283-slot checkpoint bit-exactness, and official flash-1017-pre-woa-fp8-v1 rounding points: (1) decode_layer.py + decode_fused.py: replace the 3-kernel double-dequantizing attn_scores + attn_pv + o_merge 64-key split-K pipeline with a 2-pass 128-key block-split BF16-MMA Flash-Sparse Attention pipeline (attn_flash_blk_p1 + o_merge_flash, TPG=256) for D=512 holding Q in registers, decoding packed FP8/FP4 KV once losslessly into bank-conflict-free bf16 TG memory (DS=D+8), running native BF16->FP32 MMA for both QK^T and bf16(p) @ V, eliminating S_all DRAM scratch, halving PV DRAM traffic (NB=5 vs 10) while preserving full serial 80-core GPU occupancy, eliminating per-layer window_concat via direct zero-copy (old_win, packed_new) indexing (WIN_MODE=2), and reusing `full` for state['window']; (2) decode_fused.py: cache (cos, sin) per forward in `shared` (40x -> 2x across both decode_attention and decode_block_verify), and chunk `_rows` via mxfp8_gemv_each in blocks of <=8 for R=9..16 (eliminating the 12-16x sequential fallback in indexer projections); (3) engram.py: enable fused_engram_gate for all decode row counts R>=1.",
+  "patch_sha256": "9e53a49dd9af67cd62727713d47dd39ff0dbf7480ac09c1e948b1797b55e4f90",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": "dce42a4c2fc9762b5129479622e045d7b4bc641c922f33043571a795c14d311b",
+      "after": "042ea4a347883a3eb0c7d8426a6fecb5e6fc21ae31a6a5d7b4cfdf65ac25d547"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "71247c5da07dea5b55da39d8c0e694fc99f47a6395d02bc0ca0bbc2d5e05c748",
+      "after": "d6c70b36eae5149ae773a988a2cdfceed49f2fec974be291e99d2af6f9578f77"
+    },
+    "omlx/patches/deepseek_v41/engram.py": {
+      "before": "d7b1c40ac5849a140d92233868ae53629b398ad27c6328709f152222f1cc686f",
+      "after": "3b36eb12a2815834e64775af0c1b1f1b67a9917c9cd5a7b1df59b998c1d2fa0f"
+    }
+  },
+  "adaptations": [
+    "Use exact lossless bfloat16_t TG storage (DS=D+8) for decoded FP8*2^e window and FP4*FP8 compressed KV rows in attn_flash_blk_p1 (all representable values have <=6 significand bits vs 8 in bfloat16_t), preserving official bf16(p) PV rounding and safe sink rescaling in o_merge_flash.",
+    "Use fixed CHUNK=128 across all R=1..16 and dispatch split_attention (WIN_MODE=0), window_attention_bq (WIN_MODE=1), and decode_block_verify direct zero-copy (WIN_MODE=2) through the exact same attn_flash_blk_p1 + o_merge_flash pipeline so decode_block and decode_block_verify(R=1..16) remain 100% bit-identical.",
+    "Cache _cos_sin / _cos_sin_nb per forward in `shared` and reuse `full` for state['window'] to remove redundant per-layer RoPE trig and window concatenation dispatches.",
+    "Chunk decode_fused._rows in blocks of <=8 for R=9..16 via mxfp8_gemv_each (100% bit-exact to R=1) and enable fused_engram_gate in engram.py for all R>=1."
+  ]
+}

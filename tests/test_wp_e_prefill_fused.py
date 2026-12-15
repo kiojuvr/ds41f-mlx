@@ -28,11 +28,21 @@ def _extract_all_overlays(root: Path) -> None:
 def test_prefill_fused_overlay_receipt_and_chain(tmp_path):
     assert 'prefill-fused' in OVERLAYS
     assert OVERLAYS.index('prefill-fused') == OVERLAYS.index('wide-verify-copy') + 1
-    _extract_all_overlays(tmp_path)
-    receipt = json.loads((SOURCES / 'prefill-fused.json').read_text())
-    assert _sha256(SOURCES / 'prefill-fused.patch') == receipt['patch_sha256']
-    for rel, entry in receipt['files'].items():
-        assert _sha256(tmp_path / rel) == entry['after'], rel
+    with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
+        archive.extractall(tmp_path, filter='data')
+    for label in OVERLAYS:
+        patch = SOURCES / f'{label}.patch'
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        if label == 'prefill-fused':
+            receipt = json.loads((SOURCES / 'prefill-fused.json').read_text())
+            assert _sha256(patch) == receipt['patch_sha256']
+            for rel, entry in receipt['files'].items():
+                assert _sha256(tmp_path / rel) == entry['after'], rel
 
 
 def test_wp_e_metal_kernels_parity_and_boundaries(tmp_path):
