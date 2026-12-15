@@ -1,0 +1,38 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-head-fused",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/head.py",
+      "omlx/patches/deepseek_v41/dspark.py",
+      "omlx/patches/deepseek_v41/mtp.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode and decode-moe-dedup",
+  "scope": "Accelerate the remaining post-MoE decode bottlenecks (Target + DSpark LM head, DSpark 3-stage Ring-SDPA / attn_mid / append_context / Markov head, and DSpark-before-commit overlap) with 100% R=1..17 bit-exact LM head invariance, official flash-1017-pre-woa-fp8-v1 rounding points, pure FP32 Ring-SDPA PV accumulation with learned attn_sink, and immutable PairedCheckpointAuthority rings: (1) head.py: add KS=2 simdgroup_matrix bf16 LM head kernels (bf16_head_mma8 for R=1..8 and bf16_head_mma16 for R=9..16) with runtime nbp specialization, eliminating the R=8..16 slowdown (up to -52% at R=16) with identical fp32 inner-product order across all R=1..17; (2) dspark.py: add 2-pass BF16-MMA QK^T + pure-FP32 PV Ring-SDPA kernel (k16_bf16mma + p2 with sink, inv-RoPE, and pre_woa MXFP8 quant) directly reading physical ring layout without concat/fp32 staging, fuse decode_dspark_block attn_mid + draft_kv into v41_dspark_attn_mid_b, and fuse dspark_append_context (main_proj + rmsnorm + 3x wkv + kv_norm/rope/quant + copy-on-write uint4 ring scatter); (3) head.py + dspark.py: add markov_argmax_from_token and markov_project_from_token to read embed[prev_tok] directly inside the Markov p1/proj kernel without separate embed dispatches; (4) mtp.py: mark DSparkMixin.mtp_forward._omlx_head_cache_only = True so DSpark launches before target rollback/commit and switch mtp_partial_rollback from blocking mx.eval to mx.async_eval (PairedCheckpoint.capture retains explicit mx.eval).",
+  "patch_sha256": "0c97c2c2a8d1d7153f66537c7208c719f04a3f5cf72be373a2d7fec2104e69df",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "7fe0697f7f4d07ed6ad74f3756da42c9e9e7f592f14c949b0bf76e9fc21baab7",
+      "after": "52405796515c0420ca5de2af50bcdaee5ffe2542d102e45f3c3c35af5df35344"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "c6b5c81bed8704d3004c8d0f72fd1bb29a9de369cfac09d4b03477fe37c7a36d",
+      "after": "846cc5a09890ada469845c9f77db6581153fc79cf6a3d1a1138ff96284e30634"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "66a6c3762296e2163fbc3eec385e1d67ef443d7b3a7cb9b90fb681bec0dcae2e",
+      "after": "2b4480bc7816b02deb50860ebcef41f2fb08467b62fd48a0f1035926f03d804e"
+    }
+  },
+  "adaptations": [
+    "Engage bf16_head_mma8 (R<=8) / bf16_head_mma16 (R<=16) for BF16 lm_head weights with runtime nbp tiling so every row computes the exact same fp32 dot-product order across R=1..17 (R>16 chunks in blocks of 16).",
+    "Keep Ring-SDPA softmax weights and PV accumulation in pure FP32 (only QK^T uses BF16 simdgroup_matrix -> fp32 acc with bank-conflict-free DS=D+8 TG stride), reading physical ring slots directly and fusing attn_sink, inverse RoPE, and pre_woa MXFP8 quant into p2.",
+    "Fuse DSpark append_context into a functional copy-on-write uint4 ring scatter that never mutates retained PairedCheckpointAuthority ring buffers.",
+    "Fuse Markov embed lookup into p1/proj for both greedy argmax+confidence and stochastic top-k+confidence paths while preserving bit-exact output.",
+    "Enable _omlx_head_cache_only on DSparkMixin.mtp_forward and non-blocking mx.async_eval in mtp_partial_rollback so cache_ops overlaps cleanly with DSpark and next-cycle target pre-work."
+  ]
+}

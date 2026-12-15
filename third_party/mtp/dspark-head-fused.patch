@@ -1,0 +1,1179 @@
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -31,6 +31,148 @@
+ """
+ 
+ 
++_BF16_MMA_HEADER = r"""
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++inline float4 unpack_bf16_4(uint2 raw) {
++    return float4(
++        as_type<bfloat16_t>(ushort(raw.x & 0xffffu)),
++        as_type<bfloat16_t>(ushort(raw.x >> 16)),
++        as_type<bfloat16_t>(ushort(raw.y & 0xffffu)),
++        as_type<bfloat16_t>(ushort(raw.y >> 16))
++    );
++}
++"""
++
++# BF16 weight x FP32 activation vocabulary projection using FP32 8x8 simdgroup_matrix MMA
++# with 128-bit uint4 weight loads (8 BF16s/load) and runtime nb. Every query row executes
++# the exact same per-row FP32 MMA summation order across NQ = 1..17 (bit-exact invariance)
++# without register spilling or per-NQ shader recompiles.
++_BF16_HEAD_MMA8 = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++    const device bfloat16_t* wrow = w + size_t(row_idx) * K;
++    const bool v0 = int(fn) < nb, v1 = int(fn + 1u) < nb;
++    const device float* x0 = x + size_t(v0 ? fn : 0u) * K;
++    const device float* x1 = x + size_t(v1 ? fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc, a, b;
++    acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint4 wb = *reinterpret_cast<const device uint4*>(wrow + base + 4u * fn);
++        const float4 w0 = unpack_bf16_4(wb.xy);
++        const float4 w1 = unpack_bf16_4(wb.zw);
++        const float4 xa = select(float4(0.0f), *reinterpret_cast<const device float4*>(x0 + base + 4u * fm), v0);
++        const float4 xb = select(float4(0.0f), *reinterpret_cast<const device float4*>(x1 + base + 4u * fm), v1);
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = w0[j];
++            a.thread_elements()[1] = w1[j];
++            b.thread_elements()[0] = xa[j];
++            b.thread_elements()[1] = xb[j];
++            simdgroup_multiply_accumulate(acc, a, b, acc);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        if (v0) {
++            float s = 0.0f;
++            for (uint q = 0; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++            y[size_t(fn) * N + r0 + fm] = s;
++        }
++        if (v1) {
++            float s = 0.0f;
++            for (uint q = 0; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++            y[size_t(fn + 1u) * N + r0 + fm] = s;
++        }
++    }
++"""
++
++_BF16_HEAD_MMA16 = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++    const device bfloat16_t* wrow = w + size_t(row_idx) * K;
++    const device float* x0a = x + size_t(fn) * K;
++    const device float* x0b = x + size_t(fn + 1u) * K;
++    const bool v10 = int(8u + fn) < nb, v11 = int(8u + fn + 1u) < nb;
++    const device float* x1a = x + size_t(v10 ? 8u + fn : 0u) * K;
++    const device float* x1b = x + size_t(v11 ? 8u + fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc0, acc1, a, b0, b1;
++    acc0.thread_elements()[0] = 0.0f; acc0.thread_elements()[1] = 0.0f;
++    acc1.thread_elements()[0] = 0.0f; acc1.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint4 wb = *reinterpret_cast<const device uint4*>(wrow + base + 4u * fn);
++        const float4 w0 = unpack_bf16_4(wb.xy);
++        const float4 w1 = unpack_bf16_4(wb.zw);
++        const float4 xa0 = *reinterpret_cast<const device float4*>(x0a + base + 4u * fm);
++        const float4 xb0 = *reinterpret_cast<const device float4*>(x0b + base + 4u * fm);
++        const float4 xa1 = select(float4(0.0f), *reinterpret_cast<const device float4*>(x1a + base + 4u * fm), v10);
++        const float4 xb1 = select(float4(0.0f), *reinterpret_cast<const device float4*>(x1b + base + 4u * fm), v11);
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = w0[j];
++            a.thread_elements()[1] = w1[j];
++            b0.thread_elements()[0] = xa0[j]; b0.thread_elements()[1] = xb0[j];
++            b1.thread_elements()[0] = xa1[j]; b1.thread_elements()[1] = xb1[j];
++            simdgroup_multiply_accumulate(acc0, a, b0, acc0);
++            simdgroup_multiply_accumulate(acc1, a, b1, acc1);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc0.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc0.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        float s0 = 0.0f, s1 = 0.0f;
++        for (uint q = 0; q < uint(KS); ++q) {
++            s0 += red[q * 64u + fm * 8u + fn];
++            s1 += red[q * 64u + fm * 8u + fn + 1u];
++        }
++        y[size_t(fn) * N + r0 + fm] = s0;
++        y[size_t(fn + 1u) * N + r0 + fm] = s1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    red[ks * 64u + fm * 8u + fn] = acc1.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc1.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        if (v10) {
++            float s = 0.0f;
++            for (uint q = 0; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++            y[size_t(8u + fn) * N + r0 + fm] = s;
++        }
++        if (v11) {
++            float s = 0.0f;
++            for (uint q = 0; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++            y[size_t(8u + fn + 1u) * N + r0 + fm] = s;
++        }
++    }
++"""
++
++
+ MAX_DIRECT_ROWS = 12
+ MAX_ROWS = 17
+ 
+@@ -43,6 +185,47 @@
+         output_names=["y"],
+         source=_SOURCE,
+     )
++
++
++@cache
++def _mma_kernels():
++    k8 = mx.fast.metal_kernel(
++        name="v41_bf16_head_mma8_fp32",
++        input_names=["x", "w", "nbp"],
++        output_names=["y"],
++        source=_BF16_HEAD_MMA8,
++        header=_BF16_MMA_HEADER,
++    )
++    k16 = mx.fast.metal_kernel(
++        name="v41_bf16_head_mma16_fp32",
++        input_names=["x", "w", "nbp"],
++        output_names=["y"],
++        source=_BF16_HEAD_MMA16,
++        header=_BF16_MMA_HEADER,
++    )
++    return k8, k16
++
++
++@cache
++def _nbp_const(nb):
++    a = mx.array([int(nb)] * 8, mx.int32)
++    mx.eval(a)
++    return a
++
++
++def _launch_mma(x_fp32, weight, rows, width, nq, out_shape):
++    ks = 2
++    k8, k16 = _mma_kernels()
++    kern = k16 if nq > 8 else k8
++    ntg = (rows + 7) // 8
++    return kern(
++        inputs=[x_fp32.reshape(nq, width), weight, _nbp_const(nq)],
++        template=[("N", rows), ("K", width), ("KS", ks)],
++        grid=(ntg * ks * 32, 1, 1),
++        threadgroup=(ks * 32, 1, 1),
++        output_shapes=[out_shape],
++        output_dtypes=[mx.float32],
++    )[0]
+ 
+ 
+ def _launch(x_fp32, weight, rows, width, nq, out_shape):
+@@ -72,6 +255,13 @@
+     ):
+         return x.astype(mx.float32) @ weight.astype(mx.float32).T
+     x_fp32 = x.astype(mx.float32)
++    if width % 64 == 0:
++        if nq <= 16:
++            return _launch_mma(x_fp32, weight, rows, width, nq, (*x.shape[:-1], rows))
++        x_flat = x_fp32.reshape(nq, width)
++        first = _launch_mma(x_flat[:16], weight, rows, width, 16, (16, rows))
++        second = _launch_mma(x_flat[16:], weight, rows, width, nq - 16, (nq - 16, rows))
++        return mx.concatenate([first, second], axis=0).reshape(*x.shape[:-1], rows)
+     if nq <= MAX_DIRECT_ROWS:
+         return _launch(x_fp32, weight, rows, width, nq, (*x.shape[:-1], rows))
+     # Avoid register spilling above 12 rows while preserving bit-exact per-row
+@@ -223,6 +413,33 @@
+ """
+ 
+ 
++_MARKOV_FUSED_PROJ_SOURCE = (
++    _MARKOV_PROJ_SOURCE.replace(
++        "    for (uint k = tid; k < uint(K); k += TPG) xs[k] = x[k];",
++        "    const uint tg_id = threadgroup_position_in_grid.x;\n"
++        "    const device bfloat16_t* erow = emb_w + size_t(prev_tok[0]) * K;\n"
++        "    for (uint k = tid; k < uint(K); k += TPG) {\n"
++        "        const bfloat16_t ev = erow[k];\n"
++        "        xs[k] = float(ev);\n"
++        "        if (tg_id == 0u) out_emb[k] = ev;\n"
++        "    }",
++    )
++)
++
++_MARKOV_FUSED_ARGMAX_P1_SOURCE = (
++    _MARKOV_ARGMAX_P1_SOURCE.replace(
++        "    for (uint k = tid; k < uint(K); k += TPG) xs[k] = x[k];",
++        "    const uint tg_id0 = threadgroup_position_in_grid.x;\n"
++        "    const device bfloat16_t* erow = emb_w + size_t(prev_tok[0]) * K;\n"
++        "    for (uint k = tid; k < uint(K); k += TPG) {\n"
++        "        const bfloat16_t ev = erow[k];\n"
++        "        xs[k] = float(ev);\n"
++        "        if (tg_id0 == 0u) out_emb[k] = ev;\n"
++        "    }",
++    )
++)
++
++
+ @cache
+ def _markov_proj_kernel():
+     return mx.fast.metal_kernel(
+@@ -234,6 +451,16 @@
+ 
+ 
+ @cache
++def _markov_fused_proj_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_bf16_markov_fused_proj_fp32",
++        input_names=["prev_tok", "emb_w", "w", "bias"],
++        output_names=["y", "out_emb"],
++        source=_MARKOV_FUSED_PROJ_SOURCE,
++    )
++
++
++@cache
+ def _markov_argmax_kernels():
+     p1 = mx.fast.metal_kernel(
+         name="v41_bf16_markov_argmax_p1",
+@@ -251,22 +478,38 @@
+ 
+ 
+ @cache
++def _markov_fused_argmax_p1_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_bf16_markov_fused_argmax_p1",
++        input_names=["prev_tok", "emb_w", "w", "bias"],
++        output_names=["part_val", "part_idx", "out_emb"],
++        source=_MARKOV_FUSED_ARGMAX_P1_SOURCE,
++    )
++
++
++@cache
+ def _dummy_bias():
+     a = mx.zeros((8,), mx.float32)
+     mx.eval(a)
+     return a
+ 
+ 
+-def _markov_kernel_eligible(x, weight):
+-    rows, width = weight.shape
++def _markov_dims_eligible(rows, width, weight_dtype):
+     return (
+-        weight.dtype == mx.bfloat16
+-        and x.shape[-1] == width
+-        and x.size == width
++        weight_dtype == mx.bfloat16
+         and 64 <= width <= 1024
+         and width % 8 == 0
+         and rows >= 4096
+         and mx.default_device() != mx.cpu
++    )
++
++
++def _markov_kernel_eligible(x, weight):
++    rows, width = weight.shape
++    return (
++        _markov_dims_eligible(rows, width, weight.dtype)
++        and x.shape[-1] == width
++        and x.size == width
+     )
+ 
+ 
+@@ -292,6 +535,32 @@
+     )[0]
+ 
+ 
++def markov_project_from_token(token_ids, embed_weight, head_weight, bias=None):
++    """Fused embed[tok] + Markov projection (eliminates separate embed dispatch)."""
++    rows, width = head_weight.shape
++    if (
++        token_ids.size != 1
++        or embed_weight.dtype != mx.bfloat16
++        or embed_weight.shape[-1] != width
++        or not _markov_dims_eligible(rows, width, head_weight.dtype)
++    ):
++        emb = embed_weight[token_ids]
++        return markov_project_logits(emb, head_weight, bias=bias), emb
++    tpg, kl = 256, 8
++    has_bias = bias is not None
++    bias_in = bias.reshape(rows).astype(mx.float32) if has_bias else _dummy_bias()
++    grid_x = ((rows * kl + tpg - 1) // tpg) * tpg
++    logits, emb = _markov_fused_proj_kernel()(
++        inputs=[token_ids.reshape(1).astype(mx.uint32), embed_weight, head_weight, bias_in],
++        template=[("N", rows), ("K", width), ("KL", kl), ("TPG", tpg), ("HAS_BIAS", has_bias)],
++        grid=(grid_x, 1, 1),
++        threadgroup=(tpg, 1, 1),
++        output_shapes=[(*token_ids.shape, rows), (*token_ids.shape, width)],
++        output_dtypes=[mx.float32, mx.bfloat16],
++    )
++    return logits, emb
++
++
+ def markov_argmax(x, weight, bias):
+     """Fused greedy argmax(x @ weight.T + bias) without materializing full vocab logits."""
+     rows, width = weight.shape
+@@ -318,3 +587,43 @@
+         output_shapes=[(1,)],
+         output_dtypes=[mx.uint32],
+     )[0]
++
++
++def markov_argmax_from_token(token_ids, embed_weight, head_weight, bias):
++    """Fused embed[tok] + greedy argmax(emb @ head_weight.T + bias), returning (tok, emb)."""
++    rows, width = head_weight.shape
++    if (
++        token_ids.size != 1
++        or embed_weight.dtype != mx.bfloat16
++        or embed_weight.shape[-1] != width
++        or not _markov_dims_eligible(rows, width, head_weight.dtype)
++    ):
++        emb = embed_weight[token_ids]
++        return markov_argmax(emb, head_weight, bias), emb
++    tpg, kl = 256, 8
++    rows_per_tg = tpg // kl
++    ntg = (rows + rows_per_tg - 1) // rows_per_tg
++    p1 = _markov_fused_argmax_p1_kernel()
++    _, p2 = _markov_argmax_kernels()
++    pv, pi, emb = p1(
++        inputs=[
++            token_ids.reshape(1).astype(mx.uint32),
++            embed_weight,
++            head_weight,
++            bias.reshape(rows).astype(mx.float32),
++        ],
++        template=[("N", rows), ("K", width), ("KL", kl), ("TPG", tpg)],
++        grid=(ntg * tpg, 1, 1),
++        threadgroup=(tpg, 1, 1),
++        output_shapes=[(ntg,), (ntg,), (*token_ids.shape, width)],
++        output_dtypes=[mx.float32, mx.int32, mx.bfloat16],
++    )
++    tok = p2(
++        inputs=[pv, pi],
++        template=[("NTG", ntg)],
++        grid=(256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(1,)],
++        output_dtypes=[mx.uint32],
++    )[0]
++    return tok, emb
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -6,16 +6,588 @@
+ """
+ 
+ from dataclasses import replace
++from functools import cache
+ 
+ import mlx.core as mx
+ import mlx.nn as nn
+ 
+ from ..mlx_lm_mtp.deepseek_v4_dspark import DSparkContextCache
+ from . import decode_fused as DF
++from . import decode_layer as DL
+ from . import decode_moe as DM
+-from .head import markov_argmax, markov_project_logits, project_logits
++from .head import (
++    markov_argmax,
++    markov_argmax_from_token,
++    markov_project_from_token,
++    markov_project_logits,
++    project_logits,
++)
+ from .language import Attention, Block, RMSNorm, hc_mixes, hc_post, hc_pre, rope
+ from .quantization import quantize_activation
++
++
++_DSPARK_METAL_HDR = "#include <metal_simdgroup_matrix>\nusing namespace metal;\n" + DL._HEADER
++
++# Fused DSpark attn_mid: computes q_norm + act_quant (qrq) AND kv_norm + RoPE + FP8 act_quant
++# (draft_kv in BF16) in 1 dispatch, eliminating 4 unfused kernels per stage in decode_dspark_block.
++_DS_ATTN_MID_B = r"""
++    const uint b = threadgroup_position_in_grid.y;
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const device bfloat16_t* qa = qa_all + size_t(b) * QR;
++    const device bfloat16_t* kv = kv_all + size_t(b) * HD;
++    const device float* cosv = cosv_all + size_t(b) * (RD / 2u);
++    const device float* sinv = sinv_all + size_t(b) * (RD / 2u);
++    device float* qrq = qrq_all + size_t(b) * QR;
++    device bfloat16_t* dkv = dkv_all + size_t(b) * HD;
++    threadgroup float red[32], kvn[HD];
++    float sq = 0.0f;
++    for (uint d = tid; d < uint(QR); d += 1024u) { const float v = float(qa[d]); sq += v * v; }
++    sq = simd_sum(sq);
++    if (lane == 0u) red[sg] = sq;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) { float t = 0.0f; for (uint s = 0; s < 32u; ++s) t += red[s]; red[0] = t; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float rq = rsqrt_mean_eps(red[0], float(QR), eps[0]);
++    for (uint d = tid; d < uint(QR); d += 1024u) {
++        const float qb = float(bfloat16_t(float(qnw[d]) * (float(qa[d]) * rq)));
++        const float s = act_scale(max(simd_max(abs(qb)), 1e-4f));
++        qrq[d] = act_quant_value(qb, s);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    float sk = 0.0f;
++    if (tid < uint(HD)) { const float v = float(kv[tid]); sk = v * v; }
++    sk = simd_sum(sk);
++    if (lane == 0u) red[sg] = sk;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) { float t = 0.0f; for (uint s = 0; s < uint(HD / 32); ++s) t += red[s]; red[0] = t; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float rk = rsqrt_mean_eps(red[0], float(HD), eps[0]);
++    if (tid < uint(HD)) kvn[tid] = float(bfloat16_t(float(kvnw[tid]) * (float(kv[tid]) * rk)));
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid < uint(HD)) {
++        float v = kvn[tid];
++        if (tid >= uint(HD - RD)) {
++            const uint p = (tid - uint(HD - RD)) / 2u;
++            const float a = kvn[tid & ~1u], bb = kvn[tid | 1u];
++            const float cs = cosv[p], sn = sinv[p];
++            v = float(bfloat16_t((tid & 1u) ? a * sn + bb * cs : a * cs - bb * sn));
++        }
++        const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++        dkv[tid] = bfloat16_t(act_quant_value(v, s));
++    }
++"""
++
++# Fused DSpark Ring-SDPA Pass 1: reads BF16 physical ring + BF16 draft_kv directly without
++# concat or FP32 cast; bank-conflict-free TG stride (DS = D + 8), 16-key tiles, BF16->FP32
++# MMA for QK^T and pure FP32 online softmax + FP32 PV accumulation (matches FP32 SDPA to ~2e-6).
++_DS_SDPA_P1_K16 = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint hg = threadgroup_position_in_grid.x;
++    const uint blk = threadgroup_position_in_grid.y;
++    const uint qr = threadgroup_position_in_grid.z;
++    const uint l_ctx = uint(meta[0]);
++    const uint r_n = uint(meta[1]);
++    const uint l_tot = l_ctx + r_n;
++    const uint nb = uint(meta[2]);
++    const uint chunk = (l_tot + nb - 1u) / nb;
++    const uint k_start = blk * chunk;
++    const uint k_end = min(k_start + chunk, l_tot);
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++    constexpr uint DS = D + 8u;
++    threadgroup bfloat16_t qs[8 * DS];
++    threadgroup bfloat16_t kvt[16 * DS];
++    threadgroup float qk_part[8 * 128];
++    threadgroup float p_tile[128];
++    threadgroup float m_run[8], d_run[8], alpha_t[8];
++
++    const device bfloat16_t* qbase = q + (size_t(qr) * H + hg * 8u) * D;
++    for (uint i = tid; i < 8u * (D / 8u); i += 256u) {
++        const uint hh = i / (D / 8u);
++        const uint d8 = (i % (D / 8u)) * 8u;
++        *(threadgroup uint4*)(qs + hh * DS + d8) = *(const device uint4*)(qbase + hh * D + d8);
++    }
++    if (tid < 8u) { m_run[tid] = -1e30f; d_run[tid] = 0.0f; }
++
++    constexpr uint DP = D / 8u;
++    constexpr uint VT = DP / 8u;
++    simdgroup_matrix<float, 8, 8> pv[VT];
++    #pragma unroll
++    for (uint v = 0; v < VT; ++v) { pv[v].thread_elements()[0] = 0.0f; pv[v].thread_elements()[1] = 0.0f; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const float scale = scalep[0];
++    const uint d_off = sg * DP;
++    for (uint kt = k_start; kt < k_end; kt += 16u) {
++        const uint klen = min(16u, k_end - kt);
++        for (uint i = tid; i < 16u * (D / 8u); i += 256u) {
++            const uint kk = i / (D / 8u);
++            const uint d8 = (i % (D / 8u)) * 8u;
++            if (kk < klen) {
++                const uint kidx = kt + kk;
++                const device bfloat16_t* src = (kidx < l_ctx)
++                    ? (ring_k + size_t(kidx) * D + d8)
++                    : (draft_k + size_t(kidx - l_ctx) * D + d8);
++                *(threadgroup uint4*)(kvt + kk * DS + d8) = *(const device uint4*)src;
++            } else {
++                *(threadgroup uint4*)(kvt + kk * DS + d8) = uint4(0u);
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        simdgroup_matrix<float, 8, 8> sc0, sc1;
++        sc0.thread_elements()[0] = 0.0f; sc0.thread_elements()[1] = 0.0f;
++        sc1.thread_elements()[0] = 0.0f; sc1.thread_elements()[1] = 0.0f;
++        simdgroup_matrix<bfloat16_t, 8, 8> qa_m, kb0, kb1;
++        #pragma unroll
++        for (uint j = 0; j < DP; j += 8u) {
++            simdgroup_load(qa_m, qs + d_off + j, DS);
++            simdgroup_load(kb0, kvt + d_off + j, DS, ulong2(0, 0), true);
++            simdgroup_load(kb1, kvt + 8u * DS + d_off + j, DS, ulong2(0, 0), true);
++            simdgroup_multiply_accumulate(sc0, qa_m, kb0, sc0);
++            simdgroup_multiply_accumulate(sc1, qa_m, kb1, sc1);
++        }
++        qk_part[sg * 128u + fm * 16u + fn] = sc0.thread_elements()[0];
++        qk_part[sg * 128u + fm * 16u + fn + 1u] = sc0.thread_elements()[1];
++        qk_part[sg * 128u + fm * 16u + 8u + fn] = sc1.thread_elements()[0];
++        qk_part[sg * 128u + fm * 16u + 8u + fn + 1u] = sc1.thread_elements()[1];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        if (tid < 128u) {
++            const uint hh = tid / 16u, kk = tid % 16u;
++            float dot_v = 0.0f;
++            #pragma unroll
++            for (uint s = 0; s < 8u; ++s) dot_v += qk_part[s * 128u + hh * 16u + kk];
++            const float sv = (kk < klen) ? (dot_v * scale) : -INFINITY;
++            float row_m = sv;
++            row_m = max(row_m, simd_shuffle_xor(row_m, 8u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 4u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 2u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 1u));
++            const float m_old = m_run[hh];
++            const float m_new = max(m_old, row_m);
++            const float alpha = (m_old > -1e29f) ? exp(m_old - m_new) : 0.0f;
++            const float p = (kk < klen) ? exp(sv - m_new) : 0.0f;
++            p_tile[hh * 16u + kk] = p;
++            float p_sum = p;
++            p_sum += simd_shuffle_xor(p_sum, 8u);
++            p_sum += simd_shuffle_xor(p_sum, 4u);
++            p_sum += simd_shuffle_xor(p_sum, 2u);
++            p_sum += simd_shuffle_xor(p_sum, 1u);
++            if (kk == 0u) {
++                alpha_t[hh] = alpha;
++                m_run[hh] = m_new;
++                d_run[hh] = d_run[hh] * alpha + p_sum;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        const float al = alpha_t[fm];
++        simdgroup_matrix<float, 8, 8> pa0, pa1, vb;
++        simdgroup_load(pa0, p_tile, 16);
++        simdgroup_load(pa1, p_tile + 8, 16);
++        #pragma unroll
++        for (uint v = 0; v < VT; ++v) {
++            pv[v].thread_elements()[0] *= al;
++            pv[v].thread_elements()[1] *= al;
++            const uint col = d_off + v * 8u;
++            vb.thread_elements()[0] = float(kvt[fm * DS + col + fn]);
++            vb.thread_elements()[1] = float(kvt[fm * DS + col + fn + 1u]);
++            simdgroup_multiply_accumulate(pv[v], pa0, vb, pv[v]);
++            vb.thread_elements()[0] = float(kvt[(8u + fm) * DS + col + fn]);
++            vb.thread_elements()[1] = float(kvt[(8u + fm) * DS + col + fn + 1u]);
++            simdgroup_multiply_accumulate(pv[v], pa1, vb, pv[v]);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++
++    #pragma unroll
++    for (uint v = 0; v < VT; ++v) {
++        const size_t o = ((size_t(qr) * H + hg * 8u + fm) * nb + blk) * D + d_off + v * 8u + fn;
++        PV[o] = pv[v].thread_elements()[0];
++        PV[o + 1u] = pv[v].thread_elements()[1];
++    }
++    if (tid < 8u) {
++        const size_t bidx = (size_t(qr) * H + hg * 8u + tid) * nb + blk;
++        BMAX[bidx] = m_run[tid];
++        DEN[bidx] = d_run[tid];
++    }
++"""
++
++# Fused DSpark Ring-SDPA Pass 2: online block merge + learned FP32 attn_sink + BF16 rounding
++# + inverse RoPE + exact Flash-1017 pre_woa FP8 act_quant.
++_DS_SDPA_P2_MERGE = r"""
++    const uint lane = thread_index_in_simdgroup;
++    const uint grp = threadgroup_position_in_grid.x * 8u + simdgroup_index_in_threadgroup;
++    if (grp * 32u >= uint(H * D)) return;
++    const uint qr = threadgroup_position_in_grid.y;
++    const uint nb = uint(meta[2]);
++    const uint idx = grp * 32u + lane, head = idx / D, d = idx % D;
++    const size_t hbase = (size_t(qr) * H + head) * nb;
++    float m = -1e30f, den = 0.0f, acc = 0.0f;
++    for (uint b = 0; b < nb; ++b) {
++        const float bm = BMAX[hbase + b];
++        if (bm <= -1e29f) continue;
++        const float mb = max(m, bm);
++        const float corr = (m > -1e29f) ? exp(m - mb) : 0.0f;
++        const float corr_b = exp(bm - mb);
++        den = den * corr + DEN[hbase + b] * corr_b;
++        acc = acc * corr + PV[(hbase + b) * D + d] * corr_b;
++        m = mb;
++    }
++    den += exp(sink[head] - m);
++    float v = float(bfloat16_t(acc / den));
++    const float partner = simd_shuffle_xor(v, 1u);
++    if (d >= uint(D - RD)) {
++        const uint p = (d - uint(D - RD)) / 2u;
++        const float cs = cosv[qr * (RD / 2u) + p], sn = -sinv[qr * (RD / 2u) + p];
++        const float a = (lane & 1u) ? partner : v, b = (lane & 1u) ? v : partner;
++        v = float(bfloat16_t((lane & 1u) ? a * sn + b * cs : a * cs - b * sn));
++    }
++    const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++    oq[size_t(qr) * (H * D) + idx] = act_quant_value(v, s);
++"""
++
++# Fused 3-stage DSpark context append kernels: act_quant -> main_proj(KS=4) -> main_norm+quant
++# -> 3-stage wkv(KS=4) -> 3-stage kv_norm+rope+quant -> 3-stage functional circular ring update.
++_DS_ACT_QUANT_F32 = r"""
++    const uint lane = thread_index_in_simdgroup;
++    const uint grp = threadgroup_position_in_grid.x * 8u + simdgroup_index_in_threadgroup;
++    const uint ngrp = uint(nbp[0]) * uint(K_GRP);
++    if (grp >= ngrp) return;
++    const size_t idx = size_t(grp) * 32u + lane;
++    const float v = float(x[idx]);
++    const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++    xq[idx] = act_quant_value(v, s);
++"""
++
++_DS_MAIN_PROJ_MMA = r"""
++    threadgroup float red[KS * 64], tile[64];
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup, tid = thread_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    const int nb = nbp[0];
++    fp8_mma8<K, KS>(w, sc, r0, xq, uint(K), lane, sg, nb, red, tile);
++    for (uint i = tid; i < uint(8 * nb); i += uint(KS * 32)) {
++        const uint r = i % 8u, b = i / 8u;
++        y[size_t(b) * N + r0 + r] = bfloat16_t(tile[r * 8u + b]);
++    }
++"""
++
++_DS_RMSNORM_QUANT = r"""
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint b = threadgroup_position_in_grid.y;
++    threadgroup float red[32];
++    const device bfloat16_t* xb = x + size_t(b) * DIM;
++    float sq = 0.0f;
++    for (uint d = tid; d < uint(DIM); d += 1024u) { const float v = float(xb[d]); sq += v * v; }
++    sq = simd_sum(sq);
++    if (lane == 0u) red[sg] = sq;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) { float t = 0.0f; for (uint s = 0; s < 32u; ++s) t += red[s]; red[0] = t; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float r = rsqrt_mean_eps(red[0], float(DIM), eps[0]);
++    for (uint d = tid; d < uint(DIM); d += 1024u) {
++        const float v = float(bfloat16_t(float(nw[d]) * (float(xb[d]) * r)));
++        const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++        xq[size_t(b) * DIM + d] = act_quant_value(v, s);
++    }
++"""
++
++_DS_WKV_3STAGE_MMA = r"""
++    threadgroup float red[KS * 64], tile[64];
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup, tid = thread_index_in_threadgroup;
++    const uint tg = threadgroup_position_in_grid.x;
++    const uint tiles_per = uint(HD / 8);
++    const uint st = tg / tiles_per;
++    const uint r0 = (tg % tiles_per) * 8u;
++    const int nb = nbp[0];
++    const device uint* w = (st == 0u) ? w0 : (st == 1u ? w1 : w2);
++    const device uchar* sc = (st == 0u) ? s0 : (st == 1u ? s1 : s2);
++    fp8_mma8<DIM, KS>(w, sc, r0, xq, uint(DIM), lane, sg, nb, red, tile);
++    for (uint i = tid; i < uint(8 * nb); i += uint(KS * 32)) {
++        const uint r = i % 8u, b = i / 8u;
++        out_kv[(size_t(st) * nb + b) * HD + r0 + r] = bfloat16_t(tile[r * 8u + b]);
++    }
++"""
++
++_DS_KV_NORM_ROPE_QUANT_3 = r"""
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint b = threadgroup_position_in_grid.y;
++    const uint st = threadgroup_position_in_grid.z;
++    const uint nb = uint(nbp[0]);
++    threadgroup float red[32], kvn[HD];
++    const device bfloat16_t* kv = in_kv + (size_t(st) * nb + b) * HD;
++    const device bfloat16_t* nw = (st == 0u) ? nw0 : (st == 1u ? nw1 : nw2);
++    const float v0 = float(kv[tid]);
++    float sk = simd_sum(v0 * v0);
++    if (lane == 0u) red[sg] = sk;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) { float t = 0.0f; for (uint s = 0; s < uint(HD / 32); ++s) t += red[s]; red[0] = t; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float rk = rsqrt_mean_eps(red[0], float(HD), eps[0]);
++    kvn[tid] = float(bfloat16_t(float(nw[tid]) * (v0 * rk)));
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    float v = kvn[tid];
++    if (tid >= uint(HD - RD)) {
++        const uint p = (tid - uint(HD - RD)) / 2u;
++        const float a = kvn[tid & ~1u], bb = kvn[tid | 1u];
++        const float cs = cosv[b * (RD / 2u) + p], sn = sinv[b * (RD / 2u) + p];
++        v = float(bfloat16_t((tid & 1u) ? a * sn + bb * cs : a * cs - bb * sn));
++    }
++    const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++    out_kv[(size_t(st) * nb + b) * HD + tid] = bfloat16_t(act_quant_value(v, s));
++"""
++
++_DS_RING_UPDATE_3STAGE = r"""
++    const uint g = thread_position_in_grid.x;
++    constexpr uint VEC_PER_ROW = D / 8u;
++    constexpr uint TOTAL_VECS = MAX_SZ * VEC_PER_ROW;
++    const uint base_v = g * 4u;
++    if (base_v >= TOTAL_VECS) return;
++    const uint old_off = uint(meta[0]);
++    const uint r_n = uint(meta[1]);
++    const uint off_mod = old_off % uint(MAX_SZ);
++    #pragma unroll
++    for (uint i = 0; i < 4u; ++i) {
++        const uint vi = base_v + i;
++        const uint row = vi / VEC_PER_ROW;
++        const uint d8 = (vi % VEC_PER_ROW) * 8u;
++        const uint delta = (row + uint(MAX_SZ) - off_mod) % uint(MAX_SZ);
++        const bool is_new = delta < r_n;
++        const size_t roff = size_t(row) * D + d8;
++        const size_t noff = size_t(delta) * D + d8;
++        *(device uint4*)(o0 + roff) = *(const device uint4*)(is_new ? (n_all + noff) : (r0 + roff));
++        *(device uint4*)(o1 + roff) = *(const device uint4*)(is_new ? (n_all + size_t(r_n) * D + noff) : (r1 + roff));
++        *(device uint4*)(o2 + roff) = *(const device uint4*)(is_new ? (n_all + size_t(2u * r_n) * D + noff) : (r2 + roff));
++    }
++"""
++
++
++@cache
++def _dspark_kernels():
++    attn_mid = mx.fast.metal_kernel(
++        name="v41_dspark_attn_mid_b",
++        input_names=["qa_all", "kv_all", "qnw", "kvnw", "cosv_all", "sinv_all", "eps"],
++        output_names=["qrq_all", "dkv_all"],
++        source=_DS_ATTN_MID_B,
++        header=_DSPARK_METAL_HDR,
++    )
++    sdpa_p1 = mx.fast.metal_kernel(
++        name="v41_dspark_sdpa_p1",
++        input_names=["q", "ring_k", "draft_k", "meta", "scalep"],
++        output_names=["PV", "BMAX", "DEN"],
++        source=_DS_SDPA_P1_K16,
++        header=_DSPARK_METAL_HDR,
++    )
++    sdpa_p2 = mx.fast.metal_kernel(
++        name="v41_dspark_sdpa_p2",
++        input_names=["PV", "BMAX", "DEN", "sink", "meta", "cosv", "sinv"],
++        output_names=["oq"],
++        source=_DS_SDPA_P2_MERGE,
++        header=_DSPARK_METAL_HDR,
++    )
++    return attn_mid, sdpa_p1, sdpa_p2
++
++
++@cache
++def _dspark_append_kernels():
++    aq = mx.fast.metal_kernel(
++        name="v41_dspark_act_quant_f32",
++        input_names=["x", "nbp"],
++        output_names=["xq"],
++        source=_DS_ACT_QUANT_F32,
++        header=_DSPARK_METAL_HDR,
++    )
++    mp = mx.fast.metal_kernel(
++        name="v41_dspark_main_proj_mma",
++        input_names=["xq", "w", "sc", "nbp"],
++        output_names=["y"],
++        source=_DS_MAIN_PROJ_MMA,
++        header=_DSPARK_METAL_HDR,
++    )
++    rnq = mx.fast.metal_kernel(
++        name="v41_dspark_rmsnorm_quant",
++        input_names=["x", "nw", "eps"],
++        output_names=["xq"],
++        source=_DS_RMSNORM_QUANT,
++        header=_DSPARK_METAL_HDR,
++    )
++    wkv3 = mx.fast.metal_kernel(
++        name="v41_dspark_wkv_3stage_mma",
++        input_names=["xq", "w0", "s0", "w1", "s1", "w2", "s2", "nbp"],
++        output_names=["out_kv"],
++        source=_DS_WKV_3STAGE_MMA,
++        header=_DSPARK_METAL_HDR,
++    )
++    knrq3 = mx.fast.metal_kernel(
++        name="v41_dspark_kv_norm_rope_quant_3",
++        input_names=["in_kv", "nw0", "nw1", "nw2", "cosv", "sinv", "eps", "nbp"],
++        output_names=["out_kv"],
++        source=_DS_KV_NORM_ROPE_QUANT_3,
++        header=_DSPARK_METAL_HDR,
++    )
++    ring3 = mx.fast.metal_kernel(
++        name="v41_dspark_ring_update_3",
++        input_names=["r0", "r1", "r2", "n_all", "meta"],
++        output_names=["o0", "o1", "o2"],
++        source=_DS_RING_UPDATE_3STAGE,
++        header="#include <metal_stdlib>\nusing namespace metal;\n",
++    )
++    return aq, mp, rnq, wkv3, knrq3, ring3
++
++
++@cache
++def _dummy_bf16():
++    a = mx.zeros((8,), mx.bfloat16)
++    mx.eval(a)
++    return a
++
++
++def append_context_fused(stages, main_hidden, cache, c):
++    """Fused 3-stage DSpark context append + functional uint4 circular ring update.
++
++    Returns True when executed, False to let caller use the generic fallback path.
++    """
++    if (
++        mx.default_device() == mx.cpu
++        or len(stages) != 3
++        or len(cache) != 3
++        or main_hidden.ndim != 3
++        or main_hidden.shape[0] != 1
++        or not (1 <= main_hidden.shape[1] <= 16)
++        or main_hidden.dtype != mx.bfloat16
++        or len({item.offset for item in cache}) != 1
++        or c.dim % 128 != 0
++        or main_hidden.shape[2] % 128 != 0
++        or c.head_dim > 1024
++        or c.head_dim % 32 != 0
++        or c.rope_head_dim % 2 != 0
++    ):
++        return False
++    first = stages[0]
++    if (
++        DM.weight_format(first.main_proj) != DM.MXFP8
++        or first.main_norm.weight.dtype != mx.bfloat16
++        or not all(
++            DM.weight_format(st.attn.wkv) == DM.MXFP8
++            and st.attn.kv_norm.weight.dtype == mx.bfloat16
++            for st in stages
++        )
++    ):
++        return False
++    r_n = int(main_hidden.shape[1])
++    if r_n > 8:
++        for off in range(0, r_n, 8):
++            if not append_context_fused(stages, main_hidden[:, off : off + 8], cache, c):
++                return False
++        return True
++    k_in = int(main_hidden.shape[2])
++    start = int(cache[0].offset)
++    dim, hd, rd = c.dim, c.head_dim, c.rope_head_dim
++    aq, mp, rnq, wkv3, knrq3, ring3 = _dspark_append_kernels()
++    nbp = DM._const_i32((r_n,) * 8)
++    eps = DM._const((c.norm_eps,))
++    k_grp = k_in // 32
++    ngrp = r_n * k_grp
++    xq_in = aq(
++        inputs=[main_hidden.reshape(-1), nbp],
++        template=[("K_GRP", k_grp)],
++        grid=(((ngrp + 7) // 8) * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(r_n * k_in,)],
++        output_dtypes=[mx.float32],
++    )[0]
++    ks_mp = 4
++    proj = mp(
++        inputs=[xq_in, first.main_proj.weight, first.main_proj.scales, nbp],
++        template=[("N", dim), ("K", k_in), ("KS", ks_mp)],
++        grid=((dim // 8) * ks_mp * 32, 1, 1),
++        threadgroup=(ks_mp * 32, 1, 1),
++        output_shapes=[(r_n * dim,)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++    xq_p = rnq(
++        inputs=[proj, first.main_norm.weight, eps],
++        template=[("DIM", dim)],
++        grid=(1024, r_n, 1),
++        threadgroup=(1024, 1, 1),
++        output_shapes=[(r_n * dim,)],
++        output_dtypes=[mx.float32],
++    )[0]
++    ks_wkv = 4
++    kv3 = wkv3(
++        inputs=[
++            xq_p,
++            stages[0].attn.wkv.weight, stages[0].attn.wkv.scales,
++            stages[1].attn.wkv.weight, stages[1].attn.wkv.scales,
++            stages[2].attn.wkv.weight, stages[2].attn.wkv.scales,
++            nbp,
++        ],
++        template=[("DIM", dim), ("HD", hd), ("KS", ks_wkv)],
++        grid=(3 * (hd // 8) * ks_wkv * 32, 1, 1),
++        threadgroup=(ks_wkv * 32, 1, 1),
++        output_shapes=[(3 * r_n * hd,)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++    cos, sin = DF._cos_sin_nb(c, False, range(start, start + r_n))
++    kv3q = knrq3(
++        inputs=[
++            kv3,
++            stages[0].attn.kv_norm.weight,
++            stages[1].attn.kv_norm.weight,
++            stages[2].attn.kv_norm.weight,
++            cos.reshape(-1),
++            sin.reshape(-1),
++            eps,
++            nbp,
++        ],
++        template=[("HD", hd), ("RD", rd)],
++        grid=(hd, r_n, 3),
++        threadgroup=(hd, 1, 1),
++        output_shapes=[(3 * r_n * hd,)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++    max_sz = int(cache[0].max_size)
++    full_rings = (
++        all(
++            item.keys is not None
++            and item.keys.dtype == mx.bfloat16
++            and item.keys.shape == (1, 1, max_sz, hd)
++            and item.max_size == max_sz
++            and item.offset >= max_sz
++            for item in cache
++        )
++        and r_n <= max_sz
++        and (max_sz * (hd // 8)) % 4 == 0
++    )
++    if full_rings:
++        meta = mx.array([start, r_n, 0, 0, 0, 0, 0, 0], mx.int32)
++        total_thr = (max_sz * (hd // 8) + 3) // 4
++        o0, o1, o2 = ring3(
++            inputs=[
++                cache[0].keys.reshape(-1),
++                cache[1].keys.reshape(-1),
++                cache[2].keys.reshape(-1),
++                kv3q,
++                meta,
++            ],
++            template=[("MAX_SZ", max_sz), ("D", hd)],
++            grid=(((total_thr + 255) // 256) * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(1, 1, max_sz, hd)] * 3,
++            output_dtypes=[mx.bfloat16] * 3,
++        )
++        for item, new_ring in zip(cache, (o0, o1, o2)):
++            item.keys = new_ring
++            item.offset = start + r_n
++    else:
++        kv_stages = kv3q.reshape(3, 1, 1, r_n, hd)
++        for i, item in enumerate(cache):
++            item.append(kv_stages[i])
++    return True
+ 
+ 
+ class DSparkAttention(Attention):
+@@ -73,18 +645,12 @@
+         self.head = nn.Linear(c.dspark_markov_rank, c.vocab_size, bias=False)
+ 
+     def __call__(self, ids, bias=None):
+-        embedding = self.embed(ids)
+-        return (
+-            markov_project_logits(embedding, self.head.weight, bias=bias),
+-            embedding,
++        return markov_project_from_token(
++            ids, self.embed.weight, self.head.weight, bias=bias
+         )
+ 
+     def argmax(self, ids, bias):
+-        embedding = self.embed(ids)
+-        return (
+-            markov_argmax(embedding, self.head.weight, bias),
+-            embedding,
+-        )
++        return markov_argmax_from_token(ids, self.embed.weight, self.head.weight, bias)
+ 
+ 
+ class ConfidenceHead(nn.Module):
+@@ -113,32 +679,98 @@
+     qa, kv_in = DF.gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=True)
+     pos_range = range(cache.offset, cache.offset + r_n)
+     cos, sin = DF._cos_sin_nb(c, False, pos_range)
+-    _, qrq, _ = DF.attn_mid_nb(att, qa, kv_in, cos, sin, c)
+-    q = DF.wqb_rope_nb(att, qrq, cos, sin, c, True).reshape(1, r_n, c.n_heads, c.head_dim)
+-    draft_kv = quantize_activation(
+-        rope(att.kv_norm(kv_in.reshape(1, r_n, -1)), pos_range, c, False)
+-    )
+-    kv = mx.concatenate([cache.keys[:, 0], draft_kv], axis=1)
+-    sdpa = mx.fast.scaled_dot_product_attention(
+-        q.astype(mx.float32).transpose(0, 2, 1, 3),
+-        kv[:, None].astype(mx.float32),
+-        kv[:, None].astype(mx.float32),
+-        scale=c.head_dim**-0.5,
+-        sinks=att.attn_sink.astype(mx.float32),
+-    )
+-    oq = (
+-        rope(
+-            sdpa.astype(q.dtype),
+-            pos_range,
+-            c,
+-            False,
+-            inverse=True,
+-            quantize=True,
+-            heads_major=True,
+-        )
+-        .reshape(r_n, c.n_heads * c.head_dim)
+-        .astype(mx.float32)
+-    )
++    use_fused_sdpa = (
++        mx.default_device() != mx.cpu
++        and c.n_heads % 8 == 0
++        and c.head_dim <= 1024
++        and c.head_dim % 64 == 0
++        and c.q_lora_rank % 32 == 0
++        and c.rope_head_dim % 2 == 0
++        and (cache.keys is None or cache.keys.dtype == mx.bfloat16)
++    )
++    if use_fused_sdpa:
++        attn_mid_k, sdpa_p1, sdpa_p2 = _dspark_kernels()
++        qrq, draft_kv = attn_mid_k(
++            inputs=[
++                qa.reshape(-1),
++                kv_in.reshape(-1),
++                att.q_norm.weight,
++                att.kv_norm.weight,
++                cos.reshape(-1),
++                sin.reshape(-1),
++                DM._const((c.norm_eps,)),
++            ],
++            template=[("QR", c.q_lora_rank), ("HD", c.head_dim), ("RD", c.rope_head_dim)],
++            grid=(1024, r_n, 1),
++            threadgroup=(1024, 1, 1),
++            output_shapes=[(r_n, c.q_lora_rank), (1, r_n, c.head_dim)],
++            output_dtypes=[mx.float32, mx.bfloat16],
++        )
++        q = DF.wqb_rope_nb(att, qrq, cos, sin, c, True).reshape(1, r_n, c.n_heads, c.head_dim)
++        l_ctx = 0 if cache.keys is None else int(cache.keys.shape[2])
++        ring_in = _dummy_bf16() if l_ctx == 0 else cache.keys.reshape(-1)
++        l_tot = l_ctx + r_n
++        nb_splits = 1 if l_tot < 64 else (4 if l_tot <= 256 else min(16, (l_tot + 63) // 64))
++        meta = (
++            DM._const_i32((l_ctx, r_n, nb_splits, 0, 0, 0, 0, 0))
++            if l_ctx == c.window_size
++            else mx.array([l_ctx, r_n, nb_splits, 0, 0, 0, 0, 0], mx.int32)
++        )
++        pv, bmax, den = sdpa_p1(
++            inputs=[q.reshape(-1), ring_in, draft_kv.reshape(-1), meta, DM._const((c.head_dim**-0.5,))],
++            template=[("H", c.n_heads), ("D", c.head_dim)],
++            grid=((c.n_heads // 8) * 256, nb_splits, r_n),
++            threadgroup=(256, 1, 1),
++            output_shapes=[
++                (r_n * c.n_heads * nb_splits * c.head_dim,),
++                (r_n * c.n_heads * nb_splits,),
++                (r_n * c.n_heads * nb_splits,),
++            ],
++            output_dtypes=[mx.float32, mx.float32, mx.float32],
++        )
++        oq = sdpa_p2(
++            inputs=[
++                pv,
++                bmax,
++                den,
++                att.attn_sink.astype(mx.float32),
++                meta,
++                cos.reshape(-1),
++                sin.reshape(-1),
++            ],
++            template=[("H", c.n_heads), ("D", c.head_dim), ("RD", c.rope_head_dim)],
++            grid=(((c.n_heads * c.head_dim // 32 + 7) // 8) * 256, r_n, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(r_n * c.n_heads * c.head_dim,)],
++            output_dtypes=[mx.float32],
++        )[0].reshape(r_n, c.n_heads * c.head_dim)
++    else:
++        _, qrq, _ = DF.attn_mid_nb(att, qa, kv_in, cos, sin, c)
++        q = DF.wqb_rope_nb(att, qrq, cos, sin, c, True).reshape(1, r_n, c.n_heads, c.head_dim)
++        draft_kv = quantize_activation(
++            rope(att.kv_norm(kv_in.reshape(1, r_n, -1)), pos_range, c, False)
++        )
++        kv = mx.concatenate([cache.keys[:, 0], draft_kv], axis=1)
++        sdpa = mx.fast.scaled_dot_product_attention(
++            q.astype(mx.float32).transpose(0, 2, 1, 3),
++            kv[:, None].astype(mx.float32),
++            kv[:, None].astype(mx.float32),
++            scale=c.head_dim**-0.5,
++            sinks=att.attn_sink.astype(mx.float32),
++        )
++        oq = (
++            rope(
++                sdpa.astype(q.dtype),
++                pos_range,
++                c,
++                False,
++                inverse=True,
++                quantize=True,
++                heads_major=True,
++            )
++            .reshape(r_n, c.n_heads * c.head_dim)
++            .astype(mx.float32)
++        )
+     yq = DF.woa_nb(att, oq, c, True)
+     a = DF.gemv_fp8_nb(yq, att.wo_b, mma=True)[0]
+     coef_f, x2, _, h2 = DF.mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -2,6 +2,7 @@
+ """DSpark integration with oMLX's shared speculative acceptance loop."""
+ 
+ import mlx.core as mx
++import numpy as np
+ 
+ from . import growth
+ 
+@@ -96,6 +97,11 @@
+         return self.make_dspark_cache()
+ 
+     def dspark_append_context(self, main_hidden, cache, *, start_offset=None):
++        if start_offset is None:
++            from .dspark import append_context_fused
++
++            if append_context_fused(self.mtp, main_hidden, cache, self._config):
++                return
+         first = self.mtp[0]
+         from . import decode_fused as DF
+         from .quantization import quantize_activation
+@@ -141,6 +147,10 @@
+         if logits_keep:
+             logits, states = logits[:, -logits_keep:], states[:, -logits_keep:]
+         return (logits, states) if return_hidden else logits
++
++    # DSpark reads only committed target hidden rows and its own ring caches, never the
++    # backbone prompt_cache, so batch_generator can dispatch DSpark before cache rollback.
++    mtp_forward._omlx_head_cache_only = True
+ 
+     def mtp_take_primed(self, cache, main_token):
+         from ..mlx_lm_mtp.deepseek_v4_dspark import take_primed
+@@ -182,7 +192,11 @@
+         end = before + count
+         history = None
+         if self._hasher is not None:
+-            _, history = self._hasher(inputs[:, :count], snapshots[0][0][6])
++            # Slice on the already-materialized numpy view rather than creating a lazy MLX
++            # slice, which would serialize behind async DSpark work launched before rollback.
++            _, history = self._hasher(
++                np.asarray(inputs, dtype=np.int64)[:, :count], snapshots[0][0][6]
++            )
+         for i, (item, snapshot, state) in enumerate(
+             zip(cache, snapshots, verify_states)
+         ):
+@@ -206,7 +220,7 @@
+                 item[6] = mx.array(history, mx.int64)
+             item.left_padding, item.lengths = padding, lengths
+             item.advance(count)
+-        mx.eval([item.state for item in cache])
++        mx.async_eval([item.state for item in cache])
+         return True
+ 
+     def __call__(
