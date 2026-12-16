@@ -27,11 +27,16 @@ def _extract_all_overlays(root: Path) -> None:
 
 def test_prefill_attn_act_fused_overlay_receipt_and_chain(tmp_path):
     assert 'prefill-attn-act-fused' in OVERLAYS
-    assert (
-        OVERLAYS.index('prefill-attn-act-fused')
-        == OVERLAYS.index('target-proj-bfx-fused') + 1
-    )
-    _extract_all_overlays(tmp_path)
+    idx = OVERLAYS.index('prefill-attn-act-fused')
+    assert idx == OVERLAYS.index('target-proj-bfx-fused') + 1
+    with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
+        archive.extractall(tmp_path, filter='data')
+    for label in OVERLAYS[: idx + 1]:
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(SOURCES / f'{label}.patch')],
+            cwd=tmp_path,
+            check=True,
+        )
     receipt = json.loads((SOURCES / 'prefill-attn-act-fused.json').read_text())
     assert _sha256(SOURCES / 'prefill-attn-act-fused.patch') == receipt['patch_sha256']
     for rel, entry in receipt['files'].items():

@@ -25,7 +25,8 @@ OVERLAYS = ('compressed-growth', 'bit-exact-kernels', 'template-reuse', 'context
             'head-weight-once', 'head-wide-rows', 'dspark-confidence-cut', 'decode-fused',
             'wide-verify-copy', 'prefill-fused', 'holistic-dspark-decode', 'decode-moe-dedup',
             'dspark-head-fused', 'target-attn-fused', 'target-proj-bfx-fused',
-            'prefill-attn-act-fused')
+            'prefill-attn-act-fused', 'dspark-cost-scheduler', 'dspark-suffix-graft',
+            'dspark-markov-tree', 'dspark-ragged-batch')
 
 
 def apply_mtp_patches(source):

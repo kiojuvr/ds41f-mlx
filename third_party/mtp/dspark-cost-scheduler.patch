@@ -1,0 +1,106 @@
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -61,6 +61,7 @@
+         *,
+         confidence_threshold=None,
+         confidence_min_depth=1,
++        confidence_cost_curve=None,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -75,6 +76,17 @@
+             None if confidence_threshold is None else float(confidence_threshold)
+         )
+         self._omlx_dspark_confidence_min_depth = max(0, int(confidence_min_depth))
++        if confidence_cost_curve is None:
++            self._omlx_dspark_confidence_cost_curve = None
++            self._omlx_dspark_confidence_cost_arr = None
++        else:
++            import math
++
++            curve = tuple(float(v) for v in confidence_cost_curve)
++            if len(curve) < 2 or not all(v > 0.0 and math.isfinite(v) for v in curve):
++                raise ValueError("confidence_cost_curve requires >=2 finite positive costs")
++            self._omlx_dspark_confidence_cost_curve = curve
++            self._omlx_dspark_confidence_cost_arr = mx.array(curve, dtype=mx.float32)
+         # One-token decode then runs the MMA-tile kernels of verify blocks (decode_fused),
+         # so verified drafts match single-token decode bit-for-bit while avoiding NB=5..8
+         # rows_nb register pressure on wo_a and shared experts.
+@@ -89,7 +101,10 @@
+         )
+ 
+     def make_mtp_depth_controller(self, depth):
+-        if getattr(self, "_omlx_dspark_confidence_threshold", None) is not None:
++        if (
++            getattr(self, "_omlx_dspark_confidence_cost_curve", None) is not None
++            or getattr(self, "_omlx_dspark_confidence_threshold", None) is not None
++        ):
+             return ConfidenceDepthController(depth)
+         return AcceptanceDepthController(depth)
+ 
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -2936,8 +2936,15 @@
+     state.hist_offset += n
+ 
+     conf_thr = getattr(host, "_omlx_dspark_confidence_threshold", None)
++    conf_cost = getattr(host, "_omlx_dspark_confidence_cost_curve", None)
+     conf_fn = getattr(host, "dspark_confidence", None)
+-    use_conf = conf_thr is not None and depth > 1 and callable(conf_fn)
++    use_conf = (
++        callable(conf_fn)
++        and (
++            (conf_cost is not None and len(conf_cost) >= 2 and depth >= 1)
++            or (conf_thr is not None and depth > 1)
++        )
++    )
+ 
+     sampler = _resolve_sampler(gen_batch)
+     procs = _proc_list(gen_batch)
+@@ -3001,11 +3008,41 @@
+             min_k = max(
+                 0, min(depth, int(getattr(host, "_omlx_dspark_confidence_min_depth", 1)))
+             )
+-            keep = (mx.sigmoid(conf_logits[0]) >= float(conf_thr)).astype(mx.int32)
+-            cut_k = mx.cumprod(keep).sum()
+-            if min_k > 0:
+-                cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
+-            state.draft_cut_k = cut_k
++            probs = mx.sigmoid(conf_logits[0].astype(mx.float32))
++            if conf_cost is not None and len(conf_cost) >= 2:
++                # Cost-aware expected-tokens / cycle-ms scheduler:
++                #   surv[j] = prod_{i=0..j} p_i
++                #   exp_toks[k] = 1 + sum_{j=0..k-1} surv[j]   (k = 0..depth)
++                #   cut_k = argmax_{k in [min_k..depth]} (exp_toks[k] / cost[k])
++                # Uses strictly static hardware cost constants (never wall-clock
++                # feedback) so greedy output and 283-slot checkpoints stay bit-exact.
++                surv = mx.cumprod(probs)
++                exp_toks = mx.concatenate(
++                    [mx.ones((1,), dtype=mx.float32), 1.0 + mx.cumsum(surv)]
++                )
++                cost_arr = getattr(host, "_omlx_dspark_confidence_cost_arr", None)
++                if cost_arr is None or int(cost_arr.shape[0]) <= depth:
++                    vals = [float(v) for v in conf_cost]
++                    step = max(1e-3, vals[-1] - vals[-2])
++                    while len(vals) <= depth:
++                        vals.append(vals[-1] + step)
++                    cost_arr = mx.array(vals[: depth + 1], dtype=mx.float32)
++                else:
++                    cost_arr = cost_arr[: depth + 1]
++                scores = exp_toks / cost_arr
++                if min_k > 0:
++                    cut_k = mx.argmax(scores[min_k:]).astype(mx.int32) + mx.array(
++                        min_k, dtype=mx.int32
++                    )
++                else:
++                    cut_k = mx.argmax(scores).astype(mx.int32)
++                state.draft_cut_k = cut_k
++            elif conf_thr is not None:
++                keep = (probs >= float(conf_thr)).astype(mx.int32)
++                cut_k = mx.cumprod(keep).sum()
++                if min_k > 0:
++                    cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
++                state.draft_cut_k = cut_k
+     if state.draft_cut_k is not None:
+         mx.async_eval(state.drafts, state.draft_cut_k)
+     else:

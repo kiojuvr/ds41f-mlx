@@ -1,0 +1,28 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-suffix-graft",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused, target-attn-fused, target-proj-bfx-fused, prefill-attn-act-fused and dspark-cost-scheduler",
+  "scope": "Hybrid DSpark + consumed-frontier suffix grafting beyond dspark_block_size=5 (greedy, processor-free): when cost-aware DP selects full depth (cut_k == full_k) and cumulative survival S_5 >= 0.45, query ContextCopy trigram index using [..., anchor, d1..d5] with strict min_match=7 (graft up to +2 tokens for 7..9 match staying in R<=8 mma8, or up to +10 tokens for >=10 match up to R<=16 mma16) and adaptive 2-miss/8-cycle backoff, preserving consumed-frontier authority, image_token_id exclusion, and 100% bit-exact greedy/283-slot invariance.",
+  "patch_sha256": "64455eb46d4b2c4394a58147d52174e64a57ccfe8d79564c721591206ac12e6a",
+  "files": {
+    "omlx/patches/mlx_lm_mtp/context_copy.py": {
+      "before": "66023793abdb3cd6f156a2b8c771dd3efa8b7b1228661390608aad03cb948462",
+      "after": "53bcdbb424a07acb4a2f0b49f8b8b71c42b69bc4cb25d3942fea858c7c7f8afe"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "d9ab5339f6a45b9961da81b51dc00852244bfa5d88fdee9304b02ecb3a10adbf",
+      "after": "ca8d9f31fce905ff7a0f6b0aa83488058cb54397a7c144b0d191173bbab03b2a"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "0b6e06e2dc320ff21214da58de2529ee26b888250ed7964a94517eaa0f96ddc5",
+      "after": "d84f04281f128482f2b5bc3b906abf7fe6e8fbcae6cfa3fcbdc49405e24f6422"
+    }
+  },
+  "retained": [
+    "ContextCopy.propose() and propose_wide() behavior unchanged",
+    "Graft lookup is strictly read-only over consumed frontier [0, len(ids)) and never crosses image_token_id",
+    "Disabled by default in configure_mtp(suffix_graft=False); enabled cleanly via mtp_lifecycle.DSPARK_SUFFIX_GRAFT",
+    "Stochastic and logits-processor paths bypass grafting cleanly",
+    "100% R=1..16 bit-exact greedy invariance and 283-slot checkpoint equivalence preserved"
+  ]
+}

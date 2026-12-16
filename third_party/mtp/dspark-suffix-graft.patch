@@ -1,0 +1,231 @@
+--- a/omlx/patches/mlx_lm_mtp/context_copy.py
++++ b/omlx/patches/mlx_lm_mtp/context_copy.py
+@@ -31,6 +31,7 @@
+         self.image_token_id = image_token_id
+         self.misses = self.quiet = 0
+         self.wide = False
++        self.graft_misses = self.graft_quiet = 0
+ 
+     def _eligible(self, tokens):
+         return self.image_token_id is None or self.image_token_id not in tokens
+@@ -170,6 +171,80 @@
+             return []
+         return self.ids[best_end + 1:best_end + 1 + take]
+ 
++    def propose_graft(
++        self,
++        anchor,
++        drafts,
++        *,
++        room,
++        min_match=7,
++        long_match=10,
++        max_short=2,
++        max_long=10,
++    ):
++        """Query consumed-frontier history using [..., anchor, *drafts] tail.
++
++        Extends a high-confidence DSpark block beyond dspark_block_size without
++        reading past the consumed frontier len(self.ids) or across image_token_id.
++        """
++        if self.graft_quiet:
++            self.graft_quiet -= 1
++            return []
++        max_take = min(int(room), int(max_long))
++        if max_take < 1 or not self.ids or len(drafts) < 3:
++            return []
++        tail_keep = max(0, _CAP - 1 - len(drafts))
++        prefix = self.ids[-tail_keep:] if tail_keep else []
++        query = prefix + [int(anchor)] + [int(t) for t in drafts]
++        if self.image_token_id is not None and self.image_token_id in query:
++            query = query[len(query) - 1 - query[::-1].index(self.image_token_id) + 1:]
++        if len(query) < int(min_match):
++            return []
++        key = _key(*query[-3:])
++        candidates = self.recent.get(key, ())[-_CANDIDATES:][::-1]
++        if len(candidates) < _CANDIDATES and len(self.keys) > 0:
++            lo = int(np.searchsorted(self.keys, key, 'left'))
++            hi = int(np.searchsorted(self.keys, key, 'right'))
++            lo = max(lo, hi - (_CANDIDATES - len(candidates)))
++            candidates = list(candidates) + self.ends[lo:hi][::-1].tolist()
++        best_end, best_len, best_avail = -1, 0, 0
++        n_ids = len(self.ids)
++        for end in candidates[:_CANDIDATES]:
++            avail = min(n_ids - (end + 1), max_take)
++            if avail < 1:
++                continue
++            if self.image_token_id is not None:
++                span = self.ids[end + 1:end + 1 + avail]
++                if self.image_token_id in span:
++                    avail = span.index(self.image_token_id)
++                    if avail < 1:
++                        continue
++            length = 3
++            limit = min(len(query), end + 1, _CAP)
++            while length < limit:
++                token = self.ids[end - length]
++                if token == self.image_token_id or token != query[-1 - length]:
++                    break
++                length += 1
++            if length < int(min_match):
++                continue
++            cap_for_cand = min(avail, int(max_long if length >= int(long_match) else max_short))
++            if length > best_len or (length == best_len and cap_for_cand > best_avail):
++                best_end, best_len, best_avail = end, length, cap_for_cand
++                if length == _CAP and cap_for_cand == max_take:
++                    break
++        if best_end < 0 or best_avail < 1:
++            return []
++        return self.ids[best_end + 1:best_end + 1 + best_avail]
++
++    def observe_graft(self, accepted_grafted):
++        if accepted_grafted > 0:
++            self.graft_misses = 0
++        else:
++            self.graft_misses += 1
++            if self.graft_misses >= 2:
++                self.graft_misses, self.graft_quiet = 0, 8
++
+     def observe(self, accepted, drafted=None):
+         self.wide = drafted is not None and drafted > 0 and accepted == drafted
+         self.misses = 0 if accepted else self.misses + 1
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -62,6 +62,7 @@
+         confidence_threshold=None,
+         confidence_min_depth=1,
+         confidence_cost_curve=None,
++        suffix_graft=False,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -87,6 +88,7 @@
+                 raise ValueError("confidence_cost_curve requires >=2 finite positive costs")
+             self._omlx_dspark_confidence_cost_curve = curve
+             self._omlx_dspark_confidence_cost_arr = mx.array(curve, dtype=mx.float32)
++        self._omlx_dspark_suffix_graft = bool(suffix_graft)
+         # One-token decode then runs the MMA-tile kernels of verify blocks (decode_fused),
+         # so verified drafts match single-token decode bit-for-bit while avoiding NB=5..8
+         # rows_nb register pressure on wo_a and shared experts.
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -776,6 +776,9 @@
+     native_accepted: int = 0
+     confidence_cuts: int = 0
+     confidence_saved_rows: int = 0
++    graft_proposed: int = 0
++    graft_verified: int = 0
++    graft_accepted: int = 0
+     cycles: int = 0  # number of verify cycles run
+     accepts: int = 0  # accepted draft tokens (depth-k: sum over positions)
+     rejects: int = 0  # cycles that ended in a rejection
+@@ -856,6 +859,7 @@
+     context_copy: Optional[Any] = None
+     copy_drafts: bool = False
+     draft_cut_k: Optional[Any] = None
++    draft_graft_s: Optional[Any] = None
+     # A consumed priming context proves this request's hidden capture works.
+     head_history_primed: bool = False
+     # Sampler for draft tokens (lazily resolved). For stochastic target
+@@ -2914,6 +2918,7 @@
+ 
+     state.copy_drafts = False
+     state.draft_cut_k = None
++    state.draft_graft_s = None
+     if depth is None:
+         depth = state.controller.cur if state.controller is not None else state.depth
+     depth = min(int(depth), int(getattr(host.args, "dspark_block_size", depth)))
+@@ -3037,13 +3042,22 @@
+                 else:
+                     cut_k = mx.argmax(scores).astype(mx.int32)
+                 state.draft_cut_k = cut_k
++                if (
++                    is_greedy
++                    and procs is None
++                    and depth >= 5
++                    and getattr(host, "_omlx_dspark_suffix_graft", False)
++                ):
++                    state.draft_graft_s = surv[-1]
+             elif conf_thr is not None:
+                 keep = (probs >= float(conf_thr)).astype(mx.int32)
+                 cut_k = mx.cumprod(keep).sum()
+                 if min_k > 0:
+                     cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
+                 state.draft_cut_k = cut_k
+-    if state.draft_cut_k is not None:
++    if state.draft_cut_k is not None and state.draft_graft_s is not None:
++        mx.async_eval(state.drafts, state.draft_cut_k, state.draft_graft_s)
++    elif state.draft_cut_k is not None:
+         mx.async_eval(state.drafts, state.draft_cut_k)
+     else:
+         mx.async_eval(state.drafts)
+@@ -4163,6 +4177,10 @@
+     # Causally predictable ConfidenceHead verify-width cut (adapted to
+     # F_{j-1} via markov(previous), preserving exact greedy and stochastic
+     # target distributions). Read once at verify start after async draft eval.
++    graft_base_k = 0
++    graft_count = 0
++    graft_s = state.draft_graft_s
++    state.draft_graft_s = None
+     if state.draft_cut_k is not None and not state.copy_drafts and verify_result is None:
+         full_k = int(state.drafts.shape[0])
+         cut_k = max(0, min(full_k, int(state.draft_cut_k.item())))
+@@ -4174,6 +4192,29 @@
+                 state.draft_accept_lps = state.draft_accept_lps[:cut_k]
+             state.stats.confidence_cuts += 1
+             state.stats.confidence_saved_rows += full_k - cut_k
++        elif (
++            graft_s is not None
++            and state.context_copy is not None
++            and hasattr(state.context_copy, "propose_graft")
++            and float(graft_s.item()) >= 0.45
++        ):
++            host = _dspark_host(gen_batch.model)
++            wide_cap = int(getattr(host, "_omlx_copy_max_depth", 15) or 15)
++            room = min(
++                wide_cap - full_k,
++                max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1 - full_k),
++            )
++            if room >= 1:
++                anchor_id = int(state.next_main.tolist()[0])
++                d_ids = [int(x) for x in state.drafts.tolist()]
++                extra = state.context_copy.propose_graft(anchor_id, d_ids, room=room)
++                if extra:
++                    state.drafts = mx.concatenate(
++                        [state.drafts, mx.array(extra, dtype=mx.uint32)]
++                    )
++                    graft_base_k = full_k
++                    graft_count = len(extra)
++                    state.stats.graft_proposed += graft_count
+     # Adaptive depth: the chain may have drafted fewer than state.depth
+     # tokens this cycle — the verify window follows the actual drafts.
+     k = int(state.drafts.shape[0])
+@@ -4415,8 +4456,18 @@
+         state.stats.copy_accepted += m
+         state.context_copy.observe(m, k)
+     elif _dspark_host(gen_batch.model) is not None:
+-        state.stats.native_verified += k
+-        state.stats.native_accepted += m
++        if graft_count > 0:
++            native_m = min(m, graft_base_k)
++            graft_m = max(0, m - graft_base_k)
++            state.stats.native_verified += graft_base_k
++            state.stats.native_accepted += native_m
++            state.stats.graft_verified += graft_count
++            state.stats.graft_accepted += graft_m
++            if state.context_copy is not None and hasattr(state.context_copy, "observe_graft"):
++                state.context_copy.observe_graft(graft_m)
++        else:
++            state.stats.native_verified += k
++            state.stats.native_accepted += m
+     if m < k:
+         state.stats.rejects += 1
+     state.stats.sample_ms += (time.perf_counter() - t0) * 1000
+@@ -4426,6 +4477,7 @@
+     def draft_next():
+         state.copy_drafts = False
+         state.draft_cut_k = None
++        state.draft_graft_s = None
+         if terminal is not None:
+             host = _dspark_host(gen_batch.model)
+             if host is None:

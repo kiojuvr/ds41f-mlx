@@ -30,7 +30,33 @@ from ds41f_mlx.runtime.omlx_decode import OMLXDecodeConfig
 
 
 DSPARK_CONFIDENCE_THRESHOLD: float | None = 0.45
-DSPARK_CONFIDENCE_MIN_DEPTH: int = 1
+DSPARK_CONFIDENCE_MIN_DEPTH: int = 0
+# Measured post-Overlay-#16 M3 Ultra Flash-1214 live verify cycle cost curve T(k) in ms
+# for k = 0..5 drafts (verify rows R = 1..6): direct verify backbone_ms(R) + 5.8 ms fixed
+# live non-backbone overhead (DSpark/rollback/sample/guard). Strictly static (never live
+# wall-clock feedback) so greedy output and 283-slot checkpoints stay deterministic & bit-exact.
+DSPARK_CONFIDENCE_COST_CURVE: tuple[float, ...] | None = (
+    33.8,
+    38.3,
+    43.8,
+    48.3,
+    52.4,
+    55.6,
+)
+DSPARK_SUFFIX_GRAFT: bool = True
+DSPARK_MARKOV_TREE: bool = True
+# Measured post-Overlay-#16 M3 Ultra Flash-1214 live verify cycle cost curve T(R) in ms
+# for R = 1..8 verify rows (direct verify backbone_ms(R) + 5.8 ms fixed live overhead).
+DSPARK_TREE_COST_CURVE: tuple[float, ...] = (
+    33.8,
+    38.3,
+    43.8,
+    48.3,
+    52.4,
+    55.6,
+    60.2,
+    64.6,
+)
 
 
 class MTPLifecycleError(RuntimeError):
@@ -289,7 +315,7 @@ def canonical_quiesce_native_singleton(
         raise MTPLifecycleError(f"unsupported target/history relation target={target_frontier} history={h_frontier} queue={len(queue)}")
 
     # Clear transient singleton scheduler state without interpreting it as idle authority.
-    for name in ("queue", "drafts", "draft_cut_k", "next_main", "rollback_stash", "_rollback_stash", "anchor", "uid", "context_copy", "copy_drafts"):
+    for name in ("queue", "drafts", "draft_cut_k", "draft_graft_s", "draft_tree_bundle", "next_main", "rollback_stash", "_rollback_stash", "anchor", "uid", "context_copy", "copy_drafts"):
         if hasattr(mtp_state, name):
             try:
                 val = [] if name == "queue" else None
@@ -611,9 +637,40 @@ class OMLXMTPGenerationSession:
                     depth,
                     confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
                     confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                    confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                    suffix_graft=DSPARK_SUFFIX_GRAFT,
+                    markov_tree=DSPARK_MARKOV_TREE,
+                    tree_cost_curve=DSPARK_TREE_COST_CURVE,
                 )
             except TypeError:
-                self.language_model.configure_mtp(True, depth)
+                try:
+                    self.language_model.configure_mtp(
+                        True,
+                        depth,
+                        confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                        confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                        confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                        suffix_graft=DSPARK_SUFFIX_GRAFT,
+                    )
+                except TypeError:
+                    try:
+                        self.language_model.configure_mtp(
+                            True,
+                            depth,
+                            confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                            confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                            confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                        )
+                    except TypeError:
+                        try:
+                            self.language_model.configure_mtp(
+                                True,
+                                depth,
+                                confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                                confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                            )
+                        except TypeError:
+                            self.language_model.configure_mtp(True, depth)
         self.sampler = self.sampler or (lambda logits: self.mx.argmax(logits, axis=-1))
         ids = np.asarray(self.initial_token_ids, dtype=np.int64).reshape(1, -1)
         self.prefix_tokens = [int(x) for x in ids[0].tolist()]

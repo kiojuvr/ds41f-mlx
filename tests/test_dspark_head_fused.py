@@ -28,8 +28,15 @@ def _extract_all_overlays(root: Path) -> None:
 
 def test_dspark_head_fused_overlay_receipt_and_chain(tmp_path):
     assert 'dspark-head-fused' in OVERLAYS
-    assert OVERLAYS.index('dspark-head-fused') == OVERLAYS.index('decode-moe-dedup') + 1
-    _extract_all_overlays(tmp_path)
+    idx = OVERLAYS.index('dspark-head-fused')
+    assert idx == OVERLAYS.index('decode-moe-dedup') + 1
+    with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
+        archive.extractall(tmp_path, filter='data')
+    for label in OVERLAYS[: idx + 1]:
+        subprocess.run(
+            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(SOURCES / f'{label}.patch')],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
     receipt = json.loads((SOURCES / 'dspark-head-fused.json').read_text())
     assert _sha256(SOURCES / 'dspark-head-fused.patch') == receipt['patch_sha256']
     for rel, entry in receipt['files'].items():

@@ -1,0 +1,33 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-ragged-batch",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused, target-attn-fused, target-proj-bfx-fused, prefill-attn-act-fused, dspark-cost-scheduler, dspark-suffix-graft and dspark-markov-tree",
+  "scope": "Bit-exact ragged multi-branch speculative verification, batched multi-branch DSpark proposal, and prefix-shared intra-request batching (B branches, sum(r_b) <= 16): (1) decode_fused.py: separate KV/index memoization with identity-deduplicated pooled packing in window_attention_bq (eliminating 4x redundant full-context KV copies at downstream index layers) and decode_block_ragged_verify batching dense/attention/compressor/indexer/MoE weight reads across all B branches; (2) dspark.py: append_context_branches, decode_dspark_block_branches, and proposal_forward_branches fusing 3-layer DSpark + LM-head weight streaming into ONE pass across all B branches; (3) language.py: _forward_ragged_branches; (4) mtp.py: DSparkMixin.forward_ragged_branches, dspark_append_context_branches, and dspark_forward_branches.",
+  "patch_sha256": "4ac6ef3d4c957ac5c69fc2952d41faabeffc41c7fb636cd545bbf231698ca650",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "c9aad59f241804e5cdf1be211afd24c4126575058a9cbc6c02456b06a58913b8",
+      "after": "95781bccb4d9a187278c4c7e3df930d8c6842c0cf8a7b294ed99437575d88b5e"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "ef93cce698d11de5b487b3199832b2a514cb211d7634db80592c519e964dfa67",
+      "after": "4e85ff7b82961fa5e7e0e18fe88e3caade0a447b17f7ea42564d4928b4bc9c23"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "ad934d3053149238d5a06c51f26944781cfd5c58e35d99058ec7edb749d7adba",
+      "after": "666a3eab76047ca65e08b7129677f2bb559464ee79f1e4f716ecc813dd2b165e"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "1e92ce577964ce47c67158351ce0bf37bea8ae2872b0b4d03601c8ce2c4c2ff6",
+      "after": "94e9663e65d6a07c48849778011adf40bd21a30d22c676cebd0dcc5369942857"
+    }
+  },
+  "retained": [
+    "Zero changes to singleton decode or existing linear/tree DSpark paths",
+    "100% bit-exact parity per branch vs sequential single-branch decode across R_total = 1..16",
+    "Separate KV/index memoization + batched compressor/indexer projections minimize multi-branch memory traffic",
+    "Batched multi-branch DSpark proposal streams 3 DSpark layers + LM head ONCE per cycle across all active branches",
+    "Per-branch _mtp_draft_stash preserves independent O(1) mtp_partial_rollback per branch",
+    "Automatic exact fallback when R_total > 16 or decode_fused.supported is False"
+  ]
+}

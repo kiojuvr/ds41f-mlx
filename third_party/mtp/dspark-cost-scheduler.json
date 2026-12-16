@@ -1,0 +1,24 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-cost-scheduler",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused, target-attn-fused, target-proj-bfx-fused and prefill-attn-act-fused",
+  "scope": "Replace static per-position ConfidenceHead cutoff with a deterministic, causally predictable (F_{j-1}-adapted) cost-aware verify-width scheduler maximizing E[settled tokens] / T(k) = (1 + sum_{j=1..k} cumprod(sigmoid(conf_logits))_j) / cost[k] over a strictly static hardware cost curve T(0..D) (never live wall-clock feedback), preserving 100% R=1..16 bit-exact greedy invariance, exact stochastic Leviathan/Chen distributions, and legacy confidence_threshold fallback.",
+  "patch_sha256": "bc1c84d6777bb9e78c26f13838794b18af9facd0ba400807a5866ab9a247bba4",
+  "files": {
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "2b4480bc7816b02deb50860ebcef41f2fb08467b62fd48a0f1035926f03d804e",
+      "after": "d9ab5339f6a45b9961da81b51dc00852244bfa5d88fdee9304b02ecb3a10adbf"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "d5a500766ff77f465ace892f80d0a66dac2f2987ef9e2c4c2d60a35483be13f8",
+      "after": "0b6e06e2dc320ff21214da58de2529ee26b888250ed7964a94517eaa0f96ddc5"
+    }
+  },
+  "retained": [
+    "Official ConfidenceHead(h, markov(previous)) checkpoint weights and FP32 projection unchanged",
+    "Legacy confidence_threshold path preserved unchanged when confidence_cost_curve is None",
+    "Strictly static hardware cost vector (zero wall-clock feedback) guarantees deterministic greedy tokens and 283-slot checkpoint bit-exactness",
+    "Non-blocking draft_next() via mx.async_eval(state.drafts, state.draft_cut_k) with zero extra host syncs",
+    "ContextCopy cycles bypass draft_cut_k cleanly and verify full copied block"
+  ]
+}

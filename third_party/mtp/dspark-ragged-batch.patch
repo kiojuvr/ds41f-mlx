@@ -1,0 +1,995 @@
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -251,6 +251,8 @@
+     nw, nc, w, cc = window.shape[1], pooled.shape[1], wi.shape[-1], ci.shape[-1]
+     wi = wi.reshape(-1).astype(mx.int32) if wi.size else _dummy(mx.int32)
+     ci = ci.reshape(-1).astype(mx.int32) if ci.size else _dummy(mx.int32)
++    if ci.size < 8:
++        ci = mx.pad(ci, [(0, 8 - ci.size)], constant_values=-1)
+     window = window.reshape(-1) if window.size else _dummy(mx.uint8)
+     pooled = pooled.reshape(-1) if pooled.size else _dummy(mx.uint8)
+     if _flash_blk_ok(c):
+@@ -1084,28 +1086,46 @@
+     b_n, w = q.shape[0], c.window_size
+     h, d = c.n_heads, c.head_dim
+     if parts is not None:
+-        # Layers that reuse a source layer's rows get the same arrays back: concatenate once.
+-        # The entry holds those arrays, so an identity match can never be a recycled id().
+-        key = [a for p in parts for a in p]
+-        cat = memo.get("_batched_compressed")
+-        if cat is None or len(cat[0]) != len(key) or any(a is not b for a, b in zip(cat[0], key)):
+-            ncs = [int(p.shape[1]) for p, _ in parts]
+-            cs_ = [int(i.shape[-1]) for _, i in parts]
+-            if all(p is parts[0][0] for p, _ in parts):
+-                # One array for the block (compress_index_block): a query's indices stay below
+-                # its own row count, so all queries can read the block's rows.
++        # Cache packed KV (`pooled`) independently from selected indices (`ci`): downstream
++        # index layers (24, 28, 32, 36) refresh `ci` while reusing layer 20's exact KV arrays,
++        # so separating the keys eliminates 4x full-context KV concatenations per forward pass.
++        kv_key = [p for p, _ in parts]
++        kv_cat = memo.get("_batched_kv")
++        if kv_cat is None or len(kv_cat[0]) != len(kv_key) or any(a is not b for a, b in zip(kv_cat[0], kv_key)):
++            ncs = [int(p.shape[1]) for p in kv_key]
++            if all(p is kv_key[0] for p in kv_key):
+                 offs = [0] * b_n
+-                pooled = parts[0][0].reshape(-1, parts[0][0].shape[-1]) if ncs[0] else _dummy(mx.uint8)
++                pooled = kv_key[0].reshape(-1, kv_key[0].shape[-1]) if ncs[0] else _dummy(mx.uint8)
+             else:
+-                offs = [sum(ncs[:r]) for r in range(b_n)]
+-                pooled = (mx.concatenate([p.reshape(-1, p.shape[-1]) for p, _ in parts if p.shape[1]], 0)
+-                          if sum(ncs) else _dummy(mx.uint8))
++                uniq_p, uniq_off, offs = [], {}, []
++                cursor = 0
++                for p in kv_key:
++                    pid = id(p)
++                    off = uniq_off.get(pid)
++                    if off is None:
++                        off = cursor
++                        uniq_off[pid] = off
++                        if p.shape[1]:
++                            uniq_p.append(p.reshape(-1, p.shape[-1]))
++                            cursor += int(p.shape[1])
++                    offs.append(off)
++                pooled = mx.concatenate(uniq_p, 0) if uniq_p else _dummy(mx.uint8)
++            kv_cat = (kv_key, pooled, ncs, offs)
++            memo["_batched_kv"] = kv_cat
++        _, pooled, ncs, offs = kv_cat
++
++        idx_key = [i for _, i in parts]
++        ci_cat = memo.get("_batched_ci")
++        if ci_cat is None or len(ci_cat[0]) != len(idx_key) or any(a is not b for a, b in zip(ci_cat[0], idx_key)):
++            cs_ = [int(i.shape[-1]) for i in idx_key]
+             cmax = max(max(cs_), 1)
+             ci = mx.concatenate([mx.pad(i.reshape(1, -1).astype(mx.int32), [(0, 0), (0, cmax - i.shape[-1])], constant_values=-1)
+-                                 if i.shape[-1] < cmax else i.reshape(1, -1).astype(mx.int32) for _, i in parts], 0)
+-            cat = (key, pooled, ncs, cs_, offs, ci, cmax)
+-            memo["_batched_compressed"] = cat
+-        _, pooled, ncs, cs_, offs, ci, cmax = cat
++                                 if i.shape[-1] < cmax else i.reshape(1, -1).astype(mx.int32) for i in idx_key], 0)
++            if ci.size < 8:
++                ci = mx.pad(ci.reshape(-1), [(0, 8 - ci.size)], constant_values=-1)
++            ci_cat = (idx_key, cs_, ci, cmax)
++            memo["_batched_ci"] = ci_cat
++        _, cs_, ci, cmax = ci_cat
+     else:
+         pooled, ncs, cs_, offs, ci, cmax = _dummy(mx.uint8), [0] * b_n, [0] * b_n, [0] * b_n, _dummy(mx.int32), 1
+     if _flash_blk_ok(c):
+@@ -1314,8 +1334,308 @@
+     f = _sum_ranks(blk, DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=(tiles or all_mma))[0])
+     h3 = hc_post_nb(f, h2, fo, fc, c)
+     return h3.reshape(1, r_n, hc, dim), fp.reshape(1, r_n, hc)
++
++
++
++
++def decode_block_ragged_verify(blk, h, pre, caches, shareds, batch_shared, starts, row_counts, c):
++    """Block.__call__ for B independent prefix-shared branches with ragged verify lengths
++    row_counts = [r_0, ..., r_{B-1}], total R = sum(row_counts) <= MAX_BATCH (16).
++
++    Streams all dense/attention/compressor/indexer/MoE weights ONCE across all B branches
++    and all R rows using bit-exact row-invariant kernels, deduplicating routed MXFP4 experts
++    across every branch and draft token simultaneously. Every row of every branch matches
++    single-branch decode_block bit-for-bit, and every branch records its own independent
++    _mtp_verify_state so standard mtp_partial_rollback commits each branch independently.
++    """
++    r_tot = int(h.shape[1])
++    b_cnt = len(caches)
++    hc, dim = c.hc_mult, c.dim
++    att = blk.attn
++    layer = att._layer
++    ratio = c.compress_ratios[layer]
++    hf = h.reshape(r_tot, hc * dim)
++    coef_a, x, xq, _ = mix_nb(blk, "attn", c, hf, pre.reshape(r_tot, hc))
++    ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
++    tiles = bool(getattr(blk, "_omlx_verify_exact", False))
++    all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
++    qa, kv_in = gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=all_mma)
++    all_pos = tuple(s + j for s, r_b in zip(starts, row_counts) for j in range(r_b))
++    cs_key = ("_cos_sin_ragged", bool(ratio), all_pos)
++    cs_pair = batch_shared.get(cs_key)
++    if cs_pair is None:
++        cs_pair = _cos_sin_nb(c, bool(ratio), all_pos)
++        batch_shared[cs_key] = cs_pair
++    cos, sin = cs_pair
++    qr, qrq, packed = attn_mid_nb(att, qa, kv_in, cos, sin, c)
++    q = wqb_rope_nb(att, qrq, cos, sin, c, all_mma)
++
++    w = c.window_size
++    old_lens = [
++        min(starts[b], w, 0 if caches[b][1] is None else int(caches[b][1].shape[1]))
++        for b in range(b_cnt)
++    ]
++    if all(ol == w for ol in old_lens):
++        win_rows = []
++        all_parts = [] if ratio else None
++        kv_source = bool(ratio) and layer in c.kv_source_layers
++        index_source = bool(ratio) and layer in c.index_source_layers
++        all_block_ok = bool(ratio) and all(block_index_ok(c, s) for s in starts)
++        comp_kv_all = comp_gate_all = idx_q_all = idx_w_all = None
++        if all_block_ok and (kv_source or index_source):
++            if kv_source:
++                if ratio == 1:
++                    comp_kv_all = _rows(att.compressor.wkv, x[None])
++                else:
++                    x32_all = x[None].astype(mx.float32)
++                    comp_kv_all = _rows(att.compressor.wkv, x32_all)
++                    comp_gate_all = _rows(att.compressor.wgate, x32_all)
++            if index_source:
++                idx_q_all = _rows(att.indexer.wq_b, qr[None]).reshape(
++                    1, r_tot, c.index_n_heads, c.index_head_dim
++                )
++                idx_w_all = _rows(att.indexer.weights_proj, x[None]).astype(mx.float32) * (
++                    c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++                )
++        row_off = 0
++        for b in range(b_cnt):
++            r_b = int(row_counts[b])
++            start_b = int(starts[b])
++            cache_b = caches[b]
++            state_b = getattr(cache_b, "_mtp_verify_state", None)
++            old_w = cache_b[1][:, :w]
++            pk_b = packed[row_off : row_off + r_b]
++            full_b = mx.concatenate([old_w, pk_b.reshape(1, r_b, -1)], 1)
++            cache_b[1] = full_b[:, -w:]
++            if state_b is not None:
++                state_b["window"] = full_b
++            for j in range(r_b):
++                win_rows.append(full_b[:, j + 1 : j + 1 + w])
++            if ratio:
++                tokens_b = shareds[b].setdefault("_verify_tokens", [{} for _ in range(r_b)])
++                if all_block_ok:
++                    tok0 = tokens_b[0]
++                    if not (kv_source or index_source):
++                        parts_b = tok0["block_parts"]
++                    else:
++                        from .language import rope as _rope
++
++                        latent_b = None
++                        if kv_source:
++                            kv_b = comp_kv_all[:, row_off : row_off + r_b]
++                            if ratio == 1:
++                                latent_b = att.compressor.norm(kv_b)
++                            else:
++                                gate_b = comp_gate_all[:, row_off : row_off + r_b]
++                                rem = start_b % ratio
++                                if rem:
++                                    kv_b = mx.concatenate([cache_b[4][:, :rem], kv_b], 1)
++                                    gate_b = mx.concatenate([cache_b[5][:, :rem], gate_b], 1)
++                                if state_b is not None:
++                                    state_b["compressor"] = (kv_b, gate_b)
++                                cutoff = kv_b.shape[1] // ratio * ratio
++                                cache_b[4], cache_b[5] = kv_b[:, cutoff:], gate_b[:, cutoff:]
++                                if cutoff:
++                                    pooled_b = mx.sum(
++                                        kv_b[:, :cutoff].reshape(1, -1, ratio, kv_b.shape[-1])
++                                        * mx.softmax(
++                                            gate_b[:, :cutoff].reshape(
++                                                1, -1, ratio, gate_b.shape[-1]
++                                            ),
++                                            axis=2,
++                                        ),
++                                        axis=2,
++                                    )
++                                    latent_b = att.compressor.norm(pooled_b.astype(x.dtype))
++                            if cache_b[2] is None:
++                                cache_b[2] = pack_activation(
++                                    mx.zeros((1, 0, c.head_dim), x.dtype),
++                                    bits=4,
++                                    group_size=16,
++                                    e4m3_scale=True,
++                                )
++                            tok0["block_kv"] = cache_b[2][:, : start_b // ratio]
++                        if index_source:
++                            idx_m = att.indexer
++                            end_b = start_b + r_b
++                            if kv_source:
++                                prev_k = cache_b[3]
++                                prev_k = (
++                                    prev_k[:, : start_b // ratio]
++                                    if prev_k is not None
++                                    else pack_activation(
++                                        mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4
++                                    )
++                                )
++                                if latent_b is not None:
++                                    pos_k = range(
++                                        start_b // ratio * ratio, end_b // ratio * ratio, ratio
++                                    )
++                                    key_b = pack_activation(
++                                        _rope(
++                                            idx_m.k_norm(_rows(idx_m.wk, latent_b)), pos_k, c, True
++                                        ),
++                                        bits=4,
++                                    )
++                                    prev_k = growth.append(
++                                        cache_b, 3, prev_k, key_b, start_b // ratio
++                                    )
++                                tok0["block_index_k"] = cache_b[3] = prev_k
++                            key_b = tok0["block_index_k"]
++                            q_b = _rope(
++                                idx_q_all[:, row_off : row_off + r_b],
++                                range(start_b, end_b),
++                                c,
++                                True,
++                                quantize="fp4",
++                            )
++                            w_b = idx_w_all[:, row_off : row_off + r_b]
++                            if not 0 <= c.candidate_source_layer < layer:
++                                ids_b, blks_b = packed_index_topk(
++                                    q_b,
++                                    key_b,
++                                    w_b,
++                                    start_b,
++                                    ratio,
++                                    c.index_topk,
++                                    block_count=(
++                                        c.candidate_topk_blocks
++                                        if layer == c.candidate_source_layer
++                                        else 0
++                                    ),
++                                    block_size=c.candidate_block_size,
++                                )
++                                if layer == c.candidate_source_layer:
++                                    tok0["block_candidates"] = blks_b
++                                tok0["block_idx"] = ids_b
++                            else:
++                                blks_b = tok0["block_candidates"]
++                                cand_cached = tok0.get("_block_candidates_flat")
++                                if cand_cached is not None and cand_cached[0] is blks_b:
++                                    cands_b = cand_cached[1]
++                                else:
++                                    cands_b = blks_b[..., None] * c.candidate_block_size + mx.arange(
++                                        c.candidate_block_size
++                                    )
++                                    cands_b = mx.where(
++                                        blks_b[..., None] >= 0, cands_b, -1
++                                    ).reshape(1, r_b, -1)
++                                    tok0["_block_candidates_flat"] = (blks_b, cands_b)
++                                scores_b = packed_index_scores(
++                                    q_b, key_b, w_b, start_b, ratio, cands_b
++                                )
++                                tok0["block_idx"] = _index_select(scores_b, c.index_topk, cands_b)
++                        if latent_b is not None:
++                            first_b = start_b // ratio
++                            comp_b = _rope(
++                                latent_b,
++                                range(first_b * ratio, (start_b + r_b) // ratio * ratio, ratio),
++                                c,
++                                True,
++                            )
++                            comp_b = pack_activation(comp_b, bits=4, group_size=16, e4m3_scale=True)
++                            tok0["block_kv"] = cache_b[2] = growth.append(
++                                cache_b, 2, tok0["block_kv"], comp_b, first_b
++                            )
++                        kv_cur, idx_cur = tok0["block_kv"], tok0["block_idx"]
++                        parts_b = [(kv_cur, idx_cur[:, j : j + 1]) for j in range(r_b)]
++                        tok0["block_parts"] = parts_b
++                else:
++                    pooling_b = state_b is not None and ratio > 1 and layer in c.kv_source_layers
++                    if r_b > 1 and block_index_ok(c, start_b):
++                        parts_b = compress_index_block(
++                            att,
++                            x[row_off : row_off + r_b],
++                            qr[row_off : row_off + r_b],
++                            cache_b,
++                            tokens_b[0],
++                            start_b,
++                            c,
++                        )
++                    else:
++                        if pooling_b:
++                            rem = start_b % ratio
++                            pending = [(cache_b[4][:, :rem], cache_b[5][:, :rem])] if rem else []
++                        parts_b = []
++                        for j in range(r_b):
++                            parts_b.append(
++                                compress_index(
++                                    att,
++                                    x[row_off + j],
++                                    qr[row_off + j],
++                                    cache_b,
++                                    tokens_b[j],
++                                    start_b + j,
++                                    c,
++                                )
++                            )
++                            if pooling_b:
++                                kv_c, gate_c = state_b["compressor"]
++                                pending.append((kv_c[:, -1:], gate_c[:, -1:]))
++                        if pooling_b:
++                            state_b["compressor"] = tuple(
++                                mx.concatenate([p[i] for p in pending], 1) for i in (0, 1)
++                            )
++                all_parts.extend(parts_b)
++            row_off += r_b
++        win = mx.concatenate(win_rows, 0)
++        oq = window_attention_bq(att, q, win, all_parts, batch_shared, cos, sin, c)
++    else:
++        oq_rows = []
++        row_off = 0
++        for b in range(b_cnt):
++            r_b = int(row_counts[b])
++            start_b = int(starts[b])
++            cache_b = caches[b]
++            state_b = getattr(cache_b, "_mtp_verify_state", None)
++            old_b = cache_b[1]
++            ol_b = old_lens[b]
++            tokens_b = shareds[b].setdefault("_verify_tokens", [{} for _ in range(r_b)])
++            pooling_b = state_b is not None and ratio > 1 and layer in c.kv_source_layers
++            if pooling_b:
++                rem = start_b % ratio
++                pending = [(cache_b[4][:, :rem], cache_b[5][:, :rem])] if rem else []
++            for j in range(r_b):
++                rj = row_off + j
++                oq_rows.append(
++                    attention_core(
++                        att,
++                        x[rj],
++                        qr[rj],
++                        q[rj],
++                        packed[rj],
++                        cache_b,
++                        tokens_b[j],
++                        start_b + j,
++                        cos[rj],
++                        sin[rj],
++                        c,
++                    )
++                )
++                if pooling_b:
++                    kv_c, gate_c = state_b["compressor"]
++                    pending.append((kv_c[:, -1:], gate_c[:, -1:]))
++            if state_b is not None:
++                pk_b = packed[row_off : row_off + r_b].reshape(1, r_b, -1)
++                state_b["window"] = (
++                    mx.concatenate([old_b[:, :ol_b], pk_b], 1) if ol_b else pk_b
++                )
++                if pooling_b:
++                    state_b["compressor"] = tuple(
++                        mx.concatenate([p[i] for p in pending], 1) for i in (0, 1)
++                    )
++            row_off += r_b
++        oq = mx.stack(oq_rows)
+ 
++    yq = woa_nb(att, oq, c, tiles or all_mma)
++    a = _sum_ranks(blk, gemv_fp8_nb(yq, att.wo_b, mma=all_mma)[0])
++    coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
++    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
++    f = _sum_ranks(blk, DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=(tiles or all_mma))[0])
++    h3 = hc_post_nb(f, h2, fo, fc, c)
++    return h3.reshape(1, r_tot, hc, dim), fp.reshape(1, r_tot, hc)
+ 
++
+ def supported(blk, c):
+     """Support check for a decoder block: static weights/shapes (cached on the block) plus
+     runtime device and flash-1017 pre-wo_a numerical profile guards."""
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -914,3 +914,367 @@
+     h = hc_pre(h, pre)
+     logits = project_logits(final.norm(h), model.head.weight)
+     return logits, h
++
++
++
++def append_context_branches(stages, hiddens_list, rings_list, c):
++    """Fused 3-stage DSpark context append batched across B independent branches.
++
++    Streams main_proj and 3-stage wkv weights once per 8-row tile instead of once per
++    branch, then updates each branch's 3 circular rings bit-identically to append_context_fused.
++    Returns True when executed, False to let caller use per-branch fallback.
++    """
++    b_cnt = len(hiddens_list)
++    if (
++        b_cnt == 0
++        or len(rings_list) != b_cnt
++        or mx.default_device() == mx.cpu
++        or len(stages) != 3
++        or c.dim % 128 != 0
++        or c.head_dim > 1024
++        or c.head_dim % 32 != 0
++        or c.rope_head_dim % 2 != 0
++    ):
++        return False
++    first = stages[0]
++    if (
++        DM.weight_format(first.main_proj) != DM.MXFP8
++        or first.main_norm.weight.dtype != mx.bfloat16
++        or not all(
++            DM.weight_format(st.attn.wkv) == DM.MXFP8
++            and st.attn.kv_norm.weight.dtype == mx.bfloat16
++            for st in stages
++        )
++    ):
++        return False
++    k_in = None
++    counts = []
++    all_pos = []
++    for hb, rb in zip(hiddens_list, rings_list):
++        if (
++            len(rb) != 3
++            or hb.ndim != 3
++            or hb.shape[0] != 1
++            or hb.shape[1] < 1
++            or hb.dtype != mx.bfloat16
++            or hb.shape[2] % 128 != 0
++            or len({item.offset for item in rb}) != 1
++        ):
++            return False
++        if k_in is None:
++            k_in = int(hb.shape[2])
++        elif int(hb.shape[2]) != k_in:
++            return False
++        m_b = int(hb.shape[1])
++        st_b = int(rb[0].offset)
++        counts.append(m_b)
++        all_pos.extend(range(st_b, st_b + m_b))
++
++    h_all = mx.concatenate(hiddens_list, axis=1)  # (1, M, k_in)
++    m_tot = int(h_all.shape[1])
++    dim, hd, rd = c.dim, c.head_dim, c.rope_head_dim
++    aq, mp, rnq, wkv3, knrq3, ring3 = _dspark_append_kernels()
++    eps = DM._const((c.norm_eps,))
++    k_grp = k_in // 32
++
++    kv_chunks = []
++    for off in range(0, m_tot, 8):
++        c_n = min(8, m_tot - off)
++        h_c = h_all[:, off : off + c_n]
++        nbp = DM._const_i32((c_n,) * 8)
++        ngrp = c_n * k_grp
++        xq_in = aq(
++            inputs=[h_c.reshape(-1), nbp],
++            template=[("K_GRP", k_grp)],
++            grid=(((ngrp + 7) // 8) * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(c_n * k_in,)],
++            output_dtypes=[mx.float32],
++        )[0]
++        ks_mp = 4
++        proj = mp(
++            inputs=[xq_in, first.main_proj.weight, first.main_proj.scales, nbp],
++            template=[("N", dim), ("K", k_in), ("KS", ks_mp)],
++            grid=((dim // 8) * ks_mp * 32, 1, 1),
++            threadgroup=(ks_mp * 32, 1, 1),
++            output_shapes=[(c_n * dim,)],
++            output_dtypes=[mx.bfloat16],
++        )[0]
++        xq_p = rnq(
++            inputs=[proj, first.main_norm.weight, eps],
++            template=[("DIM", dim)],
++            grid=(1024, c_n, 1),
++            threadgroup=(1024, 1, 1),
++            output_shapes=[(c_n * dim,)],
++            output_dtypes=[mx.float32],
++        )[0]
++        ks_wkv = 4
++        kv3 = wkv3(
++            inputs=[
++                xq_p,
++                stages[0].attn.wkv.weight, stages[0].attn.wkv.scales,
++                stages[1].attn.wkv.weight, stages[1].attn.wkv.scales,
++                stages[2].attn.wkv.weight, stages[2].attn.wkv.scales,
++                nbp,
++            ],
++            template=[("DIM", dim), ("HD", hd), ("KS", ks_wkv)],
++            grid=(3 * (hd // 8) * ks_wkv * 32, 1, 1),
++            threadgroup=(ks_wkv * 32, 1, 1),
++            output_shapes=[(3 * c_n * hd,)],
++            output_dtypes=[mx.bfloat16],
++        )[0]
++        cos, sin = DF._cos_sin_nb(c, False, all_pos[off : off + c_n])
++        kv3q = knrq3(
++            inputs=[
++                kv3,
++                stages[0].attn.kv_norm.weight,
++                stages[1].attn.kv_norm.weight,
++                stages[2].attn.kv_norm.weight,
++                cos.reshape(-1),
++                sin.reshape(-1),
++                eps,
++                nbp,
++            ],
++            template=[("HD", hd), ("RD", rd)],
++            grid=(hd, c_n, 3),
++            threadgroup=(hd, 1, 1),
++            output_shapes=[(3 * c_n * hd,)],
++            output_dtypes=[mx.bfloat16],
++        )[0]
++        kv_chunks.append(kv3q.reshape(3, c_n, hd))
++
++    kv_all = kv_chunks[0] if len(kv_chunks) == 1 else mx.concatenate(kv_chunks, axis=1)
++    cursor = 0
++    for rb, m_b in zip(rings_list, counts):
++        kv_b = kv_all[:, cursor : cursor + m_b, :]
++        cursor += m_b
++        st_b = int(rb[0].offset)
++        max_sz = int(rb[0].max_size)
++        full_rings = (
++            all(
++                item.keys is not None
++                and item.keys.dtype == mx.bfloat16
++                and item.keys.shape == (1, 1, max_sz, hd)
++                and item.max_size == max_sz
++                and item.offset >= max_sz
++                for item in rb
++            )
++            and m_b <= max_sz
++            and (max_sz * (hd // 8)) % 4 == 0
++        )
++        if full_rings:
++            meta = mx.array([st_b, m_b, 0, 0, 0, 0, 0, 0], mx.int32)
++            total_thr = (max_sz * (hd // 8) + 3) // 4
++            o0, o1, o2 = ring3(
++                inputs=[
++                    rb[0].keys.reshape(-1),
++                    rb[1].keys.reshape(-1),
++                    rb[2].keys.reshape(-1),
++                    mx.contiguous(kv_b).reshape(-1),
++                    meta,
++                ],
++                template=[("MAX_SZ", max_sz), ("D", hd)],
++                grid=(((total_thr + 255) // 256) * 256, 1, 1),
++                threadgroup=(256, 1, 1),
++                output_shapes=[(1, 1, max_sz, hd)] * 3,
++                output_dtypes=[mx.bfloat16] * 3,
++            )
++            for item, new_ring in zip(rb, (o0, o1, o2)):
++                item.keys = new_ring
++                item.offset = st_b + m_b
++        else:
++            for s, item in enumerate(rb):
++                item.append(kv_b[s : s + 1, None, :, :])
++    return True
++
++
++def decode_dspark_block_branches(blk, h, pre, stage_caches, width, c):
++    """Fused DSpark stage forward batched across B branches (total rows B * width <= 16).
++
++    Reads all attention/MoE weights ONCE across all B branches via row-invariant MMA
++    kernels and runs per-branch 128-slot ring SDPA, matching decode_dspark_block 0-bit.
++    """
++    b_cnt = len(stage_caches)
++    r_tot = int(h.shape[1])
++    hc, dim = c.hc_mult, c.dim
++    att = blk.attn
++    hf = h.reshape(r_tot, hc * dim)
++    coef_a, _, xq, _ = DF.mix_nb(blk, "attn", c, hf, pre.reshape(r_tot, hc))
++    ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
++    qa, kv_in = DF.gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=True)
++    all_pos = [int(sc.offset) + j for sc in stage_caches for j in range(width)]
++    cos, sin = DF._cos_sin_nb(c, False, all_pos)
++    use_fused_sdpa = (
++        mx.default_device() != mx.cpu
++        and c.n_heads % 8 == 0
++        and c.head_dim <= 1024
++        and c.head_dim % 64 == 0
++        and c.q_lora_rank % 32 == 0
++        and c.rope_head_dim % 2 == 0
++        and all(sc.keys is None or sc.keys.dtype == mx.bfloat16 for sc in stage_caches)
++    )
++    if use_fused_sdpa:
++        attn_mid_k, sdpa_p1, sdpa_p2 = _dspark_kernels()
++        qrq, draft_kv = attn_mid_k(
++            inputs=[
++                qa.reshape(-1),
++                kv_in.reshape(-1),
++                att.q_norm.weight,
++                att.kv_norm.weight,
++                cos.reshape(-1),
++                sin.reshape(-1),
++                DM._const((c.norm_eps,)),
++            ],
++            template=[("QR", c.q_lora_rank), ("HD", c.head_dim), ("RD", c.rope_head_dim)],
++            grid=(1024, r_tot, 1),
++            threadgroup=(1024, 1, 1),
++            output_shapes=[(r_tot, c.q_lora_rank), (1, r_tot, c.head_dim)],
++            output_dtypes=[mx.float32, mx.bfloat16],
++        )
++        q_all = DF.wqb_rope_nb(att, qrq, cos, sin, c, True)  # (r_tot, H * D)
++        sink_f32 = att.attn_sink.astype(mx.float32)
++        scale_c = DM._const((c.head_dim**-0.5,))
++        oq_parts = []
++        for b, sc in enumerate(stage_caches):
++            b0 = b * width
++            b1 = b0 + width
++            l_ctx = 0 if sc.keys is None else int(sc.keys.shape[2])
++            ring_in = _dummy_bf16() if l_ctx == 0 else sc.keys.reshape(-1)
++            l_tot = l_ctx + width
++            nb_splits = 1 if l_tot < 64 else (4 if l_tot <= 256 else min(16, (l_tot + 63) // 64))
++            meta = (
++                DM._const_i32((l_ctx, width, nb_splits, 0, 0, 0, 0, 0))
++                if l_ctx == c.window_size
++                else mx.array([l_ctx, width, nb_splits, 0, 0, 0, 0, 0], mx.int32)
++            )
++            pv, bmax, den = sdpa_p1(
++                inputs=[
++                    q_all[b0:b1].reshape(-1),
++                    ring_in,
++                    draft_kv[:, b0:b1].reshape(-1),
++                    meta,
++                    scale_c,
++                ],
++                template=[("H", c.n_heads), ("D", c.head_dim)],
++                grid=((c.n_heads // 8) * 256, nb_splits, width),
++                threadgroup=(256, 1, 1),
++                output_shapes=[
++                    (width * c.n_heads * nb_splits * c.head_dim,),
++                    (width * c.n_heads * nb_splits,),
++                    (width * c.n_heads * nb_splits,),
++                ],
++                output_dtypes=[mx.float32, mx.float32, mx.float32],
++            )
++            oq_b = sdpa_p2(
++                inputs=[
++                    pv,
++                    bmax,
++                    den,
++                    sink_f32,
++                    meta,
++                    cos[b0:b1].reshape(-1),
++                    sin[b0:b1].reshape(-1),
++                ],
++                template=[("H", c.n_heads), ("D", c.head_dim), ("RD", c.rope_head_dim)],
++                grid=(((c.n_heads * c.head_dim // 32 + 7) // 8) * 256, width, 1),
++                threadgroup=(256, 1, 1),
++                output_shapes=[(width * c.n_heads * c.head_dim,)],
++                output_dtypes=[mx.float32],
++            )[0].reshape(width, c.n_heads * c.head_dim)
++            oq_parts.append(oq_b)
++        oq = mx.concatenate(oq_parts, axis=0)
++    else:
++        _, qrq, _ = DF.attn_mid_nb(att, qa, kv_in, cos, sin, c)
++        q_all = DF.wqb_rope_nb(att, qrq, cos, sin, c, True).reshape(
++            1, r_tot, c.n_heads, c.head_dim
++        )
++        oq_parts = []
++        for b, sc in enumerate(stage_caches):
++            b0 = b * width
++            b1 = b0 + width
++            pos_b = range(int(sc.offset), int(sc.offset) + width)
++            draft_kv_b = quantize_activation(
++                rope(att.kv_norm(kv_in[b0:b1].reshape(1, width, -1)), pos_b, c, False)
++            )
++            kv_b = mx.concatenate([sc.keys[:, 0], draft_kv_b], axis=1)
++            q_b = q_all[:, b0:b1]
++            sdpa_b = mx.fast.scaled_dot_product_attention(
++                q_b.astype(mx.float32).transpose(0, 2, 1, 3),
++                kv_b[:, None].astype(mx.float32),
++                kv_b[:, None].astype(mx.float32),
++                scale=c.head_dim**-0.5,
++                sinks=att.attn_sink.astype(mx.float32),
++            )
++            oq_b = (
++                rope(
++                    sdpa_b.astype(q_b.dtype),
++                    pos_b,
++                    c,
++                    False,
++                    inverse=True,
++                    quantize=True,
++                    heads_major=True,
++                )
++                .reshape(width, c.n_heads * c.head_dim)
++                .astype(mx.float32)
++            )
++            oq_parts.append(oq_b)
++        oq = mx.concatenate(oq_parts, axis=0)
++    yq = DF.woa_nb(att, oq, c, True)
++    a = DF.gemv_fp8_nb(yq, att.wo_b, mma=True)[0]
++    coef_f, x2, _, h2 = DF.mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
++    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
++    f = DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=True)[0]
++    h3 = DF.hc_post_nb(f, h2, fo, fc, c)
++    return h3.reshape(1, r_tot, hc, dim), fp.reshape(1, r_tot, hc)
++
++
++def proposal_forward_branches(model, anchor_ids_list, rings_list, draft_length=None):
++    """Compute parallel DSpark draft logits across B branches in ONE weight-streaming pass."""
++    b_cnt = len(anchor_ids_list)
++    if b_cnt == 0:
++        return [], []
++    c = model._config
++    width = max(1, min(draft_length or c.dspark_block_size, c.dspark_block_size))
++    r_tot = b_cnt * width
++    if b_cnt == 1 or not all(DF.supported(st, st._config) for st in model.mtp):
++        lg_list, h_list = [], []
++        for aid, rb in zip(anchor_ids_list, rings_list):
++            lg, hd = proposal_forward(model, aid, rb, width)
++            lg_list.append(lg)
++            h_list.append(hd)
++        return lg_list, h_list
++    if r_tot > DF.MAX_BATCH:
++        grp = max(1, DF.MAX_BATCH // width)
++        lg_list, h_list = [], []
++        for g0 in range(0, b_cnt, grp):
++            g1 = min(b_cnt, g0 + grp)
++            lg_g, h_g = proposal_forward_branches(
++                model, anchor_ids_list[g0:g1], rings_list[g0:g1], width
++            )
++            lg_list.extend(lg_g)
++            h_list.extend(h_g)
++        return lg_list, h_list
++
++    noise_tail = (
++        mx.full((1, width - 1), c.dspark_noise_token_id, dtype=mx.uint32)
++        if width > 1
++        else None
++    )
++    seq_parts = []
++    for aid in anchor_ids_list:
++        a = aid.reshape(1, -1)[:, -1:].astype(mx.uint32)
++        seq_parts.append(a if noise_tail is None else mx.concatenate([a, noise_tail], axis=1))
++    ids_all = mx.concatenate(seq_parts, axis=1)  # (1, b_cnt * width)
++    h = mx.repeat(model.embed(ids_all)[..., None, :], c.hc_mult, -2)
++    pre = mx.broadcast_to((mx.arange(c.hc_mult) == 0).astype(mx.float32), h.shape[:-1])
++    for s_idx, stage in enumerate(model.mtp):
++        h, pre = decode_dspark_block_branches(
++            stage, h, pre, [rb[s_idx] for rb in rings_list], width, stage._config
++        )
++    final = model.mtp[-1]
++    h_out = hc_pre(h, pre)  # (1, b_cnt * width, dim)
++    logits_all = project_logits(final.norm(h_out), model.head.weight)  # ONE 1GB head read!
++    lg_list = [logits_all[:, b * width : (b + 1) * width] for b in range(b_cnt)]
++    h_list = [h_out[:, b * width : (b + 1) * width] for b in range(b_cnt)]
++    return lg_list, h_list
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -1296,3 +1296,144 @@
+                 axis=-1,
+             )
+         return logits
++
++    def _forward_ragged_branches(
++        self,
++        branch_inputs,
++        caches,
++        *,
++        verify_states_list=None,
++        return_dspark_hidden=False,
++    ):
++        """Run B independent branches with ragged verify lengths sum(r_b) <= MAX_BATCH
++        in a single weight-streaming forward pass (bit-exact to B independent calls)."""
++        c = self._config
++        b_cnt = len(branch_inputs)
++        if b_cnt == 0 or len(caches) != b_cnt:
++            raise ValueError("Ragged branch inputs and caches must have matching nonzero count")
++        row_counts = [int(inp.shape[1]) for inp in branch_inputs]
++        r_tot = sum(row_counts)
++        if not 1 <= r_tot <= decode_fused.MAX_BATCH:
++            raise ValueError(f"Ragged total rows {r_tot} outside 1..{decode_fused.MAX_BATCH}")
++        if c.engram_layer_ids and self._hasher is None:
++            raise ValueError("DeepSeek V4.1 requires its tokenizer-derived Engram token map")
++
++        rc_all = []
++        starts = []
++        for b in range(b_cnt):
++            cb = caches[b]
++            if len(cb) != len(self.layers):
++                raise ValueError("DeepSeek V4.1 cache layer count mismatch")
++            for i, item in enumerate(cb):
++                ratio = c.compress_ratios[i] if i in c.kv_source_layers else 0
++                if item.compress_ratio is None:
++                    item.compress_ratio = ratio
++                elif item.compress_ratio != ratio:
++                    raise ValueError("DeepSeek V4.1 cache compression layout mismatch")
++            rc_b = [item.extract(0) for item in cb]
++            if verify_states_list is not None:
++                for item, st in zip(rc_b, verify_states_list[b]):
++                    item._mtp_verify_state = st
++            st_b = rc_b[0].size()
++            if any(item.size() != st_b for item in rc_b):
++                raise ValueError("DeepSeek V4.1 cache offsets diverged across layers")
++            rc_all.append(rc_b)
++            starts.append(st_b)
++
++        all_ids = mx.concatenate([inp.reshape(1, -1) for inp in branch_inputs], axis=1)
++        h = self.embed(all_ids)
++        if h.dtype != mx.bfloat16 or not all(decode_fused.supported(layer, c) for layer in self.layers):
++            raise ValueError("Ragged branch verify requires bf16 GPU fused decode support")
++
++        hashes = None
++        histories = [None] * b_cnt
++        if self._hasher is not None:
++            branch_hashes = []
++            for b in range(b_cnt):
++                hb, hist_b = self._hasher(branch_inputs[b], rc_all[b][0][6], None)
++                branch_hashes.append(hb)
++                histories[b] = hist_b
++            hashes = np.concatenate(branch_hashes, axis=1)
++
++        h = mx.repeat(h[..., None, :], c.hc_mult, -2)
++        pre = mx.broadcast_to(
++            (mx.arange(c.hc_mult) == 0).astype(mx.float32), h.shape[:-1]
++        )
++        shareds = [{} for _ in range(b_cnt)]
++        batch_shared = {}
++        captured = {}
++        prefetch = getattr(self, "_engram_prefetch", None)
++        with prefetch.forward() if prefetch is not None else nullcontext():
++            if prefetch is not None and c.engram_layer_ids:
++                first = self.layers[c.engram_layer_ids[0]].engram.embed
++                prefetch.submit(first, hashes[:, :, 0])
++            for i, layer in enumerate(self.layers):
++                if "engram" in layer:
++                    ix = list(c.engram_layer_ids).index(i)
++                    if prefetch is not None:
++                        mx.async_eval(h, pre)
++                    h = layer.engram(h, hashes[:, :, ix], None)
++                    if prefetch is not None and ix + 1 < len(c.engram_layer_ids):
++                        next_layer = self.layers[c.engram_layer_ids[ix + 1]]
++                        prefetch.submit(next_layer.engram.embed, hashes[:, :, ix + 1])
++                if return_dspark_hidden and i in c.dspark_target_layer_ids:
++                    captured[i] = mx.mean(h, axis=2)
++                h, pre = decode_fused.decode_block_ragged_verify(
++                    layer,
++                    h,
++                    pre,
++                    [rc_all[b][i] for b in range(b_cnt)],
++                    shareds,
++                    batch_shared,
++                    starts,
++                    row_counts,
++                    c,
++                )
++                if prefetch is not None and "engram" in layer:
++                    mx.async_eval(h, pre)
++                for b in range(b_cnt):
++                    rc_bi = rc_all[b][i]
++                    rc_bi[0] = mx.array([starts[b] + row_counts[b]], mx.int32)
++                    if histories[b] is not None and i == 0:
++                        rc_bi[6] = mx.array(histories[b], mx.int64)
++                    for slot in range(1, 7):
++                        if rc_bi[slot] is None:
++                            width = c.index_head_dim if slot == 3 else c.head_dim
++                            empty = mx.zeros((1, 0, width), h.dtype)
++                            if slot == 1:
++                                empty = pack_activation(empty)
++                            elif slot == 2:
++                                empty = pack_activation(empty, 4, 16, True)
++                            elif slot == 3:
++                                empty = pack_activation(empty, 4)
++                            rc_bi[slot] = (
++                                mx.zeros((1, 0), mx.int64) if slot == 6 else empty
++                            )
++
++        for b in range(b_cnt):
++            r_b = row_counts[b]
++            for i, item in enumerate(caches[b]):
++                merged = DeepseekV41Cache.merge([rc_all[b][i]])
++                item.cache = merged.cache
++                item.advance(r_b)
++
++        logits_all = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
++        logits_list = []
++        off = 0
++        for r_b in row_counts:
++            logits_list.append(logits_all[:, off : off + r_b])
++            off += r_b
++
++        if return_dspark_hidden:
++            if not c.dspark_target_layer_ids or set(captured) != set(c.dspark_target_layer_ids):
++                raise ValueError("Incomplete DSpark target hidden capture")
++            hidden_all = mx.concatenate(
++                [captured[i] for i in c.dspark_target_layer_ids], axis=-1
++            )
++            hidden_list = []
++            off = 0
++            for r_b in row_counts:
++                hidden_list.append(hidden_all[:, off : off + r_b])
++                off += r_b
++            return logits_list, hidden_list
++        return logits_list
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -399,3 +399,90 @@
+             capture_prompt(self, input_ids[:, -hidden.shape[1] :], hidden, cache)
+             return logits
+         return result
++
++    def dspark_append_context_branches(self, hiddens_list, rings_list):
++        """Batched 3-stage DSpark context append across B independent branches."""
++        if not hiddens_list:
++            return
++        from .dspark import append_context_branches
++
++        if append_context_branches(self.mtp, hiddens_list, rings_list, self._config):
++            return
++        for hb, rb in zip(hiddens_list, rings_list):
++            self.dspark_append_context(hb, rb)
++
++    def dspark_forward_branches(self, hiddens_list, anchor_ids_list, rings_list, *, draft_length=None):
++        """Batched DSpark context append + proposal forward across B branches in ONE pass."""
++        if not hiddens_list:
++            return [], []
++        from .dspark import proposal_forward_branches
++
++        self.dspark_append_context_branches(hiddens_list, rings_list)
++        return proposal_forward_branches(self, anchor_ids_list, rings_list, draft_length)
++
++    def forward_ragged_branches(
++        self,
++        branch_inputs,
++        caches,
++        *,
++        verify=True,
++        return_dspark_hidden=False,
++    ):
++        """Verify or decode B independent branches (total rows <= 16) in ONE fused backbone pass.
++
++        Preserves 100% bit-exactness vs B separate calls and populates each branch's
++        ``_mtp_draft_stash`` when ``verify=True`` so ``mtp_partial_rollback`` commits each
++        branch independently.
++        """
++        b_cnt = len(branch_inputs)
++        if b_cnt == 0:
++            return ([], []) if return_dspark_hidden else []
++        norm_inputs = [inp.reshape(1, -1) for inp in branch_inputs]
++        r_tot = sum(int(inp.shape[1]) for inp in norm_inputs)
++        from . import decode_fused
++
++        can_fuse = (
++            1 <= r_tot <= decode_fused.MAX_BATCH
++            and all(decode_fused.supported(layer, self._config) for layer in getattr(self, "layers", ()))
++        )
++        if can_fuse:
++            verify_states_list = None
++            stash_meta = None
++            if verify:
++                verify_states_list = [[{} for _ in cb] for cb in caches]
++                stash_meta = [
++                    (
++                        inp_b,
++                        [(list(item.cache), item.left_padding, item.lengths) for item in cb],
++                        cb[0].size(),
++                        vs_b,
++                    )
++                    for inp_b, cb, vs_b in zip(norm_inputs, caches, verify_states_list)
++                ]
++            res = self._forward_ragged_branches(
++                norm_inputs,
++                caches,
++                verify_states_list=verify_states_list,
++                return_dspark_hidden=return_dspark_hidden,
++            )
++            if verify:
++                for cb, meta in zip(caches, stash_meta):
++                    cb[0]._mtp_draft_stash = meta
++            return res
++
++        # Exact fallback when R > 16 or on CPU/unfused layers
++        logits_list = []
++        hidden_list = []
++        for inp_b, cb in zip(norm_inputs, caches):
++            out = self(
++                inp_b,
++                cache=cb,
++                n_confirmed=1 if verify else 0,
++                return_dspark_hidden=return_dspark_hidden,
++            )
++            if return_dspark_hidden:
++                logits_list.append(out[0])
++                hidden_list.append(out[1])
++            else:
++                logits_list.append(out)
++        return (logits_list, hidden_list) if return_dspark_hidden else logits_list

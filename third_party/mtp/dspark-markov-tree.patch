@@ -1,0 +1,1646 @@
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -627,3 +627,214 @@
+         output_dtypes=[mx.uint32],
+     )[0]
+     return tok, emb
++
++_MARKOV_TOP2_HEADER = r"""
++inline void _v41_merge_top2(
++    thread float &v1, thread int &i1,
++    thread float &v2, thread int &i2,
++    float cv, int ci
++) {
++    if (ci == 0x7fffffff || ci == i1 || ci == i2) return;
++    if (cv > v1 || (cv == v1 && ci < i1)) {
++        v2 = v1; i2 = i1;
++        v1 = cv; i1 = ci;
++    } else if (cv > v2 || (cv == v2 && ci < i2)) {
++        v2 = cv; i2 = ci;
++    }
++}
++"""
++
++_MARKOV_FUSED_TOP2_P1_SOURCE = r"""
++    threadgroup float xs[K];
++    threadgroup float sg_v1[TPG / 32], sg_v2[TPG / 32];
++    threadgroup int sg_i1[TPG / 32], sg_i2[TPG / 32];
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint tg_id = threadgroup_position_in_grid.x;
++    const device bfloat16_t* erow = emb_w + size_t(prev_tok[0]) * K;
++    for (uint k = tid; k < uint(K); k += TPG) {
++        const bfloat16_t ev = erow[k];
++        xs[k] = float(ev);
++        if (tg_id == 0u) out_emb[k] = ev;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint rows_per_tg = TPG / KL;
++    const uint row = tg_id * rows_per_tg + (tid / KL);
++    const uint rlane = tid % KL;
++    float v1 = -INFINITY, v2 = -INFINITY;
++    int i1 = 0x7fffffff, i2 = 0x7fffffff;
++    if (row < N) {
++        float sum = 0.0f;
++        const device uint4* wr = reinterpret_cast<const device uint4*>(w + size_t(row) * K);
++        for (uint k8 = rlane; k8 < (K / 8); k8 += KL) {
++            const uint4 raw = wr[k8];
++            const uint k = k8 * 8;
++            const float4 a0 = float4(
++                as_type<bfloat16_t>(ushort(raw.x & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.x >> 16)),
++                as_type<bfloat16_t>(ushort(raw.y & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.y >> 16))
++            );
++            const float4 a1 = float4(
++                as_type<bfloat16_t>(ushort(raw.z & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.z >> 16)),
++                as_type<bfloat16_t>(ushort(raw.w & 0xffffu)),
++                as_type<bfloat16_t>(ushort(raw.w >> 16))
++            );
++            const float4 b0 = float4(xs[k], xs[k + 1], xs[k + 2], xs[k + 3]);
++            const float4 b1 = float4(xs[k + 4], xs[k + 5], xs[k + 6], xs[k + 7]);
++            sum += dot(a0, b0) + dot(a1, b1);
++        }
++        for (uint offset = KL / 2; offset > 0; offset /= 2) {
++            sum += simd_shuffle_down(sum, offset);
++        }
++        if (rlane == 0) {
++            v1 = sum + bias[row];
++            i1 = int(row);
++        }
++    }
++    for (uint off = 16; off > 0; off >>= 1) {
++        const float ov1 = simd_shuffle_xor(v1, off);
++        const int oi1 = simd_shuffle_xor(i1, off);
++        const float ov2 = simd_shuffle_xor(v2, off);
++        const int oi2 = simd_shuffle_xor(i2, off);
++        _v41_merge_top2(v1, i1, v2, i2, ov1, oi1);
++        _v41_merge_top2(v1, i1, v2, i2, ov2, oi2);
++    }
++    if (lane == 0) {
++        sg_v1[sg] = v1; sg_i1[sg] = i1;
++        sg_v2[sg] = v2; sg_i2[sg] = i2;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0) {
++        constexpr uint NSG = TPG / 32;
++        float tv1 = (lane < NSG) ? sg_v1[lane] : -INFINITY;
++        int ti1 = (lane < NSG) ? sg_i1[lane] : 0x7fffffff;
++        float tv2 = (lane < NSG) ? sg_v2[lane] : -INFINITY;
++        int ti2 = (lane < NSG) ? sg_i2[lane] : 0x7fffffff;
++        for (uint off = 4; off > 0; off >>= 1) {
++            const float ov1 = simd_shuffle_xor(tv1, off);
++            const int oi1 = simd_shuffle_xor(ti1, off);
++            const float ov2 = simd_shuffle_xor(tv2, off);
++            const int oi2 = simd_shuffle_xor(ti2, off);
++            _v41_merge_top2(tv1, ti1, tv2, ti2, ov1, oi1);
++            _v41_merge_top2(tv1, ti1, tv2, ti2, ov2, oi2);
++        }
++        if (lane == 0) {
++            part_v1[tg_id] = tv1; part_i1[tg_id] = ti1;
++            part_v2[tg_id] = tv2; part_i2[tg_id] = ti2;
++        }
++    }
++"""
++
++_MARKOV_TOP2_P2_SOURCE = r"""
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint tid = thread_index_in_threadgroup;
++    threadgroup float sg_v1[8], sg_v2[8];
++    threadgroup int sg_i1[8], sg_i2[8];
++    float v1 = -INFINITY, v2 = -INFINITY;
++    int i1 = 0x7fffffff, i2 = 0x7fffffff;
++    for (uint i = tid; i < NTG; i += 256u) {
++        _v41_merge_top2(v1, i1, v2, i2, part_v1[i], part_i1[i]);
++        _v41_merge_top2(v1, i1, v2, i2, part_v2[i], part_i2[i]);
++    }
++    for (uint off = 16; off > 0; off >>= 1) {
++        const float ov1 = simd_shuffle_xor(v1, off);
++        const int oi1 = simd_shuffle_xor(i1, off);
++        const float ov2 = simd_shuffle_xor(v2, off);
++        const int oi2 = simd_shuffle_xor(i2, off);
++        _v41_merge_top2(v1, i1, v2, i2, ov1, oi1);
++        _v41_merge_top2(v1, i1, v2, i2, ov2, oi2);
++    }
++    if (lane == 0) {
++        sg_v1[sg] = v1; sg_i1[sg] = i1;
++        sg_v2[sg] = v2; sg_i2[sg] = i2;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0) {
++        float tv1 = (lane < 8) ? sg_v1[lane] : -INFINITY;
++        int ti1 = (lane < 8) ? sg_i1[lane] : 0x7fffffff;
++        float tv2 = (lane < 8) ? sg_v2[lane] : -INFINITY;
++        int ti2 = (lane < 8) ? sg_i2[lane] : 0x7fffffff;
++        for (uint off = 4; off > 0; off >>= 1) {
++            const float ov1 = simd_shuffle_xor(tv1, off);
++            const int oi1 = simd_shuffle_xor(ti1, off);
++            const float ov2 = simd_shuffle_xor(tv2, off);
++            const int oi2 = simd_shuffle_xor(ti2, off);
++            _v41_merge_top2(tv1, ti1, tv2, ti2, ov1, oi1);
++            _v41_merge_top2(tv1, ti1, tv2, ti2, ov2, oi2);
++        }
++        if (lane == 0) {
++            out_tok1[0] = uint(ti1);
++            out_tok2[0] = uint(ti2 == 0x7fffffff ? ti1 : ti2);
++            out_margin[0] = (ti2 == 0x7fffffff) ? 100.0f : max(0.0f, tv1 - tv2);
++        }
++    }
++"""
++
++
++@cache
++def _markov_fused_top2_kernels():
++    p1 = mx.fast.metal_kernel(
++        name="v41_bf16_markov_fused_top2_p1",
++        input_names=["prev_tok", "emb_w", "w", "bias"],
++        output_names=["part_v1", "part_i1", "part_v2", "part_i2", "out_emb"],
++        source=_MARKOV_FUSED_TOP2_P1_SOURCE,
++        header=_MARKOV_TOP2_HEADER,
++    )
++    p2 = mx.fast.metal_kernel(
++        name="v41_bf16_markov_top2_p2",
++        input_names=["part_v1", "part_i1", "part_v2", "part_i2"],
++        output_names=["out_tok1", "out_tok2", "out_margin"],
++        source=_MARKOV_TOP2_P2_SOURCE,
++        header=_MARKOV_TOP2_HEADER,
++    )
++    return p1, p2
++
++
++def markov_top2_from_token(token_ids, embed_weight, head_weight, bias):
++    """Fused embed[prev_tok] + MarkovHead top-2 tokens and logit margin (v1 - v2).
++
++    Reads MarkovHead weights once (same bandwidth as markov_argmax_from_token) and
++    returns (tok1[1] uint32, tok2[1] uint32, margin[1] float32, emb[1, K] bf16).
++    """
++    rows, width = head_weight.shape
++    if (
++        token_ids.size != 1
++        or embed_weight.dtype != mx.bfloat16
++        or embed_weight.ndim != 2
++        or embed_weight.shape[1] != width
++        or not _markov_dims_eligible(rows, width, head_weight.dtype)
++    ):
++        logits, emb = markov_project_from_token(token_ids, embed_weight, head_weight, bias=bias)
++        row = logits.reshape(-1, rows)[0].astype(mx.float32)
++        order = mx.argsort(-row)[:2]
++        t1 = order[0:1].astype(mx.uint32)
++        t2 = order[1:2].astype(mx.uint32) if rows >= 2 else t1
++        margin = mx.maximum(mx.zeros((1,), dtype=mx.float32), row[order[0:1]] - row[order[1:2]]) if rows >= 2 else mx.array([100.0], dtype=mx.float32)
++        return t1, t2, margin, emb
++    tpg = 256
++    kl = 8
++    rows_per_tg = tpg // kl
++    ntg = (rows + rows_per_tg - 1) // rows_per_tg
++    p1, p2 = _markov_fused_top2_kernels()
++    pv1, pi1, pv2, pi2, emb = p1(
++        inputs=[token_ids.reshape(1).astype(mx.uint32), embed_weight, head_weight, bias.reshape(-1).astype(mx.float32)],
++        template=[("N", rows), ("K", width), ("TPG", tpg), ("KL", kl)],
++        grid=(ntg * tpg, 1, 1),
++        threadgroup=(tpg, 1, 1),
++        output_shapes=[(ntg,), (ntg,), (ntg,), (ntg,), (*token_ids.shape, width)],
++        output_dtypes=[mx.float32, mx.int32, mx.float32, mx.int32, mx.bfloat16],
++    )
++    t1, t2, margin = p2(
++        inputs=[pv1, pi1, pv2, pi2],
++        template=[("NTG", ntg)],
++        grid=(256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(1,), (1,), (1,)],
++        output_dtypes=[mx.uint32, mx.uint32, mx.float32],
++    )
++    return t1, t2, margin, emb
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -20,6 +20,7 @@
+     markov_argmax_from_token,
+     markov_project_from_token,
+     markov_project_logits,
++    markov_top2_from_token,
+     project_logits,
+ )
+ from .language import Attention, Block, RMSNorm, hc_mixes, hc_post, hc_pre, rope
+@@ -651,6 +652,9 @@
+ 
+     def argmax(self, ids, bias):
+         return markov_argmax_from_token(ids, self.embed.weight, self.head.weight, bias)
++
++    def top2(self, ids, bias):
++        return markov_top2_from_token(ids, self.embed.weight, self.head.weight, bias)
+ 
+ 
+ class ConfidenceHead(nn.Module):
+--- a/omlx/patches/deepseek_v41/engram.py
++++ b/omlx/patches/deepseek_v41/engram.py
+@@ -133,7 +133,58 @@
+             hashes.append(rolling[..., None] % self.primes[:, shift - 1])
+         return np.concatenate(hashes, -1) + self.offsets, joined[:, -depth:]
+ 
++    def hash_tree(self, ids, parents, history=None, image_mask=None):
++        """Compute bit-exact Engram hashes for every node of a topological tree.
+ 
++        Each node i's lookback walks strictly along its true causal ancestor path
++        through ``parents`` (with ``parents[0] == -1`` falling back to ``history``),
++        never reading sibling tokens. Does not advance committed history.
++        """
++        ids = np.asarray(ids, dtype=np.int64)
++        if ids.shape[0] != 1:
++            raise ValueError("Tree Engram hashing requires batch=1")
++        if ids.min() < 0 or ids.max() >= len(self.token_map):
++            raise ValueError("Token id outside Engram tokenizer vocabulary")
++        tokens = self.token_map[ids]
++        if image_mask is not None:
++            tokens = np.where(np.asarray(image_mask), -1, tokens)
++        depth = self.config.engram_max_ngram_size - 1
++        hist = (
++            np.full((1, depth), -1, dtype=np.int64)
++            if history is None
++            else np.asarray(history, dtype=np.int64)
++        )
++        r_n = tokens.shape[1]
++        if len(parents) != r_n or parents[0] != -1:
++            raise ValueError("Invalid tree parents layout for Engram hashing")
++        tok_row = tokens[0]
++        hist_row = hist[0]
++        raw = np.empty((1, r_n, depth + 1), dtype=np.int64)
++        for i in range(r_n):
++            cur = i
++            past_steps = 0
++            for shift in range(depth + 1):
++                if cur >= 0:
++                    raw[0, i, shift] = tok_row[cur]
++                    cur = int(parents[cur])
++                else:
++                    h_idx = depth - 1 - past_steps
++                    raw[0, i, shift] = hist_row[h_idx] if h_idx >= 0 else -1
++                    past_steps += 1
++        blocked = np.zeros((1, r_n), dtype=bool)
++        lookback = []
++        for shift in range(depth + 1):
++            source = raw[:, :, shift]
++            blocked |= source == -1
++            lookback.append(np.where(blocked, self.pad_id, source))
++        product = np.stack(lookback, -1)[:, :, None, :] * self.multipliers
++        rolling, hashes = product[..., 0], []
++        for shift in range(1, depth + 1):
++            rolling = np.bitwise_xor(rolling, product[..., shift])
++            hashes.append(rolling[..., None] % self.primes[:, shift - 1])
++        return np.concatenate(hashes, -1) + self.offsets
++
++
+ # Inputs of up to this many rows (batched decode, wide MTP verify 1..16) are projected row by row.
+ _ROWWISE_ROWS = 16
+ 
+--- a/omlx/patches/deepseek_v41/decode_layer.py
++++ b/omlx/patches/deepseek_v41/decode_layer.py
+@@ -769,7 +769,8 @@
+ # (DS=D+8), native BF16->FP32 MMA for both QK^T and bf16(p) @ V, writing partial (PV, BMAX, DEN)
+ # with ZERO S_all scratch and 2x smaller PV traffic than 64-key split-K.
+ # WIN_MODE: 0 = explicit wi[j] (split_attention), 1 = per-request win[REQ][j] (window_attention_bq),
+-#           2 = direct zero-copy sliding verify window (old_win + packed_new, row = REQ + 1 + j).
++#           2 = direct zero-copy sliding verify window (old_win + packed_new, row = REQ + 1 + j),
++#           3 = direct zero-copy tree verify window (old_win + packed_new, row = wi[REQ * WIS + j]).
+ _ATTN_FLASH_BLK_P1 = r"""
+     const uint tid = thread_index_in_threadgroup;
+     const uint lane = thread_index_in_simdgroup;
+@@ -790,7 +791,7 @@
+     const device uchar* win_ptr = (WIN_MODE == 1)
+         ? (old_win + size_t(REQ) * size_t(WSTRIDE))
+         : old_win;
+-    const int old_len = (WIN_MODE == 2) ? W : NW;
++    const int old_len = (WIN_MODE == 2 || WIN_MODE == 3) ? W : NW;
+     const device uchar* pooled = pooled_all + size_t(meta[5]) * size_t(D / 2 + D / 16);
+     const device int* wi = wi_all + size_t(REQ) * size_t(WIS);
+     const device int* ci = ci_all + size_t(REQ) * size_t(CMAX);
+--- a/omlx/patches/deepseek_v41/kernels.py
++++ b/omlx/patches/deepseek_v41/kernels.py
+@@ -1272,6 +1272,8 @@
+     block_size=0,
+     chunk_size=None,
+     query_chunk_size=None,
++    force_latest=True,
++    return_scores=False,
+ ):
+     """Stream exact source top-k and optional block maxima with bounded scratch.
+ 
+@@ -1306,7 +1308,9 @@
+         block_count = min(block_count, (width + block_size - 1) // block_size)
+         chunk_size = max(block_size, chunk_size // block_size * block_size)
+     if (
+-        q.shape[1] > 16
++        not return_scores
++        and force_latest
++        and q.shape[1] > 16
+         and count
+         and block_count <= 2048
+         and visible >= max(_RADIX_MIN_KEYS, count, block_count * block_size)
+@@ -1354,7 +1358,7 @@
+                     block_count,
+                     offset=first // block_size,
+                     block_size=block_size,
+-                    force_latest=True,
++                    force_latest=force_latest,
+                     start=start + begin,
+                     ratio=ratio,
+                 )
+@@ -1372,12 +1376,23 @@
+                     mx.eval(*pending)
+                 pending = (*running, *blocks)
+                 mx.async_eval(*pending)
+-        results.append(
+-            mx.sort(mx.where(running[0] > -float("inf"), running[1], -1), axis=-1)
+-        )
+-        block_results.append(
+-            mx.sort(mx.where(blocks[0] > -float("inf"), blocks[1], -1), axis=-1)
+-        )
++        if return_scores:
++            results.append(running)
++            block_results.append(blocks)
++        else:
++            results.append(
++                mx.sort(mx.where(running[0] > -float("inf"), running[1], -1), axis=-1)
++            )
++            block_results.append(
++                mx.sort(mx.where(blocks[0] > -float("inf"), blocks[1], -1), axis=-1)
++            )
+     if pending:
+         mx.eval(*pending)
++    if return_scores:
++        return (
++            mx.concatenate([r[0] for r in results], 1),
++            mx.concatenate([r[1] for r in results], 1),
++            mx.concatenate([b[0] for b in block_results], 1),
++            mx.concatenate([b[1] for b in block_results], 1),
++        )
+     return mx.concatenate(results, 1), mx.concatenate(block_results, 1)
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -461,8 +461,376 @@
+     kv, idx = shared["block_kv"], shared["block_idx"]
+     shared["block_parts"] = [(kv, idx[:, j : j + 1]) for j in range(r_n)]
+     return shared["block_parts"]
++
++
++
++
++def build_tree_spec(parents, start, window_size, block_size=8):
++    """Precompute topological tree metadata, WIN_MODE=3 window indices, and
++    branch-exact ratio=1 / ratio=2 compressed KV & indexer tables.
++
++    Requires ``parents[0] == -1`` and topological order ``0 <= parents[i] < i`` so
++    ancestor physical indices are strictly increasing along every path.
++    """
++    r_n = len(parents)
++    if r_n < 1 or parents[0] != -1:
++        raise ValueError("Tree spec requires root parent -1 at index 0")
++    depths = [0] * r_n
++    ancestors = [(0,)]
++    for i in range(1, r_n):
++        p = int(parents[i])
++        if not 0 <= p < i:
++            raise ValueError(f"Non-topological tree parent {p} for node {i}")
++        depths[i] = depths[p] + 1
++        ancestors.append(ancestors[p] + (i,))
++    positions = tuple(start + d for d in depths)
++
++    # WIN_MODE=3 zero-copy sliding window index table [R, W]:
++    # [d+1 .. W-1] read old_win, [W + a_0 .. W + a_d] read packed_new.
++    wi_rows = []
++    for i in range(r_n):
++        d = depths[i]
++        anc = ancestors[i]
++        wi_rows.append(list(range(d + 1, window_size)) + [window_size + a for a in anc])
++    wi = mx.array(wi_rows, mx.int32)
++
++    # Ratio=2 pair schedule: a node i at odd position (start + d) % 2 == 1 closes a pair
++    # with its parent (or with pending cache[4..5] when i == 0 and start % 2 == 1).
++    pairs = []  # list of (first_node_or_-1_for_pending, second_node, rope_pos)
++    pair_of_node = {}
++    for i in range(r_n):
++        if positions[i] % 2 == 1:
++            slot = len(pairs)
++            first_src = -1 if i == 0 else int(parents[i])
++            pairs.append((first_src, i, positions[i] - 1))
++            pair_of_node[i] = slot
++    node_pair_slots = []
++    for i in range(r_n):
++        slots = tuple(pair_of_node[a] for a in ancestors[i] if a in pair_of_node)
++        node_pair_slots.append(slots)
++
++    # Ratio=1 tail map for layers 20..39 (block_size=8 aligned)
++    n_old_r1 = start
++    b_full = n_old_r1 // block_size
++    n_base_r1 = b_full * block_size
++    rem_r1 = n_old_r1 - n_base_r1
++    max_pos_r1 = max(positions)
++    n_tail_blocks = (max_pos_r1 // block_size) - b_full + 1
++    w_tail_r1 = n_tail_blocks * block_size
++    tail_phys_r1 = []
++    phys_map_r1_rows = []
++    max_depth = max(depths)
++    map_width_r1 = max(1, max_depth + 1)
++    for i in range(r_n):
++        anc = ancestors[i]
++        row = list(range(n_base_r1, n_old_r1)) + [n_old_r1 + a for a in anc]
++        row += [-1] * (w_tail_r1 - len(row))
++        tail_phys_r1.append(row)
++        mrow = [n_old_r1 + a for a in anc] + [-1] * (map_width_r1 - len(anc))
++        phys_map_r1_rows.append(mrow)
+ 
++    # Ratio=2 tail physical candidates (only newly completed tree pairs, <= 3 per node)
++    n_old_r2 = start // 2
++    max_p_r2 = max((len(s) for s in node_pair_slots), default=0)
++    tail_phys_r2 = [
++        [n_old_r2 + s for s in node_pair_slots[i]] + [-1] * (max_p_r2 - len(node_pair_slots[i]))
++        for i in range(r_n)
++    ]
+ 
++    return {
++        "parents": tuple(int(p) for p in parents),
++        "depths": tuple(depths),
++        "ancestors": tuple(ancestors),
++        "positions": positions,
++        "positions_arr": mx.array(positions, mx.int32),
++        "wi": wi,
++        "r2_pairs": tuple(pairs),
++        "r2_pair_pos_arr": mx.array([p[2] for p in pairs], mx.int32) if pairs else None,
++        "r2_node_pair_slots": tuple(node_pair_slots),
++        "r2_tail_phys": mx.array([tail_phys_r2], mx.int32) if max_p_r2 else None,
++        "r1_b_full": b_full,
++        "r1_n_base": n_base_r1,
++        "r1_n_tail_blocks": n_tail_blocks,
++        "r1_tail_phys": mx.array([tail_phys_r1], mx.int32),
++        "r1_phys_map": mx.array(phys_map_r1_rows, mx.int32),
++    }
++
++
++def tree_index_ok(c, start, max_depth=5):
++    """Whether _index_tree supports a verify tree at `start` (any start >= window_size
++    except the tiny straddle where one node has < index_topk keys and another > index_topk)."""
++    if start < c.window_size:
++        return False
++    for r in {r for r in c.compress_ratios[: c.n_layers] if r}:
++        min_vis = (start + 1) // r
++        max_vis = (start + max_depth + 1) // r
++        if not (max_vis <= c.index_topk or min_vis >= c.index_topk):
++            return False
++    src = c.candidate_source_layer
++    if src >= 0:
++        r_src = c.compress_ratios[src]
++        min_vis = (start + 1) // r_src
++        if min_vis >= c.index_topk:
++            blocks = min(c.candidate_topk_blocks, -(-min_vis // c.candidate_block_size))
++            if blocks * c.candidate_block_size < c.index_topk:
++                return False
++    return True
++
++
++def _compress_tree(comp, x, cache, start, tree):
++    """Branch-exact Compressor for all R tree nodes, storing isolated verify state."""
++    r = comp.ratio
++    verify_state = getattr(cache, "_mtp_verify_state", None)
++    if r == 1:
++        latent = comp.norm(_rows(comp.wkv, x))
++        return latent, tree["positions_arr"]
++    x32 = x.astype(mx.float32)
++    kv_raw, gate_raw = _rows(comp.wkv, x32), _rows(comp.wgate, x32)
++    rem = start % r
++    pend_kv = cache[4][:, :rem] if rem else None
++    pend_gate = cache[5][:, :rem] if rem else None
++    if verify_state is not None:
++        verify_state["tree_compressor"] = (kv_raw, gate_raw)
++    pairs = tree["r2_pairs"]
++    if not pairs:
++        return None, None
++    first_kvs, second_kvs = [], []
++    first_gates, second_gates = [], []
++    for first_src, second_node, _ in pairs:
++        if first_src < 0:
++            first_kvs.append(pend_kv)
++            first_gates.append(pend_gate)
++        else:
++            first_kvs.append(kv_raw[:, first_src : first_src + 1])
++            first_gates.append(gate_raw[:, first_src : first_src + 1])
++        second_kvs.append(kv_raw[:, second_node : second_node + 1])
++        second_gates.append(gate_raw[:, second_node : second_node + 1])
++    kv_pair = mx.stack([mx.concatenate(first_kvs, 1), mx.concatenate(second_kvs, 1)], axis=2)
++    gate_pair = mx.stack([mx.concatenate(first_gates, 1), mx.concatenate(second_gates, 1)], axis=2)
++    pooled = mx.sum(kv_pair * mx.softmax(gate_pair, axis=2), axis=2)
++    return comp.norm(pooled.astype(x.dtype)), tree["r2_pair_pos_arr"]
++
++
++def _index_tree(idx, x, qr, latent, pair_positions, cache, shared, start, ratio, tree):
++    """Branch-exact Indexer for all R tree nodes, bit-identical to sequential decode_block."""
++    from .language import rope
++
++    c, layer = idx._config, idx._layer
++    r_n = x.shape[1]
++    n_old = start // ratio
++    if layer in c.kv_source_layers:
++        previous = cache[3]
++        previous = (
++            previous[:, :n_old]
++            if previous is not None
++            else pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
++        )
++        ik_new = None
++        if latent is not None:
++            ik_new = pack_activation(
++                rope(idx.k_norm(_rows(idx.wk, latent)), pair_positions, c, True), bits=4
++            )
++            previous = growth.append(cache, 3, previous, ik_new, n_old)
++        verify_state = getattr(cache, "_mtp_verify_state", None)
++        if verify_state is not None:
++            verify_state["tree_ik_new"] = ik_new
++        shared["tree_index_k"] = cache[3] = previous
++    ik_all = shared["tree_index_k"]
++    n_all = int(ik_all.shape[1])
++
++    # Short-context all-visible exact fast path: when every tree node has <= index_topk
++    # visible compressed keys at this ratio, every visible key is selected in exact
++    # chronological order (with exact leading -1 pad on downstream candidate layers),
++    # matching Indexer.__call__ bit-for-bit with ZERO indexer kernel dispatches!
++    if ratio == 2:
++        max_vis_r2 = max((n_old + len(s) for s in tree["r2_node_pair_slots"]), default=n_old)
++        if max_vis_r2 <= c.index_topk:
++            base_ids = list(range(n_old))
++            return [
++                mx.array(base_ids + [n_old + s for s in tree["r2_node_pair_slots"][i]], mx.int32)[None, None]
++                for i in range(r_n)
++            ]
++    elif ratio == 1:
++        max_vis_r1 = max(tree["positions"]) + 1
++        blk_sz = max(1, int(c.candidate_block_size or 8))
++        cand_ok = (c.candidate_source_layer < 0) or (
++            (max_vis_r1 + blk_sz - 1) // blk_sz <= c.candidate_topk_blocks
++        )
++        if max_vis_r1 <= c.index_topk and cand_ok:
++            base_ids = list(range(n_old))
++            is_downstream = 0 <= c.candidate_source_layer < layer
++            if layer == c.candidate_source_layer:
++                shared["tree_short_r1"] = True
++            ci_list = []
++            for i in range(r_n):
++                row = base_ids + [n_old + a for a in tree["ancestors"][i]]
++                if is_downstream:
++                    n_vis = len(row)
++                    n_blk = (n_vis + blk_sz - 1) // blk_sz
++                    lead_pad = min(c.index_topk, n_blk * blk_sz) - n_vis
++                    if lead_pad > 0:
++                        row = [-1] * lead_pad + row
++                ci_list.append(mx.array(row, mx.int32)[None, None])
++            return ci_list
++
++    q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
++    q = rope(q, tree["positions_arr"], c, True, quantize="fp4")
++    weights = _rows(idx.weights_proj, x).astype(mx.float32) * (
++        c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++    )
++
++    if not 0 <= c.candidate_source_layer < layer:
++        is_cand_src = layer == c.candidate_source_layer
++        block_size = c.candidate_block_size if is_cand_src else 0
++        block_count = c.candidate_topk_blocks if is_cand_src else 0
++        if is_cand_src:
++            # ratio == 1, block_size == 8: split into complete committed blocks [0..n_base) + tree tail
++            n_base = tree["r1_n_base"]
++            b_full = tree["r1_b_full"]
++            tail_phys = tree["r1_tail_phys"]  # (1, R, n_tail_blocks * block_size)
++            old_vals, old_ids, old_bvals, old_bids = packed_index_topk(
++                q,
++                ik_all[:, :n_base],
++                weights,
++                n_base * ratio,
++                ratio,
++                c.index_topk,
++                block_count=block_count,
++                block_size=block_size,
++                force_latest=False,
++                return_scores=True,
++            )
++            tail_scores = packed_index_scores(
++                q, ik_all, weights, n_all * ratio, ratio, candidates=tail_phys
++            )
++            # Merge top-k keys (old_ids < n_base <= ascending tail_phys => exact tie order!)
++            comb_scores = mx.concatenate([old_vals, tail_scores], axis=-1)
++            comb_ids = mx.concatenate(
++                [
++                    mx.where(old_vals > -float("inf"), old_ids, -1),
++                    tail_phys,
++                ],
++                axis=-1,
++            )
++            ids = mx.sort(_index_select(comb_scores, c.index_topk, comb_ids), axis=-1)
++
++            # Merge candidate blocks with exact per-node force_latest (+inf on (pos_i // block_size))
++            n_tb = tree["r1_n_tail_blocks"]
++            t_bscores_list = []
++            for bi in range(n_tb):
++                blk_id = b_full + bi
++                seg = tail_scores[:, :, bi * block_size : (bi + 1) * block_size]
++                bmax = mx.max(seg, axis=-1, keepdims=True)
++                is_latest = mx.array(
++                    [[[(pos // block_size) == blk_id] for pos in tree["positions"]]],
++                    mx.bool_,
++                )
++                t_bscores_list.append(mx.where(is_latest, mx.array(float("inf"), mx.float32), bmax))
++            tail_bvals = mx.concatenate(t_bscores_list, axis=-1)
++            tail_bids = mx.broadcast_to(
++                mx.arange(b_full, b_full + n_tb, dtype=mx.int32)[None, None, :],
++                (1, r_n, n_tb),
++            )
++            comb_bscores = mx.concatenate([old_bvals, tail_bvals], axis=-1)
++            comb_bids = mx.concatenate(
++                [mx.where(old_bvals > -float("inf"), old_bids, -1), tail_bids],
++                axis=-1,
++            )
++            k_blk = min(block_count, b_full + n_tb)
++            blocks = mx.sort(_index_select(comb_bscores, k_blk, comb_bids), axis=-1)
++            shared["tree_candidates_blocks"] = blocks
++            return ids
++
++        # ratio == 2 (layers 2, 8, 14): split into committed prefix [0..n_old) + <=3 tree pair slots
++        tail_phys = tree["r2_tail_phys"]
++        if tail_phys is None:
++            ids, _ = packed_index_topk(
++                q, ik_all[:, :n_old], weights, n_old * ratio, ratio, c.index_topk
++            )
++            return ids
++        old_vals, old_ids, _, _ = packed_index_topk(
++            q,
++            ik_all[:, :n_old],
++            weights,
++            n_old * ratio,
++            ratio,
++            c.index_topk,
++            force_latest=False,
++            return_scores=True,
++        )
++        tail_scores = packed_index_scores(
++            q, ik_all, weights, n_all * ratio, ratio, candidates=tail_phys
++        )
++        comb_scores = mx.concatenate([old_vals, tail_scores], axis=-1)
++        comb_ids = mx.concatenate(
++            [mx.where(old_vals > -float("inf"), old_ids, -1), tail_phys],
++            axis=-1,
++        )
++        return mx.sort(_index_select(comb_scores, c.index_topk, comb_ids), axis=-1)
++
++    # Downstream layers (24, 28, 32, 36; ratio == 1): expand cached blocks & remap >= n_old to per-node physical slots
++    blocks = shared["tree_candidates_blocks"]
++    cand_cached = shared.get("_tree_candidates_flat")
++    if cand_cached is not None and cand_cached[0] is blocks:
++        remapped = cand_cached[1]
++    else:
++        raw_cands = blocks[..., None] * c.candidate_block_size + mx.arange(c.candidate_block_size)
++        raw_cands = mx.where(blocks[..., None] >= 0, raw_cands, -1).reshape(1, r_n, -1)
++        phys_map = tree["r1_phys_map"]  # (R, map_w)
++        map_w = int(phys_map.shape[1])
++        rel_idx = raw_cands - n_old
++        in_tail = raw_cands >= n_old
++        in_range = in_tail & (rel_idx < map_w)
++        safe_rel = mx.where(in_range, rel_idx, 0)
++        # Gather phys_map[row, safe_rel[0, row, col]]
++        mapped_vals = mx.take_along_axis(phys_map[None, :, :], safe_rel, axis=-1)
++        remapped = mx.where(in_tail, mx.where(in_range, mapped_vals, -1), raw_cands)
++        shared["_tree_candidates_flat"] = (blocks, remapped)
++    scores = packed_index_scores(q, ik_all, weights, n_all * ratio, ratio, candidates=remapped)
++    return _index_select(scores, c.index_topk, remapped)
++
++
++def compress_index_tree(att, x, qr, cache, shared, start, c, tree):
++    """Branch-exact compress_index for all R tree nodes."""
++    from .language import rope
++
++    layer = att._layer
++    ratio = c.compress_ratios[layer]
++    kv_source, index_source = layer in c.kv_source_layers, layer in c.index_source_layers
++    if not (kv_source or index_source):
++        return shared["tree_parts"]
++    r_n = x.shape[0]
++    x3 = x.reshape(1, r_n, -1)
++    latent, pair_positions = None, []
++    n_old = start // ratio
++    if kv_source:
++        latent, pair_positions = _compress_tree(att.compressor, x3, cache, start, tree)
++        if cache[2] is None:
++            cache[2] = pack_activation(
++                mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True
++            )
++        shared["tree_kv"] = cache[2][:, :n_old]
++    if index_source:
++        shared["tree_idx"] = _index_tree(
++            att.indexer, x3, qr.reshape(1, r_n, -1), latent, pair_positions, cache, shared, start, ratio, tree
++        )
++    if kv_source:
++        kv_new = None
++        if latent is not None:
++            compressed = rope(latent, pair_positions, c, True)
++            kv_new = pack_activation(compressed, bits=4, group_size=16, e4m3_scale=True)
++            shared["tree_kv"] = cache[2] = growth.append(cache, 2, shared["tree_kv"], kv_new, n_old)
++        verify_state = getattr(cache, "_mtp_verify_state", None)
++        if verify_state is not None:
++            verify_state["tree_kv_new"] = kv_new
++    kv, idx = shared["tree_kv"], shared["tree_idx"]
++    if isinstance(idx, list):
++        shared["tree_parts"] = [(kv, idx[j]) for j in range(r_n)]
++    else:
++        shared["tree_parts"] = [(kv, idx[:, j : j + 1]) for j in range(r_n)]
++    return shared["tree_parts"]
++
++
+ def attention_core(att, x, qr, q, packed, cache, shared, start, cos, sin, c):
+     """One request's attention after its projections: window KV update, compressor, indexer,
+     sparse attention and o epilogue. x: [dim] bf16, qr: [q_lora] bf16, q: [H*D] bf16 (RoPE'd),
+@@ -706,7 +1074,7 @@
+     return window_attention_bq(att, q, win, parts, shareds[0], cos, sin, c)
+ 
+ 
+-def window_attention_bq(att, q, win, parts, memo, cos, sin, c, *, old_win=None, packed_new=None):
++def window_attention_bq(att, q, win, parts, memo, cos, sin, c, *, old_win=None, packed_new=None, tree_wi=None):
+     """Split attention of B queries with a query grid axis: query b attends to the full
+     window win[b] ([B, window_size, row bytes], oldest first) and to its compressed rows and
+     selected indices parts[b] (None for a layer without compression). Per query the keys,
+@@ -741,21 +1109,29 @@
+     else:
+         pooled, ncs, cs_, offs, ci, cmax = _dummy(mx.uint8), [0] * b_n, [0] * b_n, [0] * b_n, _dummy(mx.int32), 1
+     if _flash_blk_ok(c):
+-        win_mode = 2 if (old_win is not None and packed_new is not None) else 1
+-        nw_eff = (w + b_n) if win_mode == 2 else w
++        if tree_wi is not None and old_win is not None and packed_new is not None:
++            win_mode = 3
++        elif old_win is not None and packed_new is not None:
++            win_mode = 2
++        else:
++            win_mode = 1
++        direct = win_mode in (2, 3)
++        nw_eff = (w + b_n) if direct else w
+         nbs = [max(1, (w + cr + _FLASH_BLK_CHUNK - 1) // _FLASH_BLK_CHUNK) for cr in cs_]
+         nbmax = max(nbs)
+-        mkey = (w, tuple(cs_), nw_eff, tuple(ncs), tuple(nbs), tuple(offs), nbmax, cmax)
++        mkey = (w, tuple(cs_), nw_eff, tuple(ncs), tuple(nbs), tuple(offs), nbmax, cmax, win_mode)
+         mcache = memo.setdefault("_flash_meta", {})
+         meta = mcache.get(mkey)
+         if meta is None:
+             meta = mx.array([[w, cs_[r], nw_eff, ncs[r], nbs[r], offs[r], nbmax, cmax] for r in range(b_n)], mx.int32)
+             mcache[mkey] = meta
+-        w_arg = old_win.reshape(-1) if win_mode == 2 else win.reshape(-1)
+-        p_arg = packed_new.reshape(-1) if win_mode == 2 else _dummy(mx.uint8)
++        w_arg = old_win.reshape(-1) if direct else win.reshape(-1)
++        p_arg = packed_new.reshape(-1) if direct else _dummy(mx.uint8)
++        wi_arg = tree_wi.reshape(-1) if win_mode == 3 else _dummy(mx.int32)
++        wis = w if win_mode == 3 else 0
+         pv, bmax, den = DL.kernel("attn_flash_blk_p1")(
+-            inputs=[q, w_arg, p_arg, pooled, _dummy(mx.int32), ci, meta, _const((d**-0.5,))],
+-            template=[("D", d), ("H", h), ("CHUNK", _FLASH_BLK_CHUNK), ("WSTRIDE", w * (d + d // 32)), ("WIS", 0), ("WIN_MODE", win_mode)],
++            inputs=[q, w_arg, p_arg, pooled, wi_arg, ci, meta, _const((d**-0.5,))],
++            template=[("D", d), ("H", h), ("CHUNK", _FLASH_BLK_CHUNK), ("WSTRIDE", w * (d + d // 32)), ("WIS", wis), ("WIN_MODE", win_mode)],
+             grid=(h // 8 * 256, nbmax, b_n), threadgroup=(256, 1, 1),
+             output_shapes=[(b_n * h * nbmax * d,), (b_n * h * nbmax,), (b_n * h * nbmax,)],
+             output_dtypes=[mx.float32, mx.float32, mx.float32],
+@@ -847,11 +1223,19 @@
+     tiles = bool(getattr(blk, "_omlx_verify_exact", False))
+     all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
+     qa, kv_in = gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=all_mma)
+-    cs_key = ("_cos_sin_nb", bool(ratio), start, r_n)
+-    cs_pair = shared.get(cs_key)
+-    if cs_pair is None:
+-        cs_pair = _cos_sin_nb(c, bool(ratio), range(start, start + r_n))
+-        shared[cs_key] = cs_pair
++    tree = shared.get("_verify_tree")
++    if tree is not None:
++        cs_key = ("_cos_sin_tree", bool(ratio), tree["positions"])
++        cs_pair = shared.get(cs_key)
++        if cs_pair is None:
++            cs_pair = _cos_sin_nb(c, bool(ratio), tree["positions"])
++            shared[cs_key] = cs_pair
++    else:
++        cs_key = ("_cos_sin_nb", bool(ratio), start, r_n)
++        cs_pair = shared.get(cs_key)
++        if cs_pair is None:
++            cs_pair = _cos_sin_nb(c, bool(ratio), range(start, start + r_n))
++            shared[cs_key] = cs_pair
+     cos, sin = cs_pair
+     qr, qrq, packed = attn_mid_nb(att, qa, kv_in, cos, sin, c)
+     q = wqb_rope_nb(att, qrq, cos, sin, c, all_mma)
+@@ -859,13 +1243,30 @@
+     old = cache[1]
+     old_len = min(start, c.window_size, 0 if old is None else int(old.shape[1]))
+     pooling = state is not None and ratio > 1 and layer in c.kv_source_layers
+-    if pooling:
++    if pooling and tree is None:
+         rem = start % ratio
+         pending = [(cache[4][:, :rem], cache[5][:, :rem])] if rem else []
+     tokens = shared.setdefault("_verify_tokens", [{} for _ in range(r_n)])
+     w = c.window_size
+     full = None
+-    if old_len == w:
++    if tree is not None:
++        if old_len != w:
++            raise ValueError("Tree verify requires a full sliding window")
++        old_w = old[:, :w]
++        parts = compress_index_tree(att, x, qr, cache, tokens[0], start, c, tree) if ratio else None
++        pooling = False
++        if _flash_blk_ok(c):
++            oq = window_attention_bq(
++                att, q, None, parts, tokens[0], cos, sin, c,
++                old_win=old_w, packed_new=packed, tree_wi=tree["wi"],
++            )
++        else:
++            full_tmp = mx.concatenate([old_w, packed.reshape(1, r_n, -1)], 1)
++            win = mx.concatenate([full_tmp[:, tree["wi"][j]] for j in range(r_n)], 0)
++            oq = window_attention_bq(att, q, win, parts, tokens[0], cos, sin, c)
++        if state is not None:
++            state["tree_window"] = (old_w, packed.reshape(1, r_n, -1))
++    elif old_len == w:
+         # Full window: token j attends to rows j+1 .. j+w of (kept window + block rows), the
+         # window attention_core builds for it; one dispatch set serves the whole block.
+         old_w = old[:, :w]
+@@ -897,7 +1298,7 @@
+                 kv, gate = state["compressor"]
+                 pending.append((kv[:, -1:], gate[:, -1:]))
+         oq = mx.stack(oq)
+-    if state is not None:
++    if state is not None and tree is None:
+         # Attention.__call__'s verify-block window: reuse `full` when already built above.
+         if full is not None:
+             state["window"] = full
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -1155,9 +1155,13 @@
+                 if inputs_embeds is None
+                 else inputs_embeds[row : row + 1, begin:end]
+             )
++            verify_tree_parents = kwargs.get("verify_tree_parents")
+             hashes, history = (None, None)
+             if self._hasher is not None:
+-                hashes, history = self._hasher(ids, rc[0][6], image_mask)
++                if verify_tree_parents is not None:
++                    hashes = self._hasher.hash_tree(ids, verify_tree_parents, rc[0][6], image_mask)
++                else:
++                    hashes, history = self._hasher(ids, rc[0][6], image_mask)
+             h = mx.repeat(h[..., None, :], c.hc_mult, -2)
+             pre = mx.broadcast_to(
+                 (mx.arange(c.hc_mult) == 0).astype(mx.float32), h.shape[:-1]
+@@ -1171,6 +1175,22 @@
+                 and all(decode_fused.supported(layer, c) for layer in self.layers)
+             ):
+                 shared["_verify_rows"] = True
++                if verify_tree_parents is not None:
++                    tree_spec = decode_fused.build_tree_spec(
++                        verify_tree_parents,
++                        start,
++                        c.window_size,
++                        block_size=max(1, int(c.candidate_block_size or 8)),
++                    )
++                    max_d = max(tree_spec["depths"])
++                    if not decode_fused.tree_index_ok(c, start, max_depth=max_d):
++                        raise ValueError("Tree verify requires full window and tree_index_ok")
++                    shared["_verify_tree"] = tree_spec
++                    tree_out = kwargs.get("_verify_tree_out")
++                    if isinstance(tree_out, dict):
++                        tree_out["spec"] = tree_spec
++            elif verify_tree_parents is not None:
++                raise ValueError("Tree verify requires fused decode support (bf16 GPU)")
+             # Only cache-only scheduler calls may omit decoder logits. A short
+             # contiguous suffix retains its existing window rather than
+             # pretending that a full replay window was present in this chunk.
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -63,6 +63,8 @@
+         confidence_min_depth=1,
+         confidence_cost_curve=None,
+         suffix_graft=False,
++        markov_tree=False,
++        tree_cost_curve=None,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -89,6 +91,16 @@
+             self._omlx_dspark_confidence_cost_curve = curve
+             self._omlx_dspark_confidence_cost_arr = mx.array(curve, dtype=mx.float32)
+         self._omlx_dspark_suffix_graft = bool(suffix_graft)
++        self._omlx_dspark_markov_tree = bool(markov_tree)
++        if tree_cost_curve is None:
++            self._omlx_dspark_tree_cost_curve = None
++        else:
++            import math as _math
++
++            tcurve = tuple(float(v) for v in tree_cost_curve)
++            if len(tcurve) < 2 or not all(v > 0.0 and _math.isfinite(v) for v in tcurve):
++                raise ValueError("tree_cost_curve requires >=2 finite positive costs")
++            self._omlx_dspark_tree_cost_curve = tcurve
+         # One-token decode then runs the MMA-tile kernels of verify blocks (decode_fused),
+         # so verified drafts match single-token decode bit-for-bit while avoiding NB=5..8
+         # rows_nb register pressure on wo_a and shared experts.
+@@ -151,6 +163,9 @@
+     def dspark_markov_argmax(self, token_ids, bias):
+         return self.mtp[-1].markov_head.argmax(token_ids, bias)
+ 
++    def dspark_markov_top2(self, token_ids, bias):
++        return self.mtp[-1].markov_head.top2(token_ids, bias)
++
+     def dspark_confidence(self, hidden, markov_embeddings):
+         head = getattr(self.mtp[-1], "confidence_head", None)
+         if head is None:
+@@ -240,6 +255,93 @@
+         mx.async_eval([item.state for item in cache])
+         return True
+ 
++    def mtp_tree_verify_supported(self, start):
++        c = self._config
++        from . import decode_fused
++
++        if not decode_fused.tree_index_ok(c, start, max_depth=max(1, int(c.dspark_block_size or 5))):
++            return False
++        return all(decode_fused.supported(layer, c) for layer in getattr(self, "layers", ()))
++
++    def mtp_partial_rollback_tree(self, cache, path_indices):
++        """Commit strictly the accepted tree path [0, p_1, ..., p_m] to all 40 layers."""
++        stash = getattr(cache[0], "_mtp_tree_stash", None)
++        if stash is None:
++            return False
++        inputs, snapshots, before, verify_states, tree_spec = stash
++        r_n = int(inputs.shape[1])
++        path = [int(i) for i in path_indices]
++        if not path or path[0] != 0 or any(not (0 <= i < r_n) for i in path):
++            return False
++        # Verify path is a valid root-to-node ancestor chain in tree_spec
++        if tuple(path) != tree_spec["ancestors"][path[-1]]:
++            return False
++        if any(item.size() != before + r_n for item in cache):
++            return False
++        cache[0]._mtp_tree_stash = None
++        count = len(path)
++        end = before + count
++        history = None
++        if self._hasher is not None:
++            path_tokens = np.asarray(inputs, dtype=np.int64)[:, path]
++            _, history = self._hasher(path_tokens, snapshots[0][0][6])
++        path_arr = mx.array(path, mx.int32)
++        is_linear_prefix = path == list(range(count))
++        c = self._config
++        for i, (item, snapshot, state) in enumerate(zip(cache, snapshots, verify_states)):
++            _, padding, lengths = snapshot
++            old_w, packed_new = state["tree_window"]
++            acc_new = packed_new[:, :count] if is_linear_prefix else packed_new[:, path_arr]
++            item[1] = mx.concatenate([old_w[:, count:], acc_new], axis=1)
++            ratio = item.compress_ratio
++            if ratio and i in c.kv_source_layers:
++                n_old = before // ratio
++                if ratio == 1:
++                    if is_linear_prefix:
++                        growth.truncate(item, 2, n_old + count)
++                        growth.truncate(item, 3, n_old + count)
++                    else:
++                        growth.truncate(item, 2, n_old)
++                        growth.truncate(item, 3, n_old)
++                        kv_new = state.get("tree_kv_new")
++                        ik_new = state.get("tree_ik_new")
++                        if kv_new is not None:
++                            item[2] = growth.append(item, 2, item[2], kv_new[:, path_arr], n_old)
++                        if ik_new is not None:
++                            item[3] = growth.append(item, 3, item[3], ik_new[:, path_arr], n_old)
++                else:
++                    pair_slots = tree_spec["r2_node_pair_slots"][path[-1]]
++                    n_pairs = len(pair_slots)
++                    if list(pair_slots) == list(range(n_pairs)):
++                        growth.truncate(item, 2, n_old + n_pairs)
++                        growth.truncate(item, 3, n_old + n_pairs)
++                    else:
++                        growth.truncate(item, 2, n_old)
++                        growth.truncate(item, 3, n_old)
++                        if n_pairs:
++                            ps_arr = mx.array(list(pair_slots), mx.int32)
++                            kv_new = state.get("tree_kv_new")
++                            ik_new = state.get("tree_ik_new")
++                            if kv_new is not None:
++                                item[2] = growth.append(item, 2, item[2], kv_new[:, ps_arr], n_old)
++                            if ik_new is not None:
++                                item[3] = growth.append(item, 3, item[3], ik_new[:, ps_arr], n_old)
++                    kv_raw, gate_raw = state["tree_compressor"]
++                    if end % ratio == 1:
++                        last_idx = path[-1]
++                        item[4] = kv_raw[:, last_idx : last_idx + 1]
++                        item[5] = gate_raw[:, last_idx : last_idx + 1]
++                    else:
++                        item[4] = kv_raw[:, :0]
++                        item[5] = gate_raw[:, :0]
++            item[0] = mx.array([end], mx.int32)
++            if i == 0 and history is not None:
++                item[6] = mx.array(history, mx.int64)
++            item.left_padding, item.lengths = padding, lengths
++            item.advance(count)
++        mx.async_eval([item.state for item in cache])
++        return True
++
+     def __call__(
+         self, input_ids, cache=None, inputs_embeds=None, token_types=None, **kwargs
+     ):
+@@ -249,7 +351,8 @@
+         return_hidden = bool(kwargs.pop("return_hidden", False))
+         target_verify = kwargs.pop("target_verify", False)
+         n_confirmed = kwargs.pop("n_confirmed", 0)
+-        verify = bool(target_verify or n_confirmed)
++        verify_tree_parents = kwargs.pop("verify_tree_parents", None)
++        verify = bool(target_verify or n_confirmed or verify_tree_parents is not None)
+         active = getattr(self, "_omlx_dspark_decode_enabled", False)
+         capture_dspark = kwargs.pop("return_dspark_hidden", False)
+         capture = return_hidden or bool(capture_dspark)
+@@ -266,6 +369,7 @@
+             before = cache[0].size()
+             snapshots = [(list(c.cache), c.left_padding, c.lengths) for c in cache]
+             verify_states = [{} for _ in cache]
++        tree_out = {} if verify_tree_parents is not None else None
+         result = self._forward(
+             input_ids,
+             cache=cache,
+@@ -273,10 +377,21 @@
+             token_types=token_types,
+             return_dspark_hidden=capture or prime,
+             mtp_verify_states=verify_states,
++            verify_tree_parents=verify_tree_parents,
++            _verify_tree_out=tree_out,
+             **kwargs,
+         )
+         if verify:
+-            cache[0]._mtp_draft_stash = (input_ids, snapshots, before, verify_states)
++            if verify_tree_parents is not None:
++                cache[0]._mtp_tree_stash = (
++                    input_ids,
++                    snapshots,
++                    before,
++                    verify_states,
++                    tree_out["spec"],
++                )
++            else:
++                cache[0]._mtp_draft_stash = (input_ids, snapshots, before, verify_states)
+         if prime:
+             logits, hidden = result
+             # The draft ring retains one window; reset across omitted spans
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -779,6 +779,9 @@
+     graft_proposed: int = 0
+     graft_verified: int = 0
+     graft_accepted: int = 0
++    tree_cycles: int = 0
++    tree_branch_hits: int = 0
++    tree_branch_extra_toks: int = 0
+     cycles: int = 0  # number of verify cycles run
+     accepts: int = 0  # accepted draft tokens (depth-k: sum over positions)
+     rejects: int = 0  # cycles that ended in a rejection
+@@ -860,6 +863,7 @@
+     copy_drafts: bool = False
+     draft_cut_k: Optional[Any] = None
+     draft_graft_s: Optional[Any] = None
++    draft_tree_bundle: Optional[Any] = None
+     # A consumed priming context proves this request's hidden capture works.
+     head_history_primed: bool = False
+     # Sampler for draft tokens (lazily resolved). For stochastic target
+@@ -2088,19 +2092,22 @@
+     cache: List[Any],
+     n_confirmed: int = 0,
+     capture_layer_ids: Optional[List[int]] = None,
++    verify_tree_parents: Optional[Tuple[int, ...]] = None,
+ ) -> Tuple[Any, Any, Optional[list], Optional[List[Any]]]:
+     """``_call_backbone`` plus the drafter's layer captures as a 4th entry.
+ 
+     Without a capture request this defers to ``_call_backbone`` so the
+     plain forward keeps one entry point.
+     """
+-    if not capture_layer_ids:
++    if not capture_layer_ids and verify_tree_parents is None:
+         if n_confirmed:
+             plain = _call_backbone(model, inputs, cache, n_confirmed=n_confirmed)
+         else:
+             plain = _call_backbone(model, inputs, cache)
+         return (*plain, None)
+-    return _call_backbone_impl(model, inputs, cache, n_confirmed, capture_layer_ids)
++    return _call_backbone_impl(
++        model, inputs, cache, n_confirmed, capture_layer_ids, verify_tree_parents
++    )
+ 
+ 
+ def _call_backbone_impl(
+@@ -2109,6 +2116,7 @@
+     cache: List[Any],
+     n_confirmed: int,
+     capture_layer_ids: Optional[List[int]],
++    verify_tree_parents: Optional[Tuple[int, ...]] = None,
+ ) -> Tuple[Any, Any, Optional[list], Optional[List[Any]]]:
+     """Run the backbone with ``return_hidden=True`` and normalise the result.
+ 
+@@ -2139,6 +2147,8 @@
+         kwargs["n_confirmed"] = n_confirmed
+     if capture_layer_ids:
+         kwargs["capture_layer_ids"] = list(capture_layer_ids)
++    if verify_tree_parents is not None:
++        kwargs["verify_tree_parents"] = tuple(verify_tree_parents)
+     dspark_verify = bool(n_confirmed and _dspark_host(model) is not None)
+     _rollback_mod.set_undo_armed(True)
+     # The affine verify qmm kernel is a Qwen-specific optimization. Keep the
+@@ -2919,6 +2929,7 @@
+     state.copy_drafts = False
+     state.draft_cut_k = None
+     state.draft_graft_s = None
++    state.draft_tree_bundle = None
+     if depth is None:
+         depth = state.controller.cur if state.controller is not None else state.depth
+     depth = min(int(depth), int(getattr(host.args, "dspark_block_size", depth)))
+@@ -2955,10 +2966,22 @@
+     procs = _proc_list(gen_batch)
+     is_greedy = _is_greedy(gen_batch)
+     markov_argmax_fn = getattr(host, "dspark_markov_argmax", None)
++    markov_top2_fn = getattr(host, "dspark_markov_top2", None)
+     use_greedy_argmax = (
+         is_greedy and procs is None and callable(markov_argmax_fn)
++    )
++    use_markov_tree = (
++        use_greedy_argmax
++        and use_conf
++        and conf_cost is not None
++        and depth >= 3
++        and state.hist_offset >= int(getattr(host.args, "window_size", 128) or 128)
++        and bool(getattr(host, "_omlx_dspark_markov_tree", False))
++        and callable(markov_top2_fn)
+     )
+     draft_toks: List[Any] = []
++    draft_tok2s: List[Any] = []
++    draft_margins: List[Any] = []
+     draft_lps: List[Any] = []
+     draft_accept_lps: List[Any] = []
+     markov_embs: List[Any] = []
+@@ -2970,8 +2993,17 @@
+     # before the loop and rewind after.
+     snap = _snap_snapshotable(procs)
+ 
+-    if use_greedy_argmax:
++    if use_markov_tree:
+         for idx in range(depth):
++            token, tok2, margin, embedding = markov_top2_fn(previous, logits[0, idx])
++            markov_embs.append(embedding)
++            token = _ensure_uint32(token)
++            draft_toks.append(token)
++            draft_tok2s.append(_ensure_uint32(tok2))
++            draft_margins.append(margin)
++            previous = token.reshape(1)
++    elif use_greedy_argmax:
++        for idx in range(depth):
+             token, embedding = markov_argmax_fn(previous, logits[0, idx])
+             if use_conf:
+                 markov_embs.append(embedding)
+@@ -3049,14 +3081,40 @@
+                     and getattr(host, "_omlx_dspark_suffix_graft", False)
+                 ):
+                     state.draft_graft_s = surv[-1]
++                if use_markov_tree:
++                    # Compute calibrated Rank-2 probabilities in-graph with ZERO extra
++                    # MarkovHead reads; defer 2-step alt rollout lazily to candidate tree
++                    # cycles only (eliminating ~0.7 ms/cycle overhead on linear cycles!).
++                    tok2_arr = mx.concatenate(draft_tok2s)  # (depth,)
++                    margin_arr = mx.concatenate(draft_margins).astype(mx.float32)  # (depth,)
++                    p2 = 0.78 * mx.minimum(
++                        1.0 - probs,
++                        probs * mx.exp(-margin_arr),
++                    )
++                    tree_floats = mx.concatenate([probs, p2])  # (2 * depth,)
++                    state.draft_tree_bundle = (
++                        depth,
++                        logits,
++                        hidden_dspark,
++                        tok2_arr,
++                        tree_floats,
++                    )
+             elif conf_thr is not None:
+                 keep = (probs >= float(conf_thr)).astype(mx.int32)
+                 cut_k = mx.cumprod(keep).sum()
+                 if min_k > 0:
+                     cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
+                 state.draft_cut_k = cut_k
+-    if state.draft_cut_k is not None and state.draft_graft_s is not None:
+-        mx.async_eval(state.drafts, state.draft_cut_k, state.draft_graft_s)
++    if state.draft_tree_bundle is not None or state.draft_graft_s is not None:
++        eval_list = [state.drafts]
++        if state.draft_cut_k is not None:
++            eval_list.append(state.draft_cut_k)
++        if state.draft_graft_s is not None:
++            eval_list.append(state.draft_graft_s)
++        if state.draft_tree_bundle is not None:
++            eval_list.append(state.draft_tree_bundle[3])
++            eval_list.append(state.draft_tree_bundle[4])
++        mx.async_eval(*eval_list)
+     elif state.draft_cut_k is not None:
+         mx.async_eval(state.drafts, state.draft_cut_k)
+     else:
+@@ -4137,6 +4195,183 @@
+     if depth != state.depth or room < depth:
+         return []
+     return state.context_copy.propose(committed_ids[-1], depth)
++
++
++
++
++def _plan_markov_tree(
++    trunk_ids: List[int],
++    tree_ints: List[int],
++    tree_floats: List[float],
++    depth: int,
++    cost_curve: Tuple[float, ...],
++    min_k: int,
++    max_nodes: int = 8,
++    room_depth: int = 1000,
++    margin: float = 1.008,
++) -> Optional[Tuple[List[int], Tuple[int, ...]]]:
++    """Choose the globally optimal prefix-closed subtree (R <= max_nodes) maximizing E[tok]/T(R).
++
++    Returns ``(node_draft_tokens, parents)`` when a branched tree strictly beats the best
++    linear chain (where ``parents`` has length R = 1 + len(node_draft_tokens) with root -1),
++    or ``None`` when the best linear chain wins (letting the standard linear + suffix-graft
++    path run untouched).
++    """
++    if depth < 2 or len(trunk_ids) < depth or room_depth < 1:
++        return None
++    f_star = int(tree_ints[0])
++    tok2 = [int(x) for x in tree_ints[1 : 1 + depth]]
++    alt0, alt1, alt2 = int(tree_ints[1 + depth]), int(tree_ints[2 + depth]), int(tree_ints[3 + depth])
++    probs = [float(x) for x in tree_floats[:depth]]
++    p2 = [float(x) for x in tree_floats[depth : 2 * depth]]
++    p_alt1, p_alt2 = float(tree_floats[2 * depth]), float(tree_floats[2 * depth + 1])
++
++    # Cumulative trunk survival S[j] = prod_{i=0..j} probs[i]
++    surv = []
++    acc = 1.0
++    for p in probs:
++        acc *= p
++        surv.append(acc)
++    surv_before = [1.0] + surv[:-1]
++
++    max_d = min(depth, room_depth)
++    if max_d < 1:
++        return None
++
++    def cost_of(r_n: int) -> float:
++        idx = r_n - 1
++        if idx < len(cost_curve):
++            return cost_curve[idx]
++        step = max(1e-3, cost_curve[-1] - cost_curve[-2])
++        return cost_curve[-1] + step * (idx - (len(cost_curve) - 1))
++
++    # 1. Best linear chain score (b1 = 0, b2 = 0)
++    best_lin_score = -1.0
++    for lt in range(min(min_k, max_d), max_d + 1):
++        exp_t = 1.0 + sum(surv[:lt])
++        sc = exp_t / cost_of(1 + lt)
++        if sc > best_lin_score:
++            best_lin_score = sc
++
++    # 2. Candidate primary branch at f_star (tokens: alt0 at depth f_star+1, alt1 at +2, alt2 at +3)
++    # Require distinct token from trunk[f_star]
++    b1_toks: List[int] = []
++    b1_weights: List[float] = []
++    if 0 <= f_star < max_d and alt0 != trunk_ids[f_star]:
++        w0 = surv_before[f_star] * p2[f_star]
++        b1_toks.append(alt0)
++        b1_weights.append(w0)
++        if f_star + 1 < max_d:
++            w1 = w0 * p_alt1
++            b1_toks.append(alt1)
++            b1_weights.append(w1)
++            if f_star + 2 < max_d:
++                w2 = w1 * p_alt2
++                b1_toks.append(alt2)
++                b1_weights.append(w2)
++
++    # 3. Optional secondary 1-token leaf branch at best f2 != f_star in {0, 1, 2}
++    f2_best = -1
++    w_f2 = 0.0
++    for j in range(min(3, max_d)):
++        if j == f_star or tok2[j] == trunk_ids[j]:
++            continue
++        wj = surv_before[j] * p2[j]
++        if wj > w_f2:
++            w_f2 = wj
++            f2_best = j
++
++    # Require a clear margin over linear to avoid noisy borderline branches
++    best_score = best_lin_score * margin
++    best_cfg = None
++
++    for lt in range(max(1, min(min_k, max_d)), max_d + 1):
++        base_exp = 1.0 + sum(surv[:lt])
++        max_b1 = len(b1_toks) if lt >= f_star + 1 else 0
++        for lb1 in range(0, max_b1 + 1):
++            r_b1 = 1 + lt + lb1
++            if r_b1 > max_nodes:
++                break
++            e_b1 = base_exp + sum(b1_weights[:lb1])
++            if lb1 > 0:
++                sc = e_b1 / cost_of(r_b1)
++                if sc > best_score:
++                    best_score = sc
++                    best_cfg = (lt, lb1, False)
++            if f2_best >= 0 and lt >= f2_best + 1 and r_b1 + 1 <= max_nodes:
++                sc2 = (e_b1 + w_f2) / cost_of(r_b1 + 1)
++                if sc2 > best_score:
++                    best_score = sc2
++                    best_cfg = (lt, lb1, True)
++
++    if best_cfg is None:
++        return None
++
++    lt, lb1, use_b2 = best_cfg
++    # Build topological node list:
++    #   node 0: next_main (parent -1)
++    #   nodes 1..lt: trunk[0..lt-1] (parent 0..lt-1)
++    #   nodes lt+1..lt+lb1: b1[0..lb1-1] (parent f_star, lt+1, ...)
++    #   optional last node: tok2[f2_best] (parent f2_best)
++    draft_tokens = list(trunk_ids[:lt])
++    parents = [-1] + list(range(0, lt))
++    if lb1 > 0:
++        cur_p = f_star  # trunk index f_star has parent node index f_star (node 0 -> depth 1, node 1 -> depth 2, ...)
++        for j in range(lb1):
++            draft_tokens.append(b1_toks[j])
++            parents.append(cur_p)
++            cur_p = len(parents) - 1
++    if use_b2:
++        draft_tokens.append(tok2[f2_best])
++        parents.append(f2_best)
++    return draft_tokens, tuple(parents)
++
++
++def _select_markov_fork_candidate(
++    trunk_ids: List[int],
++    tok2: List[int],
++    probs: List[float],
++    p2: List[float],
++    depth: int,
++    cost_curve: Tuple[float, ...],
++    min_k: int,
++    max_nodes: int = 8,
++    room_depth: int = 1000,
++    margin: float = 1.008,
++) -> int:
++    """Fast CPU pre-filter: return best fork f_star in {0, 1, 2} only if an optimistic
++    2-step continuation (p_alt=0.90) could beat the best linear chain; else -1."""
++    max_d = min(depth, room_depth)
++    if depth < 2 or len(trunk_ids) < depth or max_d < 1:
++        return -1
++    surv = []
++    acc = 1.0
++    for p in probs:
++        acc *= p
++        surv.append(acc)
++    surv_before = [1.0] + surv[:-1]
++    best_f = -1
++    best_gain = 0.0
++    for j in range(min(3, max_d)):
++        if tok2[j] == trunk_ids[j]:
++            continue
++        g = surv_before[j] * p2[j]
++        if g > best_gain:
++            best_gain = g
++            best_f = j
++    if best_f < 0:
++        return -1
++    opt_ints = [best_f] + tok2 + [tok2[best_f], -2, -3]
++    opt_floats = probs + p2 + [0.90, 0.90]
++    if (
++        _plan_markov_tree(
++            trunk_ids, opt_ints, opt_floats, depth, cost_curve, min_k,
++            max_nodes=max_nodes, room_depth=room_depth, margin=margin,
++        )
++        is None
++    ):
++        return -1
++    return best_f
+ 
+ 
+ def _run_verify_cycle_chain(
+@@ -4181,6 +4416,97 @@
+     graft_count = 0
+     graft_s = state.draft_graft_s
+     state.draft_graft_s = None
++    tree_bundle = state.draft_tree_bundle
++    state.draft_tree_bundle = None
++    tree_parents: Optional[Tuple[int, ...]] = None
++    tree_path: Optional[List[int]] = None
++    tree_trunk_len = 0
++    if (
++        tree_bundle is not None
++        and is_greedy
++        and procs is None
++        and not state.copy_drafts
++        and verify_result is None
++    ):
++        _tree_host = _dspark_host(gen_batch.model)
++        _tree_ok_fn = getattr(_tree_host, "mtp_tree_verify_supported", None)
++        if (
++            _tree_host is not None
++            and callable(getattr(_tree_host, "mtp_partial_rollback_tree", None))
++            and callable(_tree_ok_fn)
++        ):
++            cache_start = gen_batch.prompt_cache[0].size() if gen_batch.prompt_cache else 0
++            if _tree_ok_fn(cache_start):
++                t_depth, t_logits, t_hidden, tok2_arr, t_floats_arr = tree_bundle
++                trunk_ids = [int(x) for x in state.drafts.tolist()]
++                tok2_ids = [int(x) for x in tok2_arr.tolist()]
++                tf_vals = [float(x) for x in t_floats_arr.tolist()]
++                t_probs = tf_vals[:t_depth]
++                t_p2 = tf_vals[t_depth : 2 * t_depth]
++                t_curve = (
++                    getattr(_tree_host, "_omlx_dspark_tree_cost_curve", None)
++                    or getattr(_tree_host, "_omlx_dspark_confidence_cost_curve", None)
++                    or (33.8, 38.3, 43.8, 48.3, 52.4, 55.6, 60.2, 64.6)
++                )
++                # Deterministic context-length per-row indexer cost adjustment (>16K; never wall-clock!)
++                ctx_bump = 0.08 * max(0, (cache_start - 16384) // 8192)
++                if ctx_bump > 0.0:
++                    t_curve = tuple(v + ctx_bump * idx for idx, v in enumerate(t_curve))
++                min_k = max(0, min(t_depth, int(getattr(_tree_host, "_omlx_dspark_confidence_min_depth", 0))))
++                room_d = max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1)
++                f_star = _select_markov_fork_candidate(
++                    trunk_ids, tok2_ids, t_probs, t_p2, t_depth, t_curve, min_k,
++                    max_nodes=8, room_depth=room_d,
++                )
++                if f_star >= 0:
++                    alt0_tok = tok2_ids[f_star]
++                    alt1_tok, alt2_tok = 0, 0
++                    p_alt1, p_alt2 = 0.0, 0.0
++                    max_d = min(t_depth, room_d)
++                    if f_star + 1 < max_d:
++                        _t_alt0 = time.perf_counter()
++                        _mk_argmax = getattr(_tree_host, "dspark_markov_argmax", None)
++                        _conf_fn = getattr(_tree_host, "dspark_confidence", None)
++                        if callable(_mk_argmax) and callable(_conf_fn):
++                            a0_arr = mx.array([alt0_tok], dtype=mx.uint32)
++                            a1_arr, emb_a0 = _mk_argmax(a0_arr, t_logits[0, f_star + 1])
++                            a1_arr = _ensure_uint32(a1_arr)
++                            if f_star + 2 < max_d:
++                                a2_arr, emb_a1 = _mk_argmax(a1_arr.reshape(1), t_logits[0, f_star + 2])
++                                a2_arr = _ensure_uint32(a2_arr)
++                                h_alt = t_hidden[:, f_star + 1 : f_star + 3]
++                                m_alt = mx.stack([emb_a0, emb_a1], axis=1)
++                            else:
++                                a2_arr = a1_arr
++                                h_alt = t_hidden[:, f_star + 1 : f_star + 2]
++                                m_alt = emb_a0[:, None]
++                            alt_cl = _conf_fn(h_alt, m_alt)
++                            alt_pr = mx.sigmoid(alt_cl[0].astype(mx.float32))
++                            alt_pair = mx.concatenate([a1_arr.reshape(1), a2_arr.reshape(1)])
++                            mx.eval(alt_pair, alt_pr)
++                            alt_toks_out = alt_pair.tolist()
++                            alt_pr_out = alt_pr.tolist()
++                            alt1_tok = int(alt_toks_out[0])
++                            alt2_tok = int(alt_toks_out[1])
++                            p_alt1 = float(alt_pr_out[0])
++                            p_alt2 = float(alt_pr_out[1]) if len(alt_pr_out) > 1 else 0.0
++                        state.stats.mtp_head_ms += (time.perf_counter() - _t_alt0) * 1000
++                    t_ints = [f_star] + tok2_ids + [alt0_tok, alt1_tok, alt2_tok]
++                    t_floats = t_probs + t_p2 + [p_alt1, p_alt2]
++                    plan = _plan_markov_tree(
++                        trunk_ids, t_ints, t_floats, t_depth, t_curve, min_k,
++                        max_nodes=8, room_depth=room_d,
++                    )
++                    if plan is not None:
++                        tree_draft_toks, tree_parents = plan
++                        # Count trunk length (nodes whose parent == idx - 1 from root)
++                        lt = 0
++                        while lt + 1 < len(tree_parents) and tree_parents[lt + 1] == lt:
++                            lt += 1
++                        tree_trunk_len = lt
++                        state.drafts = mx.array(tree_draft_toks, dtype=mx.uint32)
++                        state.draft_cut_k = None
++                        graft_s = None
+     if state.draft_cut_k is not None and not state.copy_drafts and verify_result is None:
+         full_k = int(state.drafts.shape[0])
+         cut_k = max(0, min(full_k, int(state.draft_cut_k.item())))
+@@ -4242,6 +4568,7 @@
+             gen_batch.prompt_cache,
+             n_confirmed=1,
+             capture_layer_ids=_drafter_capture_ids(gen_batch.model),
++            verify_tree_parents=tree_parents,
+         )
+     logits, hidden, gdn_states = verify_result[:3]
+     captured = verify_result[3] if len(verify_result) > 3 else None
+@@ -4274,7 +4601,45 @@
+     )
+     predrafted = False
+ 
+-    if k == 0:
++    if tree_parents is not None:
++        # Greedy tree verification walk: follow matching child at each step!
++        targets = _greedy_targets(combined_lp)  # (R,)
++        host_arr = mx.concatenate([targets, state.drafts.astype(mx.int32)])
++        tree_host = host_arr.tolist()
++        r_n = len(tree_parents)
++        target_ids = tree_host[:r_n]
++        node_draft_ids = tree_host[r_n:]  # length r_n - 1 (for nodes 1..r_n-1)
++        state.stats.backbone_ms += (time.perf_counter() - t0) * 1000
++        t0 = time.perf_counter()
++        children: List[List[int]] = [[] for _ in range(r_n)]
++        for ni in range(1, r_n):
++            children[tree_parents[ni]].append(ni)
++        cur = 0
++        tree_path = [0]
++        draft_ids = []
++        while True:
++            pred = int(target_ids[cur])
++            matched_child = -1
++            for ch in children[cur]:
++                if int(node_draft_ids[ch - 1]) == pred:
++                    matched_child = ch
++                    break
++            if matched_child >= 0:
++                draft_ids.append(pred)
++                tree_path.append(matched_child)
++                cur = matched_child
++            else:
++                emit_last_id = pred
++                emit_last_lp = combined_lp[cur]
++                break
++        m = len(draft_ids)
++        state.stats.tree_cycles += 1
++        if any(idx > tree_trunk_len for idx in tree_path):
++            state.stats.tree_branch_hits += 1
++            # Extra tokens beyond first branch point (the branch node + any accepted children)
++            first_b = next(pos for pos, idx in enumerate(tree_path) if idx > tree_trunk_len)
++            state.stats.tree_branch_extra_toks += len(tree_path) - first_b
++    elif k == 0:
+         # Depth-0 cycle (controller escape hatch): the forward above was a
+         # plain 1-token step at [next_main]; sample its next token and emit
+         # it as the bonus. No drafts to accept, nothing to roll back —
+@@ -4390,7 +4755,11 @@
+     if limit < m:
+         m = limit
+         emit_last_id = draft_ids[m]
+-        emit_last_lp = combined_lp[m]
++        if tree_path is not None:
++            tree_path = tree_path[: m + 1]
++            emit_last_lp = combined_lp[tree_path[m]]
++        else:
++            emit_last_lp = combined_lp[m]
+ 
+     terminal = None
+     if semantic is not None:
+@@ -4409,7 +4778,11 @@
+                     raise SemanticGuardError('model clamp violates semantic commit bound')
+                 m = narrowed
+             emit_last_id = draft_ids[m]
+-            emit_last_lp = combined_lp[m]
++            if tree_path is not None:
++                tree_path = tree_path[: m + 1]
++                emit_last_lp = combined_lp[tree_path[m]]
++            else:
++                emit_last_lp = combined_lp[m]
+             # The shortened model-legal sequence may no longer reach terminal.
+             # Re-preview that exact candidate; never carry stale ownership.
+ 
+@@ -4478,11 +4851,13 @@
+         state.copy_drafts = False
+         state.draft_cut_k = None
+         state.draft_graft_s = None
++        state.draft_tree_bundle = None
+         if terminal is not None:
+             host = _dspark_host(gen_batch.model)
+             if host is None:
+                 raise SemanticGuardError('terminal commit lacks native append-only context hook')
+-            host.dspark_append_context(hidden[:, :m + 1], state.mtp_cache)
++            term_h = hidden[:, mx.array(tree_path, mx.int32)] if tree_path is not None else hidden[:, :m + 1]
++            host.dspark_append_context(term_h, state.mtp_cache)
+             state.hist_offset += m + 1
+             state.next_main = None
+             state.drafts = None
+@@ -4494,7 +4869,7 @@
+         committed_ids = [int(d) for d in draft_ids[:m]] + [int(emit_last_id)]
+         committed = mx.array(committed_ids, dtype=mx.uint32)
+         next_main = committed[-1:]
+-        hidden_rows = hidden[:, : m + 1]
++        hidden_rows = hidden[:, mx.array(tree_path, mx.int32)] if tree_path is not None else hidden[:, : m + 1]
+         prev_buf = None
+         if procs is not None:
+             prev_buf = gen_batch._token_context[0].tokens
+@@ -4532,7 +4907,7 @@
+         for j in range(m):
+             # Block drafters carry no draft distribution; the target row is
+             # the distribution the accepted token was verified against.
+-            draft_lp = state.draft_lps[j] if state.draft_lps else combined_lp[j]
++            draft_lp = state.draft_lps[j] if state.draft_lps else combined_lp[tree_path[j] if tree_path is not None else j]
+             state.queue.append((int(draft_ids[j]), draft_lp, "draft"))
+         state.queue.append(
+             (int(emit_last_id), emit_last_lp, "bonus" if m == k else "verify")
+@@ -4554,6 +4929,9 @@
+         t0 = time.perf_counter()
+         if commit_cache is not None:
+             gen_batch.prompt_cache = commit_cache(m)
++        elif tree_path is not None:
++            if not gen_batch.model.mtp_partial_rollback_tree(gen_batch.prompt_cache, tree_path):
++                raise _MtpStepFallback("tree rollback failed")
+         elif m == k and gdn_states is None:
+             _clear_rollback(gen_batch.prompt_cache)
+         elif not _chain_rollback(

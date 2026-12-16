@@ -1,0 +1,52 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-markov-tree",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused, target-attn-fused, target-proj-bfx-fused, prefill-attn-act-fused, dspark-cost-scheduler and dspark-suffix-graft",
+  "scope": "Bit-exact Markov-Tree speculative decoding (R<=8, greedy processor-free) over DSpark with zero extra dspark_forward calls: (1) head.py + dspark.py: add fused single-pass markov_top2_from_token returning (tok1, tok2, margin, emb) with identical bandwidth to markov_argmax_from_token; (2) decode_layer.py + decode_fused.py + kernels.py + engram.py: add WIN_MODE=3 zero-copy Flash-Sparse tree attention over (old_win, packed_new), two-part branch-exact ratio=2/ratio=1 tree compressor & indexer, and causal tree Engram hashing; (3) mtp.py + language.py: add mtp_partial_rollback_tree for O(1) ping-pong accepted-path state refresh across all 40 layers; (4) batch_generator.py: roll 2 Markov continuation steps on the highest-gain fork in-graph, choose globally optimal prefix-closed subtree maximizing E[tok]/T(R) over R<=8, and preserve 100% bit-exact greedy tokens and 283-slot checkpoints.",
+  "patch_sha256": "e2db5396a94986c81c79261563989c2a9fac33d979b2277db847a6c71a65e985",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "52405796515c0420ca5de2af50bcdaee5ffe2542d102e45f3c3c35af5df35344",
+      "after": "2a952033ea4813bd19b590dfbcc59c7e276a8b2df6456f8372c215b9d724a1c9"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "846cc5a09890ada469845c9f77db6581153fc79cf6a3d1a1138ff96284e30634",
+      "after": "ef93cce698d11de5b487b3199832b2a514cb211d7634db80592c519e964dfa67"
+    },
+    "omlx/patches/deepseek_v41/engram.py": {
+      "before": "3b36eb12a2815834e64775af0c1b1f1b67a9917c9cd5a7b1df59b998c1d2fa0f",
+      "after": "1dc7dee2f4f49795118e16647d2d2c69da8412fff299daabfc39b00d03876723"
+    },
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": "0e847f93497f447cece737c8e117853a3c021eaa88ad73f7a9164a2ba62a9251",
+      "after": "22f0c1ca91c5a23d06d9edb51020ec5b64cc1af3edca17ee2aebac286772ad84"
+    },
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "4f7f4473031d923099e06c496d5e43c8114358adc73ce6cfb405e3d1657a4256",
+      "after": "3c814dd0a3865387d5613453d49dec962518d8340f55d11f1be16be213848d26"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "f3586e43bdc1e93ac8cef0098887b6fc57363ca5f6287da0560e1dc5f599c57a",
+      "after": "c9aad59f241804e5cdf1be211afd24c4126575058a9cbc6c02456b06a58913b8"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "8956f31558d33cb86a6ce05d55c31be207629c77be41f126f8adb852dece601a",
+      "after": "ad934d3053149238d5a06c51f26944781cfd5c58e35d99058ec7edb749d7adba"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "ca8d9f31fce905ff7a0f6b0aa83488058cb54397a7c144b0d191173bbab03b2a",
+      "after": "1e92ce577964ce47c67158351ce0bf37bea8ae2872b0b4d03601c8ce2c4c2ff6"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "d84f04281f128482f2b5bc3b906abf7fe6e8fbcae6cfa3fcbdc49405e24f6422",
+      "after": "69c063577112f9543c2ba5bab2fadf9bcbfb36560b1fa7f2233ff69192b6dd8b"
+    }
+  },
+  "retained": [
+    "Zero extra dspark_forward calls; trunk MarkovHead weights read once per position",
+    "Linear cycles (high-confidence trunk) take the unchanged linear verify + Suffix Grafting path",
+    "WIN_MODE=3 zero-copy tree window attention preserves bit-exact FP32/BF16 Flash-Sparse arithmetic",
+    "Temporary state isolation + O(1) ping-pong growth.truncate/append commits strictly the accepted path",
+    "Disabled by default in configure_mtp(markov_tree=False); enabled cleanly via mtp_lifecycle.DSPARK_MARKOV_TREE"
+  ]
+}
