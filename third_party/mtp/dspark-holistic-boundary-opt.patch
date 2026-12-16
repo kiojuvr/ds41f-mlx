@@ -1,0 +1,1653 @@
+--- a/omlx/patches/deepseek_v41/cache.py
++++ b/omlx/patches/deepseek_v41/cache.py
+@@ -28,8 +28,13 @@
+         offsets = self.cache[0]
+         if offsets is None:
+             return 0
++        cached = getattr(self, "_ds41_size_host", None)
++        if cached is not None and cached[0] is offsets:
++            return cached[1]
+         # A single row already contains its maximum; avoid a GPU reduction.
+-        return int(offsets.item() if offsets.size == 1 else mx.max(offsets).item())
++        val = int(offsets.item() if offsets.size == 1 else mx.max(offsets).item())
++        self._ds41_size_host = (offsets, val)
++        return val
+ 
+     @property
+     def meta_state(self):
+@@ -56,13 +61,17 @@
+ 
+     def extract(self, idx):
+         result = type(self)(self.compress_ratio)
+-        if self.batch_size == 1 and idx in (0, -1):
++        single_row = self.batch_size == 1 and idx in (0, -1)
++        if single_row:
+             # Forward passes run on extracted rows. Share the arrays and the
+             # growth registry so appends keep extending the same storage.
+             if getattr(self, "_ds41_buffers", None) is None:
+                 self._ds41_buffers = {}
+             result.cache = list(self.cache)
+             result._ds41_buffers = self._ds41_buffers
++            hist_cached = getattr(self, "_engram_hist_host", None)
++            if hist_cached is not None and hist_cached[0] is result.cache[6]:
++                result._engram_hist_host = hist_cached
+         else:
+             result.cache = [
+                 x[idx : idx + 1] if x is not None else None for x in self.cache
+@@ -73,7 +82,8 @@
+         # extend() pads every slot to the widest row; a padded row fails the
+         # cumulative-state checks in the prefix cache, so trim to this row's
+         # own offset. The window keeps min(offset, width) rows.
+-        offset = int(result.cache[0].item())
++        offset = self.size() if single_row else int(result.cache[0].item())
++        result._ds41_size_host = (result.cache[0], offset)
+         limits = {
+             1: offset,
+             2: offset // ratio if ratio else 0,
+@@ -90,6 +100,17 @@
+     @classmethod
+     def merge(cls, caches):
+         result = cls(caches[0].compress_ratio if caches else 0)
++        if len(caches) == 1:
++            other = caches[0]
++            result.cache = list(other.cache)
++            result.left_padding = mx.zeros((other.batch_size,), mx.int32)
++            sz_cached = getattr(other, "_ds41_size_host", None)
++            if sz_cached is not None and sz_cached[0] is result.cache[0]:
++                result._ds41_size_host = sz_cached
++            hist_cached = getattr(other, "_engram_hist_host", None)
++            if hist_cached is not None and hist_cached[0] is result.cache[6]:
++                result._engram_hist_host = hist_cached
++            return result
+         for other in caches:
+             if result.cache[0] is None and result.left_padding is None:
+                 result.cache = list(other.cache)
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -43,6 +43,16 @@
+         as_type<bfloat16_t>(ushort(raw.y >> 16))
+     );
+ }
++
++inline void _v41_reduce_fm8(thread float &bv, thread int &bi) {
++    float ov; int oi;
++    ov = simd_shuffle_xor(bv, 2u); oi = simd_shuffle_xor(bi, 2u);
++    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++    ov = simd_shuffle_xor(bv, 4u); oi = simd_shuffle_xor(bi, 4u);
++    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++    ov = simd_shuffle_xor(bv, 16u); oi = simd_shuffle_xor(bi, 16u);
++    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++}
+ """
+ 
+ # BF16 weight x FP32 activation vocabulary projection using FP32 8x8 simdgroup_matrix MMA
+@@ -272,7 +282,180 @@
+     second = _launch(x_flat[half:], weight, rows, width, nq - half, (nq - half, rows))
+     return mx.concatenate([first, second], axis=0).reshape(*x.shape[:-1], rows)
+ 
++# Fused greedy argmax over BF16 head weights for nq = 1..8 (zero [NQ, V] FP32 logits
++# DRAM traffic). Uses the exact FP32 MMA accumulation order of _BF16_HEAD_MMA8 across
++# RPT=4 consecutive 8-row tiles (32 vocab rows/TG), reducing all 8 fm lanes per fixed
++# query fn via 3 simd_shuffle_xor ops (masks 2, 4, 16) inside ks==0, then Pass-2 over
++# NTG partials. For nq > 8, delegates to exact argmax(project_logits) to avoid 16-row
++# register spilling while still bypassing logsumexp.
++_BF16_HEAD_ARGMAX_MMA8_P1 = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint tg_id = threadgroup_position_in_grid.x;
++    const uint base_r = tg_id * uint(RPT * 8);
++    if (base_r >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool v0 = int(fn) < nb, v1 = int(fn + 1u) < nb;
++    const device float* x0 = x + size_t(v0 ? fn : 0u) * K;
++    const device float* x1 = x + size_t(v1 ? fn + 1u : 0u) * K;
+ 
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    threadgroup float red[KS * 64];
++    float bv0 = -INFINITY, bv1 = -INFINITY;
++    int bi0 = 0x7fffffff, bi1 = 0x7fffffff;
++
++    for (uint rt = 0u; rt < uint(RPT); ++rt) {
++        const uint r0 = base_r + rt * 8u;
++        if (r0 >= uint(N)) break;
++        const bool r_valid = (r0 + fm) < uint(N);
++        const uint row_idx = r_valid ? (r0 + fm) : 0u;
++        const device bfloat16_t* wrow = w + size_t(row_idx) * K;
++
++        simdgroup_matrix<float, 8, 8> acc, a, b;
++        acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++        for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++            const uint base = blk * 32u;
++            const uint4 wb = *reinterpret_cast<const device uint4*>(wrow + base + 4u * fn);
++            const float4 w0 = unpack_bf16_4(wb.xy);
++            const float4 w1 = unpack_bf16_4(wb.zw);
++            const float4 xa = select(float4(0.0f), *reinterpret_cast<const device float4*>(x0 + base + 4u * fm), v0);
++            const float4 xb = select(float4(0.0f), *reinterpret_cast<const device float4*>(x1 + base + 4u * fm), v1);
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                a.thread_elements()[0] = w0[j];
++                a.thread_elements()[1] = w1[j];
++                b.thread_elements()[0] = xa[j];
++                b.thread_elements()[1] = xb[j];
++                simdgroup_multiply_accumulate(acc, a, b, acc);
++            }
++        }
++        red[ks * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++        red[ks * 64u + fm * 8u + fn + 1u] = acc.thread_elements()[1];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (ks == 0u && r_valid) {
++            const int cur_i = int(r0 + fm);
++            if (v0) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++                if (s > bv0 || (s == bv0 && cur_i < bi0)) { bv0 = s; bi0 = cur_i; }
++            }
++            if (v1) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++                if (s > bv1 || (s == bv1 && cur_i < bi1)) { bv1 = s; bi1 = cur_i; }
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (ks == 0u) {
++        _v41_reduce_fm8(bv0, bi0);
++        _v41_reduce_fm8(bv1, bi1);
++        if (fm == 0u) {
++            if (v0) {
++                part_val[size_t(fn) * uint(NTG) + tg_id] = bv0;
++                part_idx[size_t(fn) * uint(NTG) + tg_id] = bi0;
++            }
++            if (v1) {
++                part_val[size_t(fn + 1u) * uint(NTG) + tg_id] = bv1;
++                part_idx[size_t(fn + 1u) * uint(NTG) + tg_id] = bi1;
++            }
++        }
++    }
++"""
++
++_BF16_HEAD_ARGMAX_P2 = r"""
++    const uint q = threadgroup_position_in_grid.y;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    threadgroup float sg_val[8];
++    threadgroup int sg_idx[8];
++    const size_t base = size_t(q) * uint(NTG);
++    float v = -INFINITY;
++    int ix = 0x7fffffff;
++    for (uint i = tid; i < uint(NTG); i += 256u) {
++        const float cv = part_val[base + i];
++        const int ci = part_idx[base + i];
++        if (cv > v || (cv == v && ci < ix)) { v = cv; ix = ci; }
++    }
++    for (uint off = 16u; off > 0u; off >>= 1) {
++        const float ov = simd_shuffle_xor(v, off);
++        const int oi = simd_shuffle_xor(ix, off);
++        if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
++    }
++    if (lane == 0u) { sg_val[sg] = v; sg_idx[sg] = ix; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u) {
++        float tv = (lane < 8u) ? sg_val[lane] : -INFINITY;
++        int ti = (lane < 8u) ? sg_idx[lane] : 0x7fffffff;
++        for (uint off = 4u; off > 0u; off >>= 1) {
++            const float ov = simd_shuffle_xor(tv, off);
++            const int oi = simd_shuffle_xor(ti, off);
++            if (ov > tv || (ov == tv && oi < ti)) { tv = ov; ti = oi; }
++        }
++        if (lane == 0u) out_tok[q] = ti;
++    }
++"""
++
++
++@cache
++def _argmax_mma_kernels():
++    k8 = mx.fast.metal_kernel(
++        name="v41_bf16_head_argmax_mma8_p1",
++        input_names=["x", "w", "nbp"],
++        output_names=["part_val", "part_idx"],
++        source=_BF16_HEAD_ARGMAX_MMA8_P1,
++        header=_BF16_MMA_HEADER,
++    )
++    p2 = mx.fast.metal_kernel(
++        name="v41_bf16_head_argmax_p2",
++        input_names=["part_val", "part_idx"],
++        output_names=["out_tok"],
++        source=_BF16_HEAD_ARGMAX_P2,
++    )
++    return k8, p2
++
++
++def project_argmax(x, weight):
++    """Fused greedy argmax(project_logits(x, weight), axis=-1) -> int32 (0-bit identical)."""
++    rows, width = weight.shape
++    nq = x.size // width
++    if (
++        weight.dtype != mx.bfloat16
++        or x.shape[-1] != width
++        or not 1 <= nq <= 8
++        or width % 64 != 0
++        or width < 256
++        or rows < 4096
++        or mx.default_device() == mx.cpu
++    ):
++        return mx.argmax(project_logits(x, weight), axis=-1).astype(mx.int32)
++    x_fp32 = x.astype(mx.float32)
++    ks = 2
++    rpt = 4
++    k8, p2 = _argmax_mma_kernels()
++    ntg = (rows + rpt * 8 - 1) // (rpt * 8)
++    pv, pi = k8(
++        inputs=[x_fp32.reshape(nq, width), weight, _nbp_const(nq)],
++        template=[("N", rows), ("K", width), ("KS", ks), ("RPT", rpt), ("NTG", ntg)],
++        grid=(ntg * ks * 32, 1, 1),
++        threadgroup=(ks * 32, 1, 1),
++        output_shapes=[(nq, ntg), (nq, ntg)],
++        output_dtypes=[mx.float32, mx.int32],
++    )
++    return p2(
++        inputs=[pv, pi],
++        template=[("NTG", ntg)],
++        grid=(256, nq, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[x.shape[:-1]],
++        output_dtypes=[mx.int32],
++    )[0]
++
++
++
+ # Narrow-K (MarkovHead, K=256) vectorized projection: 128-bit uint4 BF16 loads
+ # (8 weights/load), shared-memory input cache xs[K], optional fused bias add,
+ # and a two-pass fused argmax variant for greedy DSpark draft steps.
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -588,6 +588,9 @@
+         kv_stages = kv3q.reshape(3, 1, 1, r_n, hd)
+         for i, item in enumerate(cache):
+             item.append(kv_stages[i])
++    # Kick GPU execution of the 3-stage context append immediately while CPU builds
++    # the downstream proposal_forward graph.
++    mx.async_eval(*(item.keys for item in cache if item.keys is not None))
+     return True
+ 
+ 
+@@ -667,18 +670,26 @@
+         return (joined @ self.proj.weight.astype(mx.float32).T).squeeze(-1)
+ 
+ 
+-def decode_dspark_block(blk, h, pre, cache, c):
++def decode_dspark_block(blk, h, pre, cache, c, *, prev_ffn_post=None, defer_post=False):
+     """Fused DSpark stage forward reusing decode_fused + decode_moe Metal kernels.
+ 
+     Preserves exact FP32 SDPA with learned attn_sink, flash-1017 pre_woa FP8
+     boundary, and MXFP8/MXFP4 weight arithmetic (within 1 BF16 ULP of unfused
+     DSparkBlock, matching WP-C decode_block_verify on target layers).
+     """
+-    r_n = h.shape[1]
+     hc, dim = c.hc_mult, c.dim
+     att = blk.attn
+-    hf = h.reshape(r_n, hc * dim)
+-    coef_a, _, xq, _ = DF.mix_nb(blk, "attn", c, hf, pre.reshape(r_n, hc))
++    if prev_ffn_post is not None:
++        prev_f, prev_h2, prev_fo, prev_fc = prev_ffn_post
++        r_n = int(prev_f.shape[0])
++        coef_a, _, xq, hf = DF.mix_nb(
++            blk, "attn", c, prev_h2, pre.reshape(r_n, hc),
++            sub=prev_f, post=prev_fo, comb=prev_fc,
++        )
++    else:
++        r_n = h.shape[1]
++        hf = h.reshape(r_n, hc * dim)
++        coef_a, _, xq, _ = DF.mix_nb(blk, "attn", c, hf, pre.reshape(r_n, hc))
+     ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
+     qa, kv_in = DF.gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=True)
+     pos_range = range(cache.offset, cache.offset + r_n)
+@@ -780,6 +791,8 @@
+     coef_f, x2, _, h2 = DF.mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
+     fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
+     f = DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=True)[0]
++    if defer_post:
++        return None, fp.reshape(1, r_n, hc), (f, h2, fo, fc)
+     h3 = DF.hc_post_nb(f, h2, fo, fc, c)
+     return h3.reshape(1, r_n, hc, dim), fp.reshape(1, r_n, hc)
+ 
+@@ -908,11 +921,36 @@
+     )
+     h = mx.repeat(model.embed(ids)[..., None, :], c.hc_mult, -2)
+     pre = mx.broadcast_to((mx.arange(c.hc_mult) == 0).astype(mx.float32), h.shape[:-1])
+-    for stage, item in zip(model.mtp, cache):
+-        h, pre = stage(h, pre, item)
++    if (
++        h.shape[0] == 1
++        and 1 <= h.shape[1] <= 8
++        and len(model.mtp) >= 2
++        and all(type(st) is DSparkBlock and DF.supported(st, st._config) for st in model.mtp)
++    ):
++        pending_post = None
++        last_idx = len(model.mtp) - 1
++        for s_idx, (stage, item) in enumerate(zip(model.mtp, cache)):
++            if s_idx < last_idx:
++                h, pre, pending_post = decode_dspark_block(
++                    stage, h, pre, item, stage._config,
++                    prev_ffn_post=pending_post,
++                    defer_post=True,
++                )
++            else:
++                h, pre = decode_dspark_block(
++                    stage, h, pre, item, stage._config,
++                    prev_ffn_post=pending_post,
++                    defer_post=False,
++                )
++    else:
++        for stage, item in zip(model.mtp, cache):
++            h, pre = stage(h, pre, item)
+     final = model.mtp[-1]
+     h = hc_pre(h, pre)
+     logits = project_logits(final.norm(h), model.head.weight)
++    # Kick GPU execution of the 3 DSpark stages + LM head immediately while CPU builds
++    # the 5x Markov + ConfidenceHead graph.
++    mx.async_eval(logits, h)
+     return logits, h
+ 
+ 
+@@ -1085,21 +1123,34 @@
+         else:
+             for s, item in enumerate(rb):
+                 item.append(kv_b[s : s + 1, None, :, :])
++    ring_keys = [item.keys for rb in rings_list for item in rb if item.keys is not None]
++    if ring_keys:
++        mx.async_eval(*ring_keys)
+     return True
+ 
+ 
+-def decode_dspark_block_branches(blk, h, pre, stage_caches, width, c):
++def decode_dspark_block_branches(
++    blk, h, pre, stage_caches, width, c, *, prev_ffn_post=None, defer_post=False,
++):
+     """Fused DSpark stage forward batched across B branches (total rows B * width <= 16).
+ 
+     Reads all attention/MoE weights ONCE across all B branches via row-invariant MMA
+     kernels and runs per-branch 128-slot ring SDPA, matching decode_dspark_block 0-bit.
+     """
+     b_cnt = len(stage_caches)
+-    r_tot = int(h.shape[1])
+     hc, dim = c.hc_mult, c.dim
+     att = blk.attn
+-    hf = h.reshape(r_tot, hc * dim)
+-    coef_a, _, xq, _ = DF.mix_nb(blk, "attn", c, hf, pre.reshape(r_tot, hc))
++    if prev_ffn_post is not None:
++        prev_f, prev_h2, prev_fo, prev_fc = prev_ffn_post
++        r_tot = int(prev_f.shape[0])
++        coef_a, _, xq, hf = DF.mix_nb(
++            blk, "attn", c, prev_h2, pre.reshape(r_tot, hc),
++            sub=prev_f, post=prev_fo, comb=prev_fc,
++        )
++    else:
++        r_tot = int(h.shape[1])
++        hf = h.reshape(r_tot, hc * dim)
++        coef_a, _, xq, _ = DF.mix_nb(blk, "attn", c, hf, pre.reshape(r_tot, hc))
+     ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
+     qa, kv_in = DF.gemv_fp8_nb(xq, att.wq_a, att.wkv, mma=True)
+     all_pos = [int(sc.offset) + j for sc in stage_caches for j in range(width)]
+@@ -1225,6 +1276,8 @@
+     coef_f, x2, _, h2 = DF.mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
+     fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
+     f = DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=True)[0]
++    if defer_post:
++        return None, fp.reshape(1, r_tot, hc), (f, h2, fo, fc)
+     h3 = DF.hc_post_nb(f, h2, fo, fc, c)
+     return h3.reshape(1, r_tot, hc, dim), fp.reshape(1, r_tot, hc)
+ 
+@@ -1268,13 +1321,25 @@
+     ids_all = mx.concatenate(seq_parts, axis=1)  # (1, b_cnt * width)
+     h = mx.repeat(model.embed(ids_all)[..., None, :], c.hc_mult, -2)
+     pre = mx.broadcast_to((mx.arange(c.hc_mult) == 0).astype(mx.float32), h.shape[:-1])
++    pending_post = None
++    last_idx = len(model.mtp) - 1
+     for s_idx, stage in enumerate(model.mtp):
+-        h, pre = decode_dspark_block_branches(
+-            stage, h, pre, [rb[s_idx] for rb in rings_list], width, stage._config
+-        )
++        if s_idx < last_idx:
++            h, pre, pending_post = decode_dspark_block_branches(
++                stage, h, pre, [rb[s_idx] for rb in rings_list], width, stage._config,
++                prev_ffn_post=pending_post,
++                defer_post=True,
++            )
++        else:
++            h, pre = decode_dspark_block_branches(
++                stage, h, pre, [rb[s_idx] for rb in rings_list], width, stage._config,
++                prev_ffn_post=pending_post,
++                defer_post=False,
++            )
+     final = model.mtp[-1]
+     h_out = hc_pre(h, pre)  # (1, b_cnt * width, dim)
+     logits_all = project_logits(final.norm(h_out), model.head.weight)  # ONE 1GB head read!
++    mx.async_eval(logits_all, h_out)
+     lg_list = [logits_all[:, b * width : (b + 1) * width] for b in range(b_cnt)]
+     h_list = [h_out[:, b * width : (b + 1) * width] for b in range(b_cnt)]
+     return lg_list, h_list
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -31,7 +31,7 @@
+     decode_pooled_kv_bf16,
+     prefill_two_stage_attention_fused,
+ )
+-from .head import project_logits
++from .head import project_argmax, project_logits
+ from .hyper_connection import (
+     fused_hc_post,
+     fused_hc_pre_norm,
+@@ -1049,6 +1049,18 @@
+         return h, fp
+ 
+ 
++def _engram_history_host(cache_item):
++    arr = cache_item[6]
++    if arr is None:
++        return None
++    cached = getattr(cache_item, "_engram_hist_host", None)
++    if cached is not None and cached[0] is arr:
++        return cached[1]
++    hist_np = np.asarray(arr, dtype=np.int64)
++    cache_item._engram_hist_host = (arr, hist_np)
++    return hist_np
++
++
+ class LanguageModel(DSparkMixin, nn.Module):
+     def __init__(self, config):
+         super().__init__()
+@@ -1121,6 +1133,8 @@
+             raise ValueError(
+                 "DSpark target capture currently requires one unpadded row"
+             )
++        input_ids_host = kwargs.get("_input_ids_host")
++        return_argmax_only = bool(kwargs.get("return_argmax_only", False))
+         captured = {}
+         results, rows = [], [[] for _ in self.layers]
+         for row in range(input_ids.shape[0]):
+@@ -1158,10 +1172,21 @@
+             verify_tree_parents = kwargs.get("verify_tree_parents")
+             hashes, history = (None, None)
+             if self._hasher is not None:
++                ids_host = (
++                    input_ids_host
++                    if (
++                        input_ids_host is not None
++                        and input_ids.shape[0] == 1
++                        and begin == 0
++                        and end == input_ids.shape[1]
++                    )
++                    else ids
++                )
++                hist_host = _engram_history_host(rc[0])
+                 if verify_tree_parents is not None:
+-                    hashes = self._hasher.hash_tree(ids, verify_tree_parents, rc[0][6], image_mask)
++                    hashes = self._hasher.hash_tree(ids_host, verify_tree_parents, hist_host, image_mask)
+                 else:
+-                    hashes, history = self._hasher(ids, rc[0][6], image_mask)
++                    hashes, history = self._hasher(ids_host, hist_host, image_mask)
+             h = mx.repeat(h[..., None, :], c.hc_mult, -2)
+             pre = mx.broadcast_to(
+                 (mx.arange(c.hc_mult) == 0).astype(mx.float32), h.shape[:-1]
+@@ -1216,6 +1241,8 @@
+             # CED tail and 2047/2048 chunk widths, so size classes never
+             # reuse). Decode/verify widths stay lazy for latency.
+             prefill_backpressure = end - begin >= 256
++            new_end = start + end - begin
++            end_arr = mx.array([new_end], mx.int32)
+             with prefetch.forward() if prefetch is not None else nullcontext():
+                 if prefetch is not None and c.engram_layer_ids:
+                     first = self.layers[c.engram_layer_ids[0]].engram.embed
+@@ -1246,14 +1273,20 @@
+                         image_mask,
+                         ced_tail=ced_tail if ced_tail is not None and i >= ced_mid else None,
+                     )
++                    if i == 0 and shared.get("_verify_rows") and not prefill_backpressure:
++                        # Kick Layer 0 onto Metal immediately while CPU builds Layers 1..39.
++                        mx.async_eval(h, pre)
+                     if prefetch is not None and "engram" in layer:
+                         mx.async_eval(h, pre)
+                     if prefill_backpressure:
+                         mx.eval(h, pre)
+                         mx.clear_cache()
+-                    rc[i][0] = mx.array([start + end - begin], mx.int32)
++                    rc[i][0] = end_arr
++                    rc[i]._ds41_size_host = (end_arr, new_end)
+                     if history is not None and i == 0:
+-                        rc[i][6] = mx.array(history, mx.int64)
++                        hist_arr = mx.array(history, mx.int64)
++                        rc[i][6] = hist_arr
++                        rc[i]._engram_hist_host = (hist_arr, history)
+                     for slot in range(1, 7):
+                         if rc[i][slot] is None:
+                             width = c.index_head_dim if slot == 3 else c.head_dim
+@@ -1268,22 +1301,36 @@
+                                 mx.zeros((1, 0), mx.int64) if slot == 6 else empty
+                             )
+                     rows[i].append(rc[i])
+-            logits = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
+-            # The scheduler discards this tail-only result. Ordinary forward
+-            # calls still return real logits for every input token.
+-            results.append(
+-                mx.pad(
+-                    logits,
+-                    [
+-                        (0, 0),
+-                        (begin, input_ids.shape[1] - end),
+-                        (0, 0),
+-                    ],
++            if (
++                return_argmax_only
++                and input_ids.shape[0] == 1
++                and begin == 0
++                and end == input_ids.shape[1]
++            ):
++                results.append(project_argmax(self.norm(hc_pre(h, pre)), self.head.weight))
++            else:
++                logits = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
++                # The scheduler discards this tail-only result. Ordinary forward
++                # calls still return real logits for every input token.
++                results.append(
++                    mx.pad(
++                        logits,
++                        [
++                            (0, 0),
++                            (begin, input_ids.shape[1] - end),
++                            (0, 0),
++                        ],
++                    )
+                 )
+-            )
+         for i, item in enumerate(cache):
+             merged = DeepseekV41Cache.merge(rows[i])
+             item.cache = merged.cache
++            sz_cached = getattr(merged, "_ds41_size_host", None)
++            if sz_cached is not None and sz_cached[0] is item.cache[0]:
++                item._ds41_size_host = sz_cached
++            hist_cached = getattr(merged, "_engram_hist_host", None)
++            if hist_cached is not None and hist_cached[0] is item.cache[6]:
++                item._engram_hist_host = hist_cached
+             item.advance(input_ids.shape[1])
+         logits = mx.concatenate(results, 0)
+         if capture:
+@@ -1304,6 +1351,8 @@
+         *,
+         verify_states_list=None,
+         return_dspark_hidden=False,
++        _branch_ids_host=None,
++        return_argmax_only=False,
+     ):
+         """Run B independent branches with ragged verify lengths sum(r_b) <= MAX_BATCH
+         in a single weight-streaming forward pass (bit-exact to B independent calls)."""
+@@ -1350,7 +1399,12 @@
+         if self._hasher is not None:
+             branch_hashes = []
+             for b in range(b_cnt):
+-                hb, hist_b = self._hasher(branch_inputs[b], rc_all[b][0][6], None)
++                inp_h = (
++                    _branch_ids_host[b]
++                    if (_branch_ids_host is not None and _branch_ids_host[b] is not None)
++                    else branch_inputs[b]
++                )
++                hb, hist_b = self._hasher(inp_h, _engram_history_host(rc_all[b][0]), None)
+                 branch_hashes.append(hb)
+                 histories[b] = hist_b
+             hashes = np.concatenate(branch_hashes, axis=1)
+@@ -1362,6 +1416,8 @@
+         shareds = [{} for _ in range(b_cnt)]
+         batch_shared = {}
+         captured = {}
++        new_ends = [starts[b] + row_counts[b] for b in range(b_cnt)]
++        end_arrs = [mx.array([ne], mx.int32) for ne in new_ends]
+         prefetch = getattr(self, "_engram_prefetch", None)
+         with prefetch.forward() if prefetch is not None else nullcontext():
+             if prefetch is not None and c.engram_layer_ids:
+@@ -1389,13 +1445,18 @@
+                     row_counts,
+                     c,
+                 )
++                if i == 0:
++                    mx.async_eval(h, pre)
+                 if prefetch is not None and "engram" in layer:
+                     mx.async_eval(h, pre)
+                 for b in range(b_cnt):
+                     rc_bi = rc_all[b][i]
+-                    rc_bi[0] = mx.array([starts[b] + row_counts[b]], mx.int32)
++                    rc_bi[0] = end_arrs[b]
++                    rc_bi._ds41_size_host = (end_arrs[b], new_ends[b])
+                     if histories[b] is not None and i == 0:
+-                        rc_bi[6] = mx.array(histories[b], mx.int64)
++                        hist_arr = mx.array(histories[b], mx.int64)
++                        rc_bi[6] = hist_arr
++                        rc_bi._engram_hist_host = (hist_arr, histories[b])
+                     for slot in range(1, 7):
+                         if rc_bi[slot] is None:
+                             width = c.index_head_dim if slot == 3 else c.head_dim
+@@ -1415,13 +1476,22 @@
+             for i, item in enumerate(caches[b]):
+                 merged = DeepseekV41Cache.merge([rc_all[b][i]])
+                 item.cache = merged.cache
++                sz_cached = getattr(merged, "_ds41_size_host", None)
++                if sz_cached is not None and sz_cached[0] is item.cache[0]:
++                    item._ds41_size_host = sz_cached
++                hist_cached = getattr(merged, "_engram_hist_host", None)
++                if hist_cached is not None and hist_cached[0] is item.cache[6]:
++                    item._engram_hist_host = hist_cached
+                 item.advance(r_b)
+ 
+-        logits_all = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
++        if return_argmax_only:
++            out_all = project_argmax(self.norm(hc_pre(h, pre)), self.head.weight)
++        else:
++            out_all = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
+         logits_list = []
+         off = 0
+         for r_b in row_counts:
+-            logits_list.append(logits_all[:, off : off + r_b])
++            logits_list.append(out_all[:, off : off + r_b])
+             off += r_b
+ 
+         if return_dspark_hidden:
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -45,6 +45,7 @@
+ 
+ class DSparkMixin:
+     _omlx_mtp_multi_request = True
++    _omlx_supports_holistic_opt = True
+ 
+     def _omlx_prefill(self, input_ids, cache=None, **kwargs):
+         """Scheduler cache-only entry; normal forward retains full logits."""
+@@ -210,7 +211,11 @@
+         stash = getattr(cache[0], "_mtp_draft_stash", None)
+         if stash is None:
+             return accepted == num_drafts
+-        inputs, snapshots, before, verify_states = stash
++        if len(stash) >= 6:
++            inputs, snapshots, before, verify_states, inputs_host, hist_host = stash[:6]
++        else:
++            inputs, snapshots, before, verify_states = stash
++            inputs_host = hist_host = None
+         if inputs.shape[1] != num_drafts + 1:
+             return False
+         if any(item.size() != before + inputs.shape[1] for item in cache):
+@@ -224,35 +229,53 @@
+         end = before + count
+         history = None
+         if self._hasher is not None:
+-            # Slice on the already-materialized numpy view rather than creating a lazy MLX
+-            # slice, which would serialize behind async DSpark work launched before rollback.
+-            _, history = self._hasher(
+-                np.asarray(inputs, dtype=np.int64)[:, :count], snapshots[0][0][6]
++            # Slice on the host-cached numpy view rather than syncing MLX arrays behind
++            # async DSpark work launched before rollback.
++            inp_np = (
++                inputs_host
++                if inputs_host is not None
++                else np.asarray(inputs, dtype=np.int64)
+             )
++            prev_hist = hist_host if hist_host is not None else snapshots[0][0][6]
++            _, history = self._hasher(inp_np[:, :count], prev_hist)
++        end_arr = mx.array([end], mx.int32)
++        dirty = [end_arr]
+         for i, (item, snapshot, state) in enumerate(
+             zip(cache, snapshots, verify_states)
+         ):
+             _, padding, lengths = snapshot
+             window_end = min(before, self._config.window_size) + count
+-            item[1] = state["window"][
++            w_new = state["window"][
+                 :, max(0, window_end - self._config.window_size) : window_end
+             ]
++            item[1] = w_new
++            dirty.append(w_new)
+             ratio = item.compress_ratio
+             if ratio:
+                 growth.truncate(item, 2, end // ratio)
+                 growth.truncate(item, 3, end // ratio)
++                if item[2] is not None:
++                    dirty.append(item[2])
++                if item[3] is not None:
++                    dirty.append(item[3])
+                 if ratio > 1:
+                     kv, gate = state["compressor"]
+                     projected_end = before % ratio + count
+                     cutoff = projected_end // ratio * ratio
+                     item[4] = kv[:, cutoff:projected_end]
+                     item[5] = gate[:, cutoff:projected_end]
+-            item[0] = mx.array([end], mx.int32)
++                    dirty.append(item[4])
++                    dirty.append(item[5])
++            item[0] = end_arr
++            item._ds41_size_host = (end_arr, end)
+             if i == 0 and history is not None:
+-                item[6] = mx.array(history, mx.int64)
++                hist_arr = mx.array(history, mx.int64)
++                item[6] = hist_arr
++                item._engram_hist_host = (hist_arr, history)
++                dirty.append(hist_arr)
+             item.left_padding, item.lengths = padding, lengths
+             item.advance(count)
+-        mx.async_eval([item.state for item in cache])
++        mx.async_eval(*dirty)
+         return True
+ 
+     def mtp_tree_verify_supported(self, start):
+@@ -268,7 +291,11 @@
+         stash = getattr(cache[0], "_mtp_tree_stash", None)
+         if stash is None:
+             return False
+-        inputs, snapshots, before, verify_states, tree_spec = stash
++        if len(stash) >= 7:
++            inputs, snapshots, before, verify_states, tree_spec, inputs_host, hist_host = stash[:7]
++        else:
++            inputs, snapshots, before, verify_states, tree_spec = stash
++            inputs_host = hist_host = None
+         r_n = int(inputs.shape[1])
+         path = [int(i) for i in path_indices]
+         if not path or path[0] != 0 or any(not (0 <= i < r_n) for i in path):
+@@ -283,11 +310,18 @@
+         end = before + count
+         history = None
+         if self._hasher is not None:
+-            path_tokens = np.asarray(inputs, dtype=np.int64)[:, path]
+-            _, history = self._hasher(path_tokens, snapshots[0][0][6])
++            inp_np = (
++                inputs_host
++                if inputs_host is not None
++                else np.asarray(inputs, dtype=np.int64)
++            )
++            prev_hist = hist_host if hist_host is not None else snapshots[0][0][6]
++            _, history = self._hasher(inp_np[:, path], prev_hist)
+         path_arr = mx.array(path, mx.int32)
+         is_linear_prefix = path == list(range(count))
+         c = self._config
++        end_arr = mx.array([end], mx.int32)
++        dirty = [end_arr]
+         for i, (item, snapshot, state) in enumerate(zip(cache, snapshots, verify_states)):
+             _, padding, lengths = snapshot
+             old_w, packed_new = state["tree_window"]
+@@ -334,12 +368,25 @@
+                     else:
+                         item[4] = kv_raw[:, :0]
+                         item[5] = gate_raw[:, :0]
+-            item[0] = mx.array([end], mx.int32)
++            dirty.append(item[1])
++            if ratio and i in c.kv_source_layers:
++                if item[2] is not None:
++                    dirty.append(item[2])
++                if item[3] is not None:
++                    dirty.append(item[3])
++                if ratio > 1:
++                    dirty.append(item[4])
++                    dirty.append(item[5])
++            item[0] = end_arr
++            item._ds41_size_host = (end_arr, end)
+             if i == 0 and history is not None:
+-                item[6] = mx.array(history, mx.int64)
++                hist_arr = mx.array(history, mx.int64)
++                item[6] = hist_arr
++                item._engram_hist_host = (hist_arr, history)
++                dirty.append(hist_arr)
+             item.left_padding, item.lengths = padding, lengths
+             item.advance(count)
+-        mx.async_eval([item.state for item in cache])
++        mx.async_eval(*dirty)
+         return True
+ 
+     def __call__(
+@@ -363,10 +410,15 @@
+                 raise ValueError("CED prefill cannot supply full hidden/verify states")
+         prime = active and not capture and not verify and input_ids.shape[0] == 1
+         verify_states = None
++        inputs_host = kwargs.get("_input_ids_host")
++        hist_host = None
+         if verify:
+             if input_ids.shape[0] != 1 or inputs_embeds is not None:
+                 raise ValueError("DSpark verification requires one text decode row")
+             before = cache[0].size()
++            hc0 = getattr(cache[0], "_engram_hist_host", None)
++            if hc0 is not None and hc0[0] is cache[0][6]:
++                hist_host = hc0[1]
+             snapshots = [(list(c.cache), c.left_padding, c.lengths) for c in cache]
+             verify_states = [{} for _ in cache]
+         tree_out = {} if verify_tree_parents is not None else None
+@@ -389,9 +441,18 @@
+                     before,
+                     verify_states,
+                     tree_out["spec"],
++                    inputs_host,
++                    hist_host,
+                 )
+             else:
+-                cache[0]._mtp_draft_stash = (input_ids, snapshots, before, verify_states)
++                cache[0]._mtp_draft_stash = (
++                    input_ids,
++                    snapshots,
++                    before,
++                    verify_states,
++                    inputs_host,
++                    hist_host,
++                )
+         if prime:
+             logits, hidden = result
+             # The draft ring retains one window; reset across omitted spans
+@@ -427,6 +488,8 @@
+         *,
+         verify=True,
+         return_dspark_hidden=False,
++        _branch_ids_host=None,
++        return_argmax_only=False,
+     ):
+         """Verify or decode B independent branches (total rows <= 16) in ONE fused backbone pass.
+ 
+@@ -450,20 +513,34 @@
+             stash_meta = None
+             if verify:
+                 verify_states_list = [[{} for _ in cb] for cb in caches]
+-                stash_meta = [
+-                    (
+-                        inp_b,
+-                        [(list(item.cache), item.left_padding, item.lengths) for item in cb],
+-                        cb[0].size(),
+-                        vs_b,
++                stash_meta = []
++                for b_idx, (inp_b, cb, vs_b) in enumerate(
++                    zip(norm_inputs, caches, verify_states_list)
++                ):
++                    hc0 = getattr(cb[0], "_engram_hist_host", None)
++                    hh = hc0[1] if (hc0 is not None and hc0[0] is cb[0][6]) else None
++                    ih = (
++                        _branch_ids_host[b_idx]
++                        if (_branch_ids_host is not None and _branch_ids_host[b_idx] is not None)
++                        else None
+                     )
+-                    for inp_b, cb, vs_b in zip(norm_inputs, caches, verify_states_list)
+-                ]
++                    stash_meta.append(
++                        (
++                            inp_b,
++                            [(list(item.cache), item.left_padding, item.lengths) for item in cb],
++                            cb[0].size(),
++                            vs_b,
++                            ih,
++                            hh,
++                        )
++                    )
+             res = self._forward_ragged_branches(
+                 norm_inputs,
+                 caches,
+                 verify_states_list=verify_states_list,
+                 return_dspark_hidden=return_dspark_hidden,
++                _branch_ids_host=_branch_ids_host,
++                return_argmax_only=return_argmax_only,
+             )
+             if verify:
+                 for cb, meta in zip(caches, stash_meta):
+@@ -473,12 +550,19 @@
+         # Exact fallback when R > 16 or on CPU/unfused layers
+         logits_list = []
+         hidden_list = []
+-        for inp_b, cb in zip(norm_inputs, caches):
++        for b_idx, (inp_b, cb) in enumerate(zip(norm_inputs, caches)):
++            ih = (
++                _branch_ids_host[b_idx]
++                if (_branch_ids_host is not None and _branch_ids_host[b_idx] is not None)
++                else None
++            )
+             out = self(
+                 inp_b,
+                 cache=cb,
+                 n_confirmed=1 if verify else 0,
+                 return_dspark_hidden=return_dspark_hidden,
++                _input_ids_host=ih,
++                return_argmax_only=return_argmax_only,
+             )
+             if return_dspark_hidden:
+                 logits_list.append(out[0])
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -824,6 +824,7 @@
+     # First input token of the next verify forward. Tracked as a 1-element
+     # mx.array (uint32) so it can be concatenated with `draft_tok` cheaply.
+     next_main: Optional[Any] = None
++    next_main_id: int = -1
+ 
+     # Draft logprobs (vocab,) needed by stochastic acceptance / residual sampling.
+     draft_tok: Optional[Any] = None  # (1,) uint32
+@@ -864,6 +865,8 @@
+     draft_cut_k: Optional[Any] = None
+     draft_graft_s: Optional[Any] = None
+     draft_tree_bundle: Optional[Any] = None
++    draft_host_bundle: Optional[Any] = None
++    draft_ids_host: Optional[List[int]] = None
+     # A consumed priming context proves this request's hidden capture works.
+     head_history_primed: bool = False
+     # Sampler for draft tokens (lazily resolved). For stochastic target
+@@ -2093,20 +2096,34 @@
+     n_confirmed: int = 0,
+     capture_layer_ids: Optional[List[int]] = None,
+     verify_tree_parents: Optional[Tuple[int, ...]] = None,
++    _input_ids_host: Any = None,
++    return_argmax_only: bool = False,
+ ) -> Tuple[Any, Any, Optional[list], Optional[List[Any]]]:
+     """``_call_backbone`` plus the drafter's layer captures as a 4th entry.
+ 
+     Without a capture request this defers to ``_call_backbone`` so the
+     plain forward keeps one entry point.
+     """
+-    if not capture_layer_ids and verify_tree_parents is None:
++    if (
++        not capture_layer_ids
++        and verify_tree_parents is None
++        and _input_ids_host is None
++        and not return_argmax_only
++    ):
+         if n_confirmed:
+             plain = _call_backbone(model, inputs, cache, n_confirmed=n_confirmed)
+         else:
+             plain = _call_backbone(model, inputs, cache)
+         return (*plain, None)
+     return _call_backbone_impl(
+-        model, inputs, cache, n_confirmed, capture_layer_ids, verify_tree_parents
++        model,
++        inputs,
++        cache,
++        n_confirmed,
++        capture_layer_ids,
++        verify_tree_parents,
++        _input_ids_host=_input_ids_host,
++        return_argmax_only=return_argmax_only,
+     )
+ 
+ 
+@@ -2117,6 +2134,8 @@
+     n_confirmed: int,
+     capture_layer_ids: Optional[List[int]],
+     verify_tree_parents: Optional[Tuple[int, ...]] = None,
++    _input_ids_host: Any = None,
++    return_argmax_only: bool = False,
+ ) -> Tuple[Any, Any, Optional[list], Optional[List[Any]]]:
+     """Run the backbone with ``return_hidden=True`` and normalise the result.
+ 
+@@ -2149,7 +2168,13 @@
+         kwargs["capture_layer_ids"] = list(capture_layer_ids)
+     if verify_tree_parents is not None:
+         kwargs["verify_tree_parents"] = tuple(verify_tree_parents)
+-    dspark_verify = bool(n_confirmed and _dspark_host(model) is not None)
++    ds_host = _dspark_host(model)
++    if ds_host is not None and getattr(ds_host, "_omlx_supports_holistic_opt", False):
++        if _input_ids_host is not None:
++            kwargs["_input_ids_host"] = _input_ids_host
++        if return_argmax_only:
++            kwargs["return_argmax_only"] = True
++    dspark_verify = bool(n_confirmed and ds_host is not None)
+     _rollback_mod.set_undo_armed(True)
+     # The affine verify qmm kernel is a Qwen-specific optimization. Keep the
+     # DeepSeek target on its architecture-native quantized linear path.
+@@ -2930,6 +2955,8 @@
+     state.draft_cut_k = None
+     state.draft_graft_s = None
+     state.draft_tree_bundle = None
++    state.draft_host_bundle = None
++    state.draft_ids_host = None
+     if depth is None:
+         depth = state.controller.cur if state.controller is not None else state.depth
+     depth = min(int(depth), int(getattr(host.args, "dspark_block_size", depth)))
+@@ -3082,38 +3109,41 @@
+                 ):
+                     state.draft_graft_s = surv[-1]
+                 if use_markov_tree:
+-                    # Compute calibrated Rank-2 probabilities in-graph with ZERO extra
+-                    # MarkovHead reads; defer 2-step alt rollout lazily to candidate tree
+-                    # cycles only (eliminating ~0.7 ms/cycle overhead on linear cycles!).
++                    # Pack all host-read int & float draft signals into 2 contiguous tensors
++                    # so verify start needs ONE coalesced GPU->CPU sync (cut_k & graft_s are
++                    # derived on CPU from probs, keeping state.draft_cut_k lazy).
+                     tok2_arr = mx.concatenate(draft_tok2s)  # (depth,)
+                     margin_arr = mx.concatenate(draft_margins).astype(mx.float32)  # (depth,)
+                     p2 = 0.78 * mx.minimum(
+                         1.0 - probs,
+                         probs * mx.exp(-margin_arr),
+                     )
+-                    tree_floats = mx.concatenate([probs, p2])  # (2 * depth,)
++                    pack_ints = mx.concatenate([state.drafts, tok2_arr])  # (2 * depth,)
++                    pack_floats = mx.concatenate([probs, p2])  # (2 * depth,)
+                     state.draft_tree_bundle = (
+                         depth,
+                         logits,
+                         hidden_dspark,
+-                        tok2_arr,
+-                        tree_floats,
++                        pack_ints,
++                        pack_floats,
+                     )
++                elif is_greedy and procs is None:
++                    state.draft_host_bundle = (depth, state.drafts, probs)
+             elif conf_thr is not None:
+                 keep = (probs >= float(conf_thr)).astype(mx.int32)
+                 cut_k = mx.cumprod(keep).sum()
+                 if min_k > 0:
+                     cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
+                 state.draft_cut_k = cut_k
+-    if state.draft_tree_bundle is not None or state.draft_graft_s is not None:
++    if state.draft_tree_bundle is not None:
++        mx.async_eval(state.draft_tree_bundle[3], state.draft_tree_bundle[4])
++    elif state.draft_host_bundle is not None:
++        mx.async_eval(state.draft_host_bundle[1], state.draft_host_bundle[2])
++    elif state.draft_graft_s is not None:
+         eval_list = [state.drafts]
+         if state.draft_cut_k is not None:
+             eval_list.append(state.draft_cut_k)
+-        if state.draft_graft_s is not None:
+-            eval_list.append(state.draft_graft_s)
+-        if state.draft_tree_bundle is not None:
+-            eval_list.append(state.draft_tree_bundle[3])
+-            eval_list.append(state.draft_tree_bundle[4])
++        eval_list.append(state.draft_graft_s)
+         mx.async_eval(*eval_list)
+     elif state.draft_cut_k is not None:
+         mx.async_eval(state.drafts, state.draft_cut_k)
+@@ -3403,10 +3433,12 @@
+             # controller applies. The captured hidden of main_tok is the
+             # newest context entry; next_main is the anchor.
+             state.mtp_cache = []
++            next_main_id = int(next_main_tok.tolist()[0])
+             state.next_main = _ensure_uint32(next_main_tok)
++            state.next_main_id = next_main_id
+             state.queue.append((int(main_tok.tolist()[0]), main_lp, "init"))
+             state.queue.append(
+-                (int(next_main_tok.tolist()[0]), next_main_lp.squeeze(0), "init")
++                (next_main_id, next_main_lp.squeeze(0), "init")
+             )
+             drafter.draft([(gen_batch, state, captured, state.next_main, prev_buf)])
+             gen_batch._omlx_mtp_state = state
+@@ -3443,10 +3475,12 @@
+             if semantic is not None:
+                 raise SemanticGuardError('guarded init cannot reconstruct missing prompt context')
+             state.mtp_cache = gen_batch.model.make_mtp_cache()
++        next_main_id = int(next_main_tok.tolist()[0])
+         state.next_main = _ensure_uint32(next_main_tok)
++        state.next_main_id = next_main_id
+         state.queue.append((int(main_tok.tolist()[0]), main_lp, "init"))
+         state.queue.append(
+-            (int(next_main_tok.tolist()[0]), next_main_lp.squeeze(0), "init")
++            (next_main_id, next_main_lp.squeeze(0), "init")
+         )
+         if successor_terminal is not None:
+             # Same committed hidden append as ordinary DSpark init, no decoder
+@@ -3498,14 +3532,16 @@
+     # while the array is already evaluated to avoid re-syncing in cycle 1.
+     state = _MtpState(uid=gen_batch.uids[0])
+     state.mtp_cache = mtp_cache
++    next_main_id = int(next_main_tok.tolist()[0])
+     state.next_main = _ensure_uint32(next_main_tok)
++    state.next_main_id = next_main_id
+     state.draft_tok = _ensure_uint32(draft_tok)
+     state.draft_lp = draft_lp_2d.squeeze(0)
+     state.draft_accept_lp = draft_accept_lp_2d.squeeze(0)
+     state.draft_id = int(draft_tok.tolist()[0])
+     state.queue.append((int(main_tok.tolist()[0]), main_lp, "init"))
+     state.queue.append(
+-        (int(next_main_tok.tolist()[0]), next_main_lp.squeeze(0), "init")
++        (next_main_id, next_main_lp.squeeze(0), "init")
+     )
+ 
+     gen_batch._omlx_mtp_state = state
+@@ -4372,8 +4408,51 @@
+     ):
+         return -1
+     return best_f
++
++
++def _adjust_verify_cost_curve(
++    base_curve: Tuple[float, ...],
++    cache_start: int,
++    bump_per_8k: float = 0.08,
++) -> Tuple[float, ...]:
++    """Deterministic context-length per-row indexer cost adjustment (>16K; never wall-clock)."""
++    steps = max(0, (int(cache_start) - 16384) // 8192)
++    if steps <= 0 or bump_per_8k <= 0.0:
++        return tuple(float(v) for v in base_curve)
++    bump = float(bump_per_8k) * steps
++    return tuple(float(v) + bump * idx for idx, v in enumerate(base_curve))
+ 
+ 
++def _choose_linear_cut_k(
++    probs: List[float],
++    cost_curve: Tuple[float, ...],
++    min_k: int,
++) -> Tuple[int, float]:
++    """Deterministic CPU DP maximizing E[tok]/cost[k] from ConfidenceHead probabilities."""
++    depth = len(probs)
++    vals = [float(v) for v in cost_curve]
++    step = max(1e-3, vals[-1] - vals[-2])
++    while len(vals) <= depth:
++        vals.append(vals[-1] + step)
++    surv_acc = 1.0
++    exp_tok = 1.0
++    best_k = min_k
++    best_sc = -1.0
++    if min_k == 0:
++        best_sc = exp_tok / vals[0]
++        best_k = 0
++    for j, p in enumerate(probs):
++        surv_acc *= float(p)
++        exp_tok += surv_acc
++        k = j + 1
++        if k >= min_k:
++            sc = exp_tok / vals[k]
++            if sc > best_sc:
++                best_sc = sc
++                best_k = k
++    return best_k, surv_acc
++
++
+ def _run_verify_cycle_chain(
+     gen_batch: Any,
+     state: _MtpState,
+@@ -4418,41 +4497,55 @@
+     state.draft_graft_s = None
+     tree_bundle = state.draft_tree_bundle
+     state.draft_tree_bundle = None
++    host_bundle = state.draft_host_bundle
++    state.draft_host_bundle = None
++    draft_ids_host = state.draft_ids_host
++    state.draft_ids_host = None
+     tree_parents: Optional[Tuple[int, ...]] = None
+     tree_path: Optional[List[int]] = None
+     tree_trunk_len = 0
++    chosen_draft_ids_host: Optional[List[int]] = (
++        draft_ids_host if (state.copy_drafts and draft_ids_host is not None) else None
++    )
++    _ds_host = _dspark_host(gen_batch.model)
+     if (
+-        tree_bundle is not None
++        (tree_bundle is not None or host_bundle is not None)
+         and is_greedy
+         and procs is None
+         and not state.copy_drafts
+         and verify_result is None
++        and _ds_host is not None
+     ):
+-        _tree_host = _dspark_host(gen_batch.model)
+-        _tree_ok_fn = getattr(_tree_host, "mtp_tree_verify_supported", None)
+-        if (
+-            _tree_host is not None
+-            and callable(getattr(_tree_host, "mtp_partial_rollback_tree", None))
+-            and callable(_tree_ok_fn)
+-        ):
+-            cache_start = gen_batch.prompt_cache[0].size() if gen_batch.prompt_cache else 0
+-            if _tree_ok_fn(cache_start):
+-                t_depth, t_logits, t_hidden, tok2_arr, t_floats_arr = tree_bundle
+-                trunk_ids = [int(x) for x in state.drafts.tolist()]
+-                tok2_ids = [int(x) for x in tok2_arr.tolist()]
+-                tf_vals = [float(x) for x in t_floats_arr.tolist()]
+-                t_probs = tf_vals[:t_depth]
+-                t_p2 = tf_vals[t_depth : 2 * t_depth]
+-                t_curve = (
+-                    getattr(_tree_host, "_omlx_dspark_tree_cost_curve", None)
+-                    or getattr(_tree_host, "_omlx_dspark_confidence_cost_curve", None)
+-                    or (33.8, 38.3, 43.8, 48.3, 52.4, 55.6, 60.2, 64.6)
++        cache_start = gen_batch.prompt_cache[0].size() if gen_batch.prompt_cache else 0
++        min_k = int(getattr(_ds_host, "_omlx_dspark_confidence_min_depth", 0))
++        lin_base_curve = (
++            getattr(_ds_host, "_omlx_dspark_confidence_cost_curve", None)
++            or (33.8, 38.3, 43.8, 48.3, 52.4, 55.6)
++        )
++        lin_curve = _adjust_verify_cost_curve(lin_base_curve, cache_start)
++        trunk_ids: List[int]
++        t_probs: List[float]
++        if tree_bundle is not None:
++            t_depth, t_logits, t_hidden, pack_ints, pack_floats = tree_bundle
++            mx.eval(pack_ints, pack_floats)
++            pi_vals = pack_ints.tolist()
++            pf_vals = pack_floats.tolist()
++            trunk_ids = [int(x) for x in pi_vals[:t_depth]]
++            tok2_ids = [int(x) for x in pi_vals[t_depth : 2 * t_depth]]
++            t_probs = [float(x) for x in pf_vals[:t_depth]]
++            t_p2 = [float(x) for x in pf_vals[t_depth : 2 * t_depth]]
++            min_k = max(0, min(t_depth, min_k))
++            _tree_ok_fn = getattr(_ds_host, "mtp_tree_verify_supported", None)
++            if (
++                callable(getattr(_ds_host, "mtp_partial_rollback_tree", None))
++                and callable(_tree_ok_fn)
++                and _tree_ok_fn(cache_start)
++            ):
++                t_base_curve = (
++                    getattr(_ds_host, "_omlx_dspark_tree_cost_curve", None)
++                    or lin_base_curve
+                 )
+-                # Deterministic context-length per-row indexer cost adjustment (>16K; never wall-clock!)
+-                ctx_bump = 0.08 * max(0, (cache_start - 16384) // 8192)
+-                if ctx_bump > 0.0:
+-                    t_curve = tuple(v + ctx_bump * idx for idx, v in enumerate(t_curve))
+-                min_k = max(0, min(t_depth, int(getattr(_tree_host, "_omlx_dspark_confidence_min_depth", 0))))
++                t_curve = _adjust_verify_cost_curve(t_base_curve, cache_start)
+                 room_d = max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1)
+                 f_star = _select_markov_fork_candidate(
+                     trunk_ids, tok2_ids, t_probs, t_p2, t_depth, t_curve, min_k,
+@@ -4465,8 +4558,8 @@
+                     max_d = min(t_depth, room_d)
+                     if f_star + 1 < max_d:
+                         _t_alt0 = time.perf_counter()
+-                        _mk_argmax = getattr(_tree_host, "dspark_markov_argmax", None)
+-                        _conf_fn = getattr(_tree_host, "dspark_confidence", None)
++                        _mk_argmax = getattr(_ds_host, "dspark_markov_argmax", None)
++                        _conf_fn = getattr(_ds_host, "dspark_confidence", None)
+                         if callable(_mk_argmax) and callable(_conf_fn):
+                             a0_arr = mx.array([alt0_tok], dtype=mx.uint32)
+                             a1_arr, emb_a0 = _mk_argmax(a0_arr, t_logits[0, f_star + 1])
+@@ -4499,14 +4592,68 @@
+                     )
+                     if plan is not None:
+                         tree_draft_toks, tree_parents = plan
+-                        # Count trunk length (nodes whose parent == idx - 1 from root)
+                         lt = 0
+                         while lt + 1 < len(tree_parents) and tree_parents[lt + 1] == lt:
+                             lt += 1
+                         tree_trunk_len = lt
+                         state.drafts = mx.array(tree_draft_toks, dtype=mx.uint32)
++                        chosen_draft_ids_host = [int(x) for x in tree_draft_toks]
+                         state.draft_cut_k = None
+                         graft_s = None
++        else:
++            h_depth, hb_drafts, hb_probs = host_bundle
++            mx.eval(hb_drafts, hb_probs)
++            trunk_ids = [int(x) for x in hb_drafts.tolist()]
++            t_probs = [float(x) for x in hb_probs.tolist()]
++            min_k = max(0, min(h_depth, min_k))
++
++        if tree_parents is None:
++            full_k = len(trunk_ids)
++            cut_k, surv_end = _choose_linear_cut_k(t_probs, lin_curve, min_k)
++            cut_k = max(0, min(full_k, cut_k))
++            state.draft_cut_k = None
++            if cut_k < full_k:
++                state.drafts = state.drafts[:cut_k]
++                state.draft_lps = state.draft_lps[:cut_k]
++                if isinstance(state.draft_accept_lps, list):
++                    state.draft_accept_lps = state.draft_accept_lps[:cut_k]
++                state.stats.confidence_cuts += 1
++                state.stats.confidence_saved_rows += full_k - cut_k
++                chosen_draft_ids_host = trunk_ids[:cut_k]
++            elif (
++                graft_s is not None
++                and state.context_copy is not None
++                and hasattr(state.context_copy, "propose_graft")
++                and surv_end >= 0.45
++            ):
++                wide_cap = int(getattr(_ds_host, "_omlx_copy_max_depth", 15) or 15)
++                room = min(
++                    wide_cap - full_k,
++                    max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1 - full_k),
++                )
++                if room >= 1:
++                    anchor_id = (
++                        state.next_main_id
++                        if state.next_main_id >= 0
++                        else int(state.next_main.tolist()[0])
++                    )
++                    extra = state.context_copy.propose_graft(anchor_id, trunk_ids, room=room)
++                    if extra:
++                        extra_ints = [int(x) for x in extra]
++                        state.drafts = mx.concatenate(
++                            [state.drafts, mx.array(extra_ints, dtype=mx.uint32)]
++                        )
++                        graft_base_k = full_k
++                        graft_count = len(extra_ints)
++                        state.stats.graft_proposed += graft_count
++                        chosen_draft_ids_host = trunk_ids + extra_ints
++                    else:
++                        chosen_draft_ids_host = trunk_ids
++                else:
++                    chosen_draft_ids_host = trunk_ids
++            else:
++                chosen_draft_ids_host = trunk_ids
++            graft_s = None
+     if state.draft_cut_k is not None and not state.copy_drafts and verify_result is None:
+         full_k = int(state.drafts.shape[0])
+         cut_k = max(0, min(full_k, int(state.draft_cut_k.item())))
+@@ -4524,14 +4671,18 @@
+             and hasattr(state.context_copy, "propose_graft")
+             and float(graft_s.item()) >= 0.45
+         ):
+-            host = _dspark_host(gen_batch.model)
++            host = _ds_host
+             wide_cap = int(getattr(host, "_omlx_copy_max_depth", 15) or 15)
+             room = min(
+                 wide_cap - full_k,
+                 max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1 - full_k),
+             )
+             if room >= 1:
+-                anchor_id = int(state.next_main.tolist()[0])
++                anchor_id = (
++                    state.next_main_id
++                    if state.next_main_id >= 0
++                    else int(state.next_main.tolist()[0])
++                )
+                 d_ids = [int(x) for x in state.drafts.tolist()]
+                 extra = state.context_copy.propose_graft(anchor_id, d_ids, room=room)
+                 if extra:
+@@ -4548,7 +4699,18 @@
+     cycle_t0 = time.perf_counter()
+ 
+     inputs = mx.concatenate([state.next_main, state.drafts])  # (k+1,)
++    input_ids_host = None
++    if (
++        chosen_draft_ids_host is not None
++        and len(chosen_draft_ids_host) == k
++        and state.next_main_id >= 0
++    ):
++        import numpy as _np
+ 
++        input_ids_host = _np.asarray(
++            [[state.next_main_id] + chosen_draft_ids_host], dtype=_np.int64
++        )
++
+     # Token buffer per input position (mirrors PR 990 _step_backbone). Row j's
+     # processor prefix is everything before that input position.
+     prev_rows: List[Optional[Any]] = [None] * (k + 1)
+@@ -4561,6 +4723,14 @@
+     # --- backbone verify forward + single host sync ---
+     t0 = time.perf_counter()
+     drafter = _drafter_for(gen_batch.model)
++    use_argmax_only = bool(
++        is_greedy
++        and procs is None
++        and verify_result is None
++        and getattr(gen_batch, "_omlx_skip_logprobs", False)
++        and _ds_host is not None
++        and getattr(_ds_host, "_omlx_supports_holistic_opt", False)
++    )
+     if verify_result is None:
+         verify_result = _call_backbone_captured(
+             gen_batch.model,
+@@ -4569,27 +4739,33 @@
+             n_confirmed=1,
+             capture_layer_ids=_drafter_capture_ids(gen_batch.model),
+             verify_tree_parents=tree_parents,
++            _input_ids_host=input_ids_host,
++            return_argmax_only=use_argmax_only,
+         )
+     logits, hidden, gdn_states = verify_result[:3]
+     captured = verify_result[3] if len(verify_result) > 3 else None
+     if drafter is not None and captured is None:
+         raise _MtpStepFallback("block drafter verify returned no layer captures")
+     state.stats.backbone_ms += verify_ms
+-    rows = logits[0]  # (k+1, vocab)
+     row_snaps: List[Optional[Any]] = [None] * (k + 1)
+-    if procs is not None:
+-        applied = []
+-        for j in range(k + 1):
+-            applied.append(
+-                _apply_processors(procs, prev_rows[j], rows[j : j + 1]).squeeze(0)
+-            )
+-            # Checkpoint after each row: rows 0..m correspond to the m+1
+-            # tokens actually emitted this cycle (m accepted drafts + the
+-            # bonus/verify correction). Rows m+1..k are speculative — they
+-            # predict rejected drafts and are re-verified next cycle.
+-            row_snaps[j] = _snap_snapshotable(procs)
+-        rows = mx.stack(applied)
+-    combined_lp = rows - mx.logsumexp(rows, axis=-1, keepdims=True)  # (k+1, V)
++    if use_argmax_only:
++        rows = None
++        combined_lp = None
++    else:
++        rows = logits[0]  # (k+1, vocab)
++        if procs is not None:
++            applied = []
++            for j in range(k + 1):
++                applied.append(
++                    _apply_processors(procs, prev_rows[j], rows[j : j + 1]).squeeze(0)
++                )
++                # Checkpoint after each row: rows 0..m correspond to the m+1
++                # tokens actually emitted this cycle (m accepted drafts + the
++                # bonus/verify correction). Rows m+1..k are speculative — they
++                # predict rejected drafts and are re-verified next cycle.
++                row_snaps[j] = _snap_snapshotable(procs)
++            rows = mx.stack(applied)
++        combined_lp = rows - mx.logsumexp(rows, axis=-1, keepdims=True)  # (k+1, V)
+     # A block drafter can start the next block on the GPU while the host
+     # settles this cycle; plain single-row cycles only.
+     can_predraft = (
+@@ -4603,12 +4779,20 @@
+ 
+     if tree_parents is not None:
+         # Greedy tree verification walk: follow matching child at each step!
+-        targets = _greedy_targets(combined_lp)  # (R,)
+-        host_arr = mx.concatenate([targets, state.drafts.astype(mx.int32)])
+-        tree_host = host_arr.tolist()
++        targets = (
++            logits[0]
++            if use_argmax_only
++            else _greedy_targets(rows if (procs is None and rows.dtype == mx.float32) else combined_lp)
++        )  # (R,)
+         r_n = len(tree_parents)
+-        target_ids = tree_host[:r_n]
+-        node_draft_ids = tree_host[r_n:]  # length r_n - 1 (for nodes 1..r_n-1)
++        if chosen_draft_ids_host is not None and len(chosen_draft_ids_host) == r_n - 1:
++            target_ids = targets.tolist()
++            node_draft_ids = chosen_draft_ids_host
++        else:
++            host_arr = mx.concatenate([targets, state.drafts.astype(mx.int32)])
++            tree_host = host_arr.tolist()
++            target_ids = tree_host[:r_n]
++            node_draft_ids = tree_host[r_n:]  # length r_n - 1 (for nodes 1..r_n-1)
+         state.stats.backbone_ms += (time.perf_counter() - t0) * 1000
+         t0 = time.perf_counter()
+         children: List[List[int]] = [[] for _ in range(r_n)]
+@@ -4630,7 +4814,7 @@
+                 cur = matched_child
+             else:
+                 emit_last_id = pred
+-                emit_last_lp = combined_lp[cur]
++                emit_last_lp = None if combined_lp is None else combined_lp[cur]
+                 break
+         m = len(draft_ids)
+         state.stats.tree_cycles += 1
+@@ -4644,40 +4828,65 @@
+         # plain 1-token step at [next_main]; sample its next token and emit
+         # it as the bonus. No drafts to accept, nothing to roll back —
+         # per-cycle cost is the baseline step the controller tracks as t[0].
+-        step_tok = _ensure_uint32(sampler(combined_lp[:1]).reshape(1))
+         m = 0
+         draft_ids: List[int] = []
+-        emit_last_id = int(step_tok.tolist()[0])
+-        emit_last_lp = combined_lp[0]
++        if use_argmax_only:
++            emit_last_id = int(logits[0].tolist()[0])
++            emit_last_lp = None
++        else:
++            if is_greedy and procs is None and rows.dtype == mx.float32:
++                step_tok = _greedy_targets(rows[:1])
++            else:
++                step_tok = _ensure_uint32(sampler(combined_lp[:1]).reshape(1))
++            emit_last_id = int(step_tok.tolist()[0])
++            emit_last_lp = combined_lp[0]
+         state.stats.backbone_ms += (time.perf_counter() - t0) * 1000
+         t0 = time.perf_counter()
+         state.stats.zero_cycles += 1
+     elif is_greedy:
+         if greedy_result is None:
+-            targets = _greedy_targets(combined_lp)  # (k+1,)
+-            matches = (targets[:k] == state.drafts.astype(mx.int32)).astype(mx.int32)
+-            m_arr = mx.cumprod(matches).sum().reshape(1)
+-            host_arr = mx.concatenate([m_arr, targets, state.drafts.astype(mx.int32)])
+-            if can_predraft:
+-                predrafted = _predraft(
+-                    gen_batch,
+-                    state,
+-                    drafter,
+-                    captured,
+-                    host_arr,
+-                    m_arr,
+-                    mx.take(targets, m_arr),
+-                )
+-            host = host_arr.tolist()
++            targets = (
++                logits[0]
++                if use_argmax_only
++                else _greedy_targets(rows if (procs is None and rows.dtype == mx.float32) else combined_lp)
++            )  # (k+1,)
++            if (
++                not can_predraft
++                and chosen_draft_ids_host is not None
++                and len(chosen_draft_ids_host) == k
++            ):
++                target_ids = targets.tolist()
++                draft_ids = chosen_draft_ids_host
++                m = 0
++                while m < k and int(target_ids[m]) == draft_ids[m]:
++                    m += 1
++            else:
++                matches = (targets[:k] == state.drafts.astype(mx.int32)).astype(mx.int32)
++                m_arr = mx.cumprod(matches).sum().reshape(1)
++                host_arr = mx.concatenate([m_arr, targets, state.drafts.astype(mx.int32)])
++                if can_predraft:
++                    predrafted = _predraft(
++                        gen_batch,
++                        state,
++                        drafter,
++                        captured,
++                        host_arr,
++                        m_arr,
++                        mx.take(targets, m_arr),
++                    )
++                host = host_arr.tolist()
++                m = int(host[0])
++                target_ids = host[1 : k + 2]
++                draft_ids = host[k + 2 :]
+         else:
+             host = greedy_result
+-        m = int(host[0])
+-        target_ids = host[1 : k + 2]
+-        draft_ids = host[k + 2 :]
++            m = int(host[0])
++            target_ids = host[1 : k + 2]
++            draft_ids = host[k + 2 :]
+         state.stats.backbone_ms += (time.perf_counter() - t0) * 1000
+         t0 = time.perf_counter()
+-        emit_last_id = target_ids[m] if m < k else target_ids[k]
+-        emit_last_lp = combined_lp[m if m < k else k]
++        emit_last_id = int(target_ids[m] if m < k else target_ids[k])
++        emit_last_lp = None if combined_lp is None else combined_lp[m if m < k else k]
+     else:
+         # Stochastic: batched Leviathan/Chen acceptance computed in-graph —
+         # per-position ratios of the filtered target rows (p) against the
+@@ -4726,7 +4935,7 @@
+             if clamped < m:
+                 m = clamped
+                 emit_last_id = draft_ids[m]
+-                emit_last_lp = combined_lp[m]
++                emit_last_lp = None if combined_lp is None else combined_lp[m]
+ 
+     # Apply boundary alignment after the rollback clamp so its final accepted
+     # count remains authoritative. If alignment itself requires more rollback,
+@@ -4741,7 +4950,7 @@
+             if clamped < m:
+                 m = clamped
+         emit_last_id = draft_ids[m]
+-        emit_last_lp = combined_lp[m]
++        emit_last_lp = None if combined_lp is None else combined_lp[m]
+ 
+     remaining = gen_batch.max_tokens[0] - gen_batch._num_tokens[0]
+     limit = max(0, remaining - 1)
+@@ -4757,9 +4966,9 @@
+         emit_last_id = draft_ids[m]
+         if tree_path is not None:
+             tree_path = tree_path[: m + 1]
+-            emit_last_lp = combined_lp[tree_path[m]]
++            emit_last_lp = None if combined_lp is None else combined_lp[tree_path[m]]
+         else:
+-            emit_last_lp = combined_lp[m]
++            emit_last_lp = None if combined_lp is None else combined_lp[m]
+ 
+     terminal = None
+     if semantic is not None:
+@@ -4780,9 +4989,9 @@
+             emit_last_id = draft_ids[m]
+             if tree_path is not None:
+                 tree_path = tree_path[: m + 1]
+-                emit_last_lp = combined_lp[tree_path[m]]
++                emit_last_lp = None if combined_lp is None else combined_lp[tree_path[m]]
+             else:
+-                emit_last_lp = combined_lp[m]
++                emit_last_lp = None if combined_lp is None else combined_lp[m]
+             # The shortened model-legal sequence may no longer reach terminal.
+             # Re-preview that exact candidate; never carry stale ownership.
+ 
+@@ -4852,6 +5061,8 @@
+         state.draft_cut_k = None
+         state.draft_graft_s = None
+         state.draft_tree_bundle = None
++        state.draft_host_bundle = None
++        state.draft_ids_host = None
+         if terminal is not None:
+             host = _dspark_host(gen_batch.model)
+             if host is None:
+@@ -4860,6 +5071,7 @@
+             host.dspark_append_context(term_h, state.mtp_cache)
+             state.hist_offset += m + 1
+             state.next_main = None
++            state.next_main_id = -1
+             state.drafts = None
+             return
+         # --- MTP-head history + next draft chain (async-dispatched) ---
+@@ -4890,15 +5102,22 @@
+                                depth=0 if copied else None)
+             if copied:
+                 state.drafts = mx.array(copied, dtype=mx.uint32)
++                state.draft_ids_host = [int(x) for x in copied]
+                 state.draft_lps = []
+                 ids = mx.array(copied, dtype=mx.int32)[:, None]
+-                state.draft_accept_lps = SparseDraftQ(ids, mx.zeros(ids.shape), combined_lp.shape[-1])
++                vocab_n = (
++                    combined_lp.shape[-1]
++                    if combined_lp is not None
++                    else int(getattr(getattr(_ds_host, "args", None), "vocab_size", 0) or 0)
++                )
++                state.draft_accept_lps = SparseDraftQ(ids, mx.zeros(ids.shape), vocab_n)
+                 state.copy_drafts = True
+                 state.stats.copy_proposed += len(copied)
+                 mx.async_eval(state.drafts)
+         else:
+             draft_jobs.append((gen_batch, state, hidden_rows, committed, prev_buf))
+         state.next_main = next_main
++        state.next_main_id = int(emit_last_id)
+         state.stats.mtp_head_ms += (time.perf_counter() - t0) * 1000
+ 
+     def finish(shared_commit_ms=0.0):
+@@ -4907,7 +5126,11 @@
+         for j in range(m):
+             # Block drafters carry no draft distribution; the target row is
+             # the distribution the accepted token was verified against.
+-            draft_lp = state.draft_lps[j] if state.draft_lps else combined_lp[tree_path[j] if tree_path is not None else j]
++            draft_lp = (
++                state.draft_lps[j]
++                if state.draft_lps
++                else (None if combined_lp is None else combined_lp[tree_path[j] if tree_path is not None else j])
++            )
+             state.queue.append((int(draft_ids[j]), draft_lp, "draft"))
+         state.queue.append(
+             (int(emit_last_id), emit_last_lp, "bonus" if m == k else "verify")
+@@ -5029,6 +5252,7 @@
+         host.dspark_append_context(hidden[:, -1:], state.mtp_cache)
+         state.hist_offset += 1
+         state.next_main = None
++        state.next_main_id = -1
+         state.drafts = None
+         semantic.bind(terminal)
+     elif drafter is not None:
+@@ -5044,6 +5268,7 @@
+     state.stats.mtp_head_ms += (time.perf_counter() - t0) * 1000
+     if terminal is None:
+         state.next_main = next_tok
++        state.next_main_id = next_id
+     state.queue.append((next_id, next_lp_2d.squeeze(0), "bonus"))
+ 
+ 

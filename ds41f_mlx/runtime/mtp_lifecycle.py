@@ -315,13 +315,22 @@ def canonical_quiesce_native_singleton(
         raise MTPLifecycleError(f"unsupported target/history relation target={target_frontier} history={h_frontier} queue={len(queue)}")
 
     # Clear transient singleton scheduler state without interpreting it as idle authority.
-    for name in ("queue", "drafts", "draft_cut_k", "draft_graft_s", "draft_tree_bundle", "next_main", "rollback_stash", "_rollback_stash", "anchor", "uid", "context_copy", "copy_drafts"):
+    for name in (
+        "queue", "drafts", "draft_cut_k", "draft_graft_s", "draft_tree_bundle",
+        "draft_host_bundle", "draft_ids_host", "next_main", "rollback_stash",
+        "_rollback_stash", "anchor", "uid", "context_copy", "copy_drafts",
+    ):
         if hasattr(mtp_state, name):
             try:
                 val = [] if name == "queue" else None
                 setattr(mtp_state, name, val)
             except Exception:
                 pass
+    if hasattr(mtp_state, "next_main_id"):
+        try:
+            mtp_state.next_main_id = -1
+        except Exception:
+            pass
     canonical_frontier = history.canonical_frontier
     if hasattr(mtp_state, 'hist_offset'):
         mtp_state.hist_offset = canonical_frontier
@@ -712,6 +721,11 @@ class OMLXMTPGenerationSession:
         self.history.prompt_tokens = tuple([*self.prefix_tokens, int(terminal_prompt_token)])
         if self.semantic_guard is not None:
             self._bg._generation_batch._omlx_semantic_guard = self.semantic_guard
+        if (
+            self.canonical_sampling_policy == 'greedy'
+            and getattr(self._bg, '_generation_batch', None) is not None
+        ):
+            self._bg._generation_batch._omlx_skip_logprobs = True
         self.prompt_replay_count = 0
         self.last_response = None
         self._started = True

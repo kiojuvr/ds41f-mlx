@@ -1,0 +1,41 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "dspark-holistic-boundary-opt",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused, target-attn-fused, target-proj-bfx-fused, prefill-attn-act-fused, dspark-cost-scheduler, dspark-suffix-graft, dspark-markov-tree and dspark-ragged-batch",
+  "scope": "Cross-boundary whole-stack 100% bit-exact optimizations across scheduler, cache, backbone pipeline, DSpark, and LM head: (1) cache.py + language.py + mtp.py + batch_generator.py: identity-guarded host offset & Engram history caches (_ds41_size_host, _engram_hist_host), shared per-forward offset array, host token-ID forwarding (_input_ids_host), 1-sync coalesced draft-plan bundling, and compact dirty-slot rollback async_eval (eliminating ~120 redundant .item()/np.asarray GPU syncs per verify cycle); (2) dspark.py + language.py: cross-stage hc_post -> mix_partial_b(POST=True) fusion across the 3 SLC-resident DSpark stages (single and multi-branch), plus early pipeline GPU kicks (post-append, post-proposal, and backbone Layer-0 async_eval) overlapping Metal execution with Python graph construction; (3) head.py + language.py + mtp.py + batch_generator.py: fused greedy head.project_argmax for nq=1..8 (zero [NQ, V] FP32 logits DRAM traffic when _omlx_skip_logprobs=True) plus lazy mx.logsumexp bypass on FP32 greedy rows; (4) batch_generator.py: unified deterministic context-length cost-curve adjustment shared across linear DP and Markov tree verification.",
+  "patch_sha256": "5bf01205dbf39a07d8f82fc7ffae2266adba6aa6ae36983b0f2b07a8b1e4b727",
+  "files": {
+    "omlx/patches/deepseek_v41/cache.py": {
+      "before": "00d1ceaf1bb1a8de9fe531f6cb311092c831378343341925d7c844503030e38b",
+      "after": "1a6a4ae0de70de1e4f6fb66ec5bbd4d453d912ab9a0221541ec2678987f722ad"
+    },
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "2a952033ea4813bd19b590dfbcc59c7e276a8b2df6456f8372c215b9d724a1c9",
+      "after": "cdc3943fe60e574d6b4127a1835f7fe92c3ffb8e0464f3da62fb82f4b011b4a6"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "4e85ff7b82961fa5e7e0e18fe88e3caade0a447b17f7ea42564d4928b4bc9c23",
+      "after": "e3b8f798f8cbae7b8445c8de8040c9e1b480527b2acd9980e0ecb10891cf60a7"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "666a3eab76047ca65e08b7129677f2bb559464ee79f1e4f716ecc813dd2b165e",
+      "after": "6f7a930d6ee80b4d811034b1abb6f34ff0b3c81247c23fff2c21c0f353257aaf"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "94e9663e65d6a07c48849778011adf40bd21a30d22c676cebd0dcc5369942857",
+      "after": "4b296f483cadafbe6dfd302aa2812928683e2704294ba5fa0bb3079e507450b6"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "69c063577112f9543c2ba5bab2fadf9bcbfb36560b1fa7f2233ff69192b6dd8b",
+      "after": "f0adb0cdb4d81e507d2735546d23f53691a051c963b24cd92789ccd9c9b30586"
+    }
+  },
+  "retained": [
+    "100% bit-exact greedy tokens and 283-slot target+DSpark cache parity",
+    "Strictly deterministic static cost curves (zero wall-clock feedback)",
+    "Preserves state.draft_cut_k and legacy threshold/stochastic contracts",
+    "Preserves 4-tuple/5-tuple _mtp_draft_stash/_mtp_tree_stash backward compatibility",
+    "Keeps backbone decode_fused.py unfused (measured ablation showed cross-layer hc_post->mix_partial regresses after 200MB MoE SLC eviction)",
+    "Caps fused project_argmax MMA shader at nq<=8 and falls back to exact argmax(project_logits) for nq>8"
+  ]
+}

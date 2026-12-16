@@ -19,6 +19,8 @@ import re
 from time import perf_counter
 from typing import Any, Callable, Sequence
 
+import numpy as np
+
 from ds41f_mlx.serving.paired_checkpoint import clone_pair
 
 # Measured post-Overlay-#16 M3 Ultra Flash-1214 direct verify backbone latency (ms)
@@ -46,6 +48,25 @@ MAX_RAGGED_ROWS: int = 16
 MAX_SPEC_BRANCHES: int = 8
 DEFAULT_FIXED_OVERHEAD_MS: float = 3.5
 DEFAULT_DSPARK_BRANCH_MS: float = 0.5
+CONTEXT_COST_BUMP_PER_8K_MS: float = 0.08
+
+
+def adjust_verify_cost_curve(
+    base_curve: Sequence[float],
+    cache_start: int,
+    *,
+    bump_per_8k: float = CONTEXT_COST_BUMP_PER_8K_MS,
+) -> tuple[float, ...]:
+    """Deterministic static context-length per-row indexer cost adjustment (>16K).
+
+    Mirrors ``batch_generator._adjust_verify_cost_curve`` so P1 Linear DP, P2A Markov
+    Tree, and P3 Ragged Multi-Branch DP share one exact static cost model (never wall-clock).
+    """
+    steps = max(0, (int(cache_start) - 16384) // 8192)
+    if steps <= 0 or bump_per_8k <= 0.0:
+        return tuple(float(v) for v in base_curve)
+    bump = float(bump_per_8k) * steps
+    return tuple(float(v) + bump * idx for idx, v in enumerate(base_curve))
 
 
 def allocate_ragged_draft_budget(
@@ -431,26 +452,42 @@ class PrefixSharedBranchRunner:
             rings_list.append(rb)
 
         # Batched terminal-prompt-token step across all B branches (chunks of <= max_total_rows)
+        holistic_opt = bool(getattr(self.lm, "_omlx_supports_holistic_opt", False))
+        use_argmax_only = bool(is_greedy and holistic_opt)
         last_toks = [mx.array([[s[-1]]], dtype=mx.uint32) for s in eff_suffixes]
+        last_toks_host = [np.asarray([[s[-1]]], dtype=np.int64) for s in eff_suffixes]
         first_ids: list[int] = [0] * b_cnt
         first_hiddens: list[Any] = [None] * b_cnt
         for c0 in range(0, b_cnt, self.max_total_rows):
             c1 = min(b_cnt, c0 + self.max_total_rows)
-            out = self.lm.forward_ragged_branches(
-                last_toks[c0:c1],
-                caches[c0:c1],
-                verify=False,
-                return_dspark_hidden=need_rings,
-            )
+            if holistic_opt:
+                out = self.lm.forward_ragged_branches(
+                    last_toks[c0:c1],
+                    caches[c0:c1],
+                    verify=False,
+                    return_dspark_hidden=need_rings,
+                    _branch_ids_host=last_toks_host[c0:c1],
+                    return_argmax_only=use_argmax_only,
+                )
+            else:
+                out = self.lm.forward_ragged_branches(
+                    last_toks[c0:c1],
+                    caches[c0:c1],
+                    verify=False,
+                    return_dspark_hidden=need_rings,
+                )
             if need_rings:
                 lg_chunk, hd_chunk = out
             else:
                 lg_chunk, hd_chunk = out, [None] * (c1 - c0)
-            sampled = [
-                self._sample_row(lg_chunk[i][0, -1], temperature, top_p, mx).reshape(1)
-                for i in range(c1 - c0)
-            ]
-            tok_vals = mx.concatenate(sampled).tolist()
+            if use_argmax_only:
+                tok_vals = mx.concatenate([t[0, -1:] for t in lg_chunk]).tolist()
+            else:
+                sampled = [
+                    self._sample_row(lg_chunk[i][0, -1], temperature, top_p, mx).reshape(1)
+                    for i in range(c1 - c0)
+                ]
+                tok_vals = mx.concatenate(sampled).tolist()
             for i in range(c1 - c0):
                 first_ids[c0 + i] = int(tok_vals[i])
                 first_hiddens[c0 + i] = hd_chunk[i]
@@ -530,19 +567,22 @@ class PrefixSharedBranchRunner:
         while active:
             a_cnt = len(active)
             if use_spec and a_cnt <= self.max_spec_branches and all(branch_drafts[b] is not None for b in active):
-                # Read all active branches' survival curves & draft ids in TWO coalesced host syncs
+                # Read all active branches' survival curves & draft ids in ONE coalesced host sync
                 p_lens = [int(branch_probs[b].shape[0]) for b in active]
                 d_lens = [int(branch_drafts[b].shape[0]) for b in active]
-                flat_probs = (
-                    branch_probs[active[0]].tolist()
+                probs_cat = (
+                    branch_probs[active[0]]
                     if a_cnt == 1
-                    else mx.concatenate([branch_probs[b] for b in active]).tolist()
+                    else mx.concatenate([branch_probs[b] for b in active])
                 )
-                flat_drafts = (
-                    branch_drafts[active[0]].tolist()
+                drafts_cat = (
+                    branch_drafts[active[0]]
                     if a_cnt == 1
-                    else mx.concatenate([branch_drafts[b] for b in active]).tolist()
+                    else mx.concatenate([branch_drafts[b] for b in active])
                 )
+                mx.eval(probs_cat, drafts_cat)
+                flat_probs = probs_cat.tolist()
+                flat_drafts = drafts_cat.tolist()
                 survs: list[list[float]] = []
                 full_drafts_host: list[list[int]] = []
                 p_off = 0
@@ -564,12 +604,15 @@ class PrefixSharedBranchRunner:
                     survs.append(surv_b)
                     full_drafts_host.append(drafts_b)
 
+                max_ctx = max((caches[b][0].size() for b in active), default=0)
+                eff_curve = adjust_verify_cost_curve(self.backbone_cost_curve, max_ctx)
                 k_alloc = allocate_ragged_draft_budget(
                     survs,
                     max_total_rows=self.max_total_rows,
-                    backbone_cost_curve=self.backbone_cost_curve,
+                    backbone_cost_curve=eff_curve,
                 )
                 inputs_act = []
+                inputs_act_host = []
                 caches_act = []
                 draft_slices: list[list[int]] = []
                 r_tot = 0
@@ -577,21 +620,36 @@ class PrefixSharedBranchRunner:
                     k_i = k_alloc[idx_i]
                     d_ids = full_drafts_host[idx_i][:k_i]
                     draft_slices.append(d_ids)
-                    inp_i = mx.array([[next_mains[b]] + d_ids], dtype=mx.uint32)
+                    row_ids = [next_mains[b]] + d_ids
+                    inp_i = mx.array([row_ids], dtype=mx.uint32)
                     inputs_act.append(inp_i)
+                    inputs_act_host.append(np.asarray([row_ids], dtype=np.int64))
                     caches_act.append(caches[b])
                     r_tot += 1 + k_i
                 row_hist[r_tot] = row_hist.get(r_tot, 0) + 1
 
                 # ONE fused 40-layer ragged verify pass across ALL active branches!
                 t_bb0 = perf_counter()
-                logits_list, hidden_list = self.lm.forward_ragged_branches(
-                    inputs_act, caches_act, verify=True, return_dspark_hidden=True
-                )
-                target_rows = [
-                    mx.argmax(lg[0], axis=-1).astype(mx.int32) for lg in logits_list
-                ]
-                flat_targets = mx.concatenate(target_rows).tolist()
+                if holistic_opt:
+                    logits_list, hidden_list = self.lm.forward_ragged_branches(
+                        inputs_act,
+                        caches_act,
+                        verify=True,
+                        return_dspark_hidden=True,
+                        _branch_ids_host=inputs_act_host,
+                        return_argmax_only=use_argmax_only,
+                    )
+                else:
+                    logits_list, hidden_list = self.lm.forward_ragged_branches(
+                        inputs_act, caches_act, verify=True, return_dspark_hidden=True
+                    )
+                if use_argmax_only:
+                    flat_targets = mx.concatenate([t[0] for t in logits_list]).tolist()
+                else:
+                    target_rows = [
+                        mx.argmax(lg[0], axis=-1).astype(mx.int32) for lg in logits_list
+                    ]
+                    flat_targets = mx.concatenate(target_rows).tolist()
                 backbone_ms += (perf_counter() - t_bb0) * 1000.0
                 total_cycles += 1
 
@@ -708,20 +766,34 @@ class PrefixSharedBranchRunner:
                     r_tot = len(chunk_b)
                     row_hist[r_tot] = row_hist.get(r_tot, 0) + 1
                     inputs_c = [mx.array([[next_mains[b]]], dtype=mx.uint32) for b in chunk_b]
+                    inputs_c_host = [np.asarray([[next_mains[b]]], dtype=np.int64) for b in chunk_b]
                     caches_c = [caches[b] for b in chunk_b]
                     t_bb0 = perf_counter()
-                    out = self.lm.forward_ragged_branches(
-                        inputs_c, caches_c, verify=False, return_dspark_hidden=need_rings
-                    )
+                    if holistic_opt:
+                        out = self.lm.forward_ragged_branches(
+                            inputs_c,
+                            caches_c,
+                            verify=False,
+                            return_dspark_hidden=need_rings,
+                            _branch_ids_host=inputs_c_host,
+                            return_argmax_only=use_argmax_only,
+                        )
+                    else:
+                        out = self.lm.forward_ragged_branches(
+                            inputs_c, caches_c, verify=False, return_dspark_hidden=need_rings
+                        )
                     if need_rings:
                         lg_c, hd_c = out
                     else:
                         lg_c, hd_c = out, [None] * r_tot
-                    sampled = [
-                        self._sample_row(lg_c[i][0, -1], temperature, top_p, mx).reshape(1)
-                        for i in range(r_tot)
-                    ]
-                    tok_vals = mx.concatenate(sampled).tolist()
+                    if use_argmax_only:
+                        tok_vals = mx.concatenate([t[0, -1:] for t in lg_c]).tolist()
+                    else:
+                        sampled = [
+                            self._sample_row(lg_c[i][0, -1], temperature, top_p, mx).reshape(1)
+                            for i in range(r_tot)
+                        ]
+                        tok_vals = mx.concatenate(sampled).tolist()
                     backbone_ms += (perf_counter() - t_bb0) * 1000.0
                     total_cycles += 1
                     chunk_survivors: list[tuple[int, int, Any]] = []
