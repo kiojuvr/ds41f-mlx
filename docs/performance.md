@@ -17,36 +17,51 @@ receipts are not rewritten.
 
 ## Current public benchmark
 
-The README's current figures use the [2026-12-16 oMLX External
-Benchmark](../artifacts/omlx-external-benchmark-20261216/report.md) against the
-Flash-1214 candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0` from
-`9802b09`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, sixteen ordered oMLX
-0.7.0 overlays `compressed-growth` through `prefill-attn-act-fused`, decode-only
-Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, identity `c852d13a…`): single
-requests, `code_python`, approximate 1K–200K prompt targets, 128 requested
-generation tokens, temperature 0 and reasoning none. External TTFT includes
-HTTP/delivery overhead; processing throughput is a TTFT-based estimate, not
-native prefill throughput. Generation uses the official external
-first-to-last-content span; MTP acceptance is not measured by the table,
-although the report retains the Runtime's per-request cycles and acceptance.
-This is a candidate campaign: Flash-1214 has no semantic edition or conformance
-receipt yet, and `ds41f-1017` remains the promoted Production installation.
+The README's current figures use the [2026-12-16 twenty-overlay oMLX External
+Benchmark](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md)
+against the Flash-1214 candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0`
+from `317fa10`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, twenty ordered
+oMLX 0.7.0 overlays `compressed-growth` through `dspark-ragged-batch`,
+decode-only Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, identity
+`c852d13a…`): single requests, `code_python`, approximate 1K–200K prompt
+targets, 128 requested generation tokens, temperature 0 and reasoning none.
+External TTFT includes HTTP/delivery overhead; processing throughput is a
+TTFT-based estimate, not native prefill throughput. Generation uses the official
+external first-to-last-content span; MTP acceptance is not measured by the
+table, although the report retains the Runtime's per-request cycles and
+acceptance. The 64K trial stopped naturally after 80 completion tokens
+(`finish_reason=stop`); the identical request reproduced that stop on the
+archived sixteen-overlay environment, so it is prompt/checkpoint behavior
+rather than a new-overlay regression. This is a candidate campaign: Flash-1214
+has no semantic edition or conformance receipt yet, and `ds41f-1017` remains the
+promoted Production installation.
 
-Against the [2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md)
-on the same Flash-1214 environment (twelve overlays through `decode-moe-dedup`;
-same client, settings, MLX build and checkpoint), the added overlays move cold
-TTFT **−14.7 to −11.5 %** (median **−14.2 %**, saving 21.0 s at 128K and 24.9 s
-at 200K), processing estimate **+13.0 to +17.3 %** (median **+16.6 %**, up to
-1,059.3 tok/s at 64K), generation **−4.6 to +21.8 %** (median **+9.2 %**, faster
-on 7/8 sizes, up to 68.3 tok/s at 200K), and end-to-end **−14.8 to −11.2 %**
-(median **−13.9 %**). Against the
+Against the earlier [2026-12-16 sixteen-overlay
+campaign](../artifacts/omlx-external-benchmark-20261216/report.md) on the same
+Flash-1214 environment (four overlays added; same client, settings, MLX build
+and checkpoint), the new overlays did not materially change cold TTFT: cold
+TTFT **−1.4 to +0.5 %** (median **−0.4 %**), processing estimate **−0.5 to
++1.4 %** (median **+0.5 %**), generation over the seven length-matched sizes
+**−11.5 to +20.4 %** (median **+1.0 %**), and end-to-end over those sizes
+**−1.3 to +0.6 %** (median **+0.2 %**). Generation and cycle differences include
+prompt/acceptance variation; the report records the 128K, 200K and 32K cycle
+observations. Against the
+[2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md)
+(twelve overlays through `decode-moe-dedup`), cumulative cold TTFT moves
+**−15.5 to −11.1 %** (median **−14.6 %**, saving 20.9 s at 128K and 24.0 s at
+200K), processing estimate **+12.5 to +18.4 %** (median **+17.3 %**), generation
+over the seven length-matched sizes **−6.5 to +20.9 %** (median **+9.8 %**), and
+end-to-end **−14.7 to −11.2 %** (median **−13.5 %**). Against the
 [2026-12-10 Flash-1017 Production campaign](../artifacts/omlx-external-benchmark-20261210/report.md)
-(different checkpoint and Runtime source), cold TTFT moves **−14.5 to −10.3 %**
-(median **−13.9 %**), processing estimate **+11.5 to +17.0 %** (median
-**+16.1 %**), generation **−7.5 to +32.5 %** (median **+6.3 %**), and
-end-to-end **−18.2 to −10.5 %** (median **−13.5 %**). These are
+(different checkpoint and Runtime source), cold TTFT moves **−15.4 to −9.9 %**
+(median **−14.5 %**), processing estimate **+11.0 to +18.2 %** (median
+**+16.9 %**), generation over the seven length-matched sizes **−13.0 to
++36.3 %** (median **+11.9 %**), and end-to-end **−19.2 to −10.1 %** (median
+**−13.3 %**). These are
 single-observation comparisons, not paired A/Bs; the
-[2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md),
+[earlier 2026-12-16 sixteen-overlay
+campaign](../artifacts/omlx-external-benchmark-20261216/report.md),
+the [2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md),
 the [2026-12-10 campaign](../artifacts/omlx-external-benchmark-20261210/report.md),
 the [2026-12-09 campaign](../artifacts/omlx-external-benchmark-20261209/report.md),
 the [2026-12-05 campaign](../artifacts/omlx-external-benchmark-20261205/report.md),

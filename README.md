@@ -386,8 +386,8 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 [jundot/omlx](https://github.com/jundot/omlx) benchmark/client functions at
 [`17fce1d939f65a3cb92616862710c3007ea32b95`](https://github.com/jundot/omlx/tree/17fce1d939f65a3cb92616862710c3007ea32b95).
 **Mac Studio M3 Ultra / 512 GB**, actual **DeepSeek-V4.1-Flash-1214** checkpoint;
-candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0` from `9802b09`), sixteen
-ordered oMLX 0.7.0 overlays (`compressed-growth` through `prefill-attn-act-fused`),
+candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0` from `317fa10`), twenty
+ordered oMLX 0.7.0 overlays (`compressed-growth` through `dspark-ragged-batch`),
 **`mtp-serving-v1`, decode-only Engram-aware `DecodePipeline(8)` (`[7, 23, 31]`),
 native GLM, paired MTP, corrected Recipe 0.2.0**, **MLX / mlx-metal
 `0.33.0.dev20261205+f581aec`** (upstream `f581aec`; the `v0.32.5` tag is an
@@ -400,43 +400,54 @@ generation tokens**, **temperature 0**, reasoning **none** (effective top-p 1.0)
 Official quick warmup: target 32 prompt tokens / 8 generation tokens. Model
 loaded; fresh UUID-prefixed prompts, no cache flush or batch tests. Fresh
 candidate process started before the run.
-[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261216/report.md).
+[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261216-overlay20/report.md).
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,158 / 128 | 2.539 | 456.0 | 64.8 | 4.514 |
-| 4K | 4,512 / 128 | 8.452 | 533.8 | 68.2 | 10.329 |
-| 8K | 8,309 / 128 | 15.101 | 550.2 | 63.0 | 17.134 |
-| 16K | 15,916 / 128 | 17.958 | 886.3 | 64.6 | 19.941 |
-| 32K | 31,030 / 128 | 30.097 | 1031.0 | 59.8 | 32.238 |
-| 64K | 61,939 / 128 | 58.473 | 1059.3 | 64.9 | 60.445 |
-| 128K | 121,761 / 128 | 121.340 | 1003.5 | 58.7 | 123.520 |
-| 200K | 184,992 / 128 | 191.495 | 966.0 | 68.3 | 193.370 |
+| 1K | 1,160 / 128 | 2.533 | 457.9 | 66.5 | 4.457 |
+| 4K | 4,517 / 128 | 8.416 | 536.7 | 64.7 | 10.394 |
+| 8K | 8,309 / 128 | 14.896 | 557.8 | 63.6 | 16.910 |
+| 16K | 15,912 / 128 | 17.891 | 889.4 | 61.5 | 19.972 |
+| 32K | 31,033 / 128 | 29.948 | 1036.2 | 52.9 | 32.368 |
+| 64K | 61,938 / 80 | 57.898 | 1069.8 | 67.5 | 59.083 |
+| 128K | 121,760 / 128 | 121.414 | 1002.8 | 70.7 | 123.226 |
+| 200K | 184,988 / 128 | 192.399 | 961.5 | 70.6 | 194.211 |
 
 Targets are approximate (200K = 200,000; other K labels are powers of two).
-Streamed usage reported **0 cached tokens** for every trial; all ended with
-`finish_reason=length`. **External TTFT includes HTTP/delivery overhead**;
-processing is **actual prompt tokens / TTFT**, not native prefill throughput.
-Generation is **completion tokens / first-to-last-content span**, per upstream;
-SSE heartbeats are not content. **MTP acceptance is not measured by this table**;
-the Runtime's per-request cycles and acceptance are in the report. These are
-single observations, not an SLA or a latency guarantee at the context ceiling.
+Streamed usage reported **0 cached tokens** for every trial; seven ended with
+`finish_reason=length` and the 64K trial stopped naturally after 80 completion
+tokens (`finish_reason=stop`; the identical request reproduces that stop on the
+archived sixteen-overlay environment). All ended with `[DONE]`. **External TTFT
+includes HTTP/delivery overhead**; processing is **actual prompt tokens /
+TTFT**, not native prefill throughput. Generation is **completion tokens /
+first-to-last-content span**, per upstream; SSE heartbeats are not content.
+**MTP acceptance is not measured by this table**; the Runtime's per-request
+cycles and acceptance are in the report. These are single observations, not an
+SLA or a latency guarantee at the context ceiling.
 
-Compared with the 2026-12-15 campaign on the same Flash-1214 environment (twelve
-overlays through `decode-moe-dedup`; same MLX, client, settings and checkpoint):
-cold TTFT **−14.7 to −11.5 %** (median **−14.2 %**, saving 21.0 s at 128K and
-24.9 s at 200K), processing estimate **+13.0 to +17.3 %** (median **+16.6 %**,
-up to 1,059.3 tok/s at 64K), generation **−4.6 to +21.8 %** (median **+9.2 %**,
-faster on 7/8 sizes, up to 68.3 tok/s at 200K), and end-to-end **−14.8 to
-−11.2 %** (median **−13.9 %**). Against the 2026-12-10 Flash-1017 Production
-campaign (`prod-2026-12-10-holistic`, different checkpoint and Runtime source):
-cold TTFT **−14.5 to −10.3 %** (median **−13.9 %**), processing estimate
-**+11.5 to +17.0 %** (median **+16.1 %**), generation **−7.5 to +32.5 %**
-(median **+6.3 %**), and end-to-end **−18.2 to −10.5 %** (median **−13.5 %**).
-These are single-observation comparisons, not paired A/Bs. The 2026-12-15,
-2026-12-10, 2026-12-09, 2026-12-05, 2026-12-03 and 2026-11-01 campaigns remain
-retained as historical series; see [performance](docs/performance.md) and the
-report for the process state and identity receipt.
+Compared with the earlier 2026-12-16 campaign on the same Flash-1214 environment
+(sixteen overlays through `prefill-attn-act-fused`; same MLX, client, settings
+and checkpoint): cold TTFT **−1.4 to +0.5 %** (median **−0.4 %**), processing
+estimate **−0.5 to +1.4 %** (median **+0.5 %**), generation over the seven
+length-matched sizes **−11.5 to +20.4 %** (median **+1.0 %**), and end-to-end
+over those sizes **−1.3 to +0.6 %** (median **+0.2 %**). The four-overlay bundle
+did not materially change cold TTFT; generation and cycle differences include
+prompt/acceptance variation. Against the 2026-12-15 campaign (twelve overlays
+through `decode-moe-dedup`): cold TTFT **−15.5 to −11.1 %** (median **−14.6 %**,
+saving 20.9 s at 128K and 24.0 s at 200K), processing estimate **+12.5 to
++18.4 %** (median **+17.3 %**), generation over the seven length-matched sizes
+**−6.5 to +20.9 %** (median **+9.8 %**), and end-to-end **−14.7 to −11.2 %**
+(median **−13.5 %**). Against the 2026-12-10 Flash-1017 Production campaign
+(`prod-2026-12-10-holistic`, different checkpoint and Runtime source): cold
+TTFT **−15.4 to −9.9 %** (median **−14.5 %**), processing estimate **+11.0 to
++18.2 %** (median **+16.9 %**), generation over the seven length-matched sizes
+**−13.0 to +36.3 %** (median **+11.9 %**), and end-to-end **−19.2 to −10.1 %**
+(median **−13.3 %**). These are single-observation comparisons, not paired
+A/Bs. The earlier 2026-12-16
+(sixteen-overlay), 2026-12-15, 2026-12-10, 2026-12-09, 2026-12-05, 2026-12-03
+and 2026-11-01 campaigns remain retained as historical series; see
+[performance](docs/performance.md) and the report for the process state and
+identity receipt.
 
 ## Current limitations
 
