@@ -382,34 +382,36 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 
 ## Measured performance
 
-**Benchmark: oMLX External Benchmark**, measured 2026-12-10 using unmodified
+**Benchmark: oMLX External Benchmark**, measured 2026-12-16 using unmodified
 [jundot/omlx](https://github.com/jundot/omlx) benchmark/client functions at
 [`17fce1d939f65a3cb92616862710c3007ea32b95`](https://github.com/jundot/omlx/tree/17fce1d939f65a3cb92616862710c3007ea32b95).
-**Mac Studio M3 Ultra / 512 GB**, actual **DeepSeek-V4.1-Flash-1017** checkpoint;
-Production `ds41f-mlx==0.23.0` from `1efdb01` (`prod-2026-12-10-holistic`,
-holistic optimization), eleven ordered oMLX 0.7.0 overlays (`compressed-growth`
-through `holistic-dspark-decode`), **`mtp-serving-v1`, decode-only Engram-aware
-`DecodePipeline(8)` (`[7, 23, 31]`), native GLM, paired MTP, corrected Recipe
-0.2.0**, **MLX / mlx-metal `0.33.0.dev20261205+f581aec`** (upstream `f581aec`;
-the `v0.32.5` tag is an ancestor), dependency identity `25a5352e…`.
+**Mac Studio M3 Ultra / 512 GB**, actual **DeepSeek-V4.1-Flash-1214** checkpoint;
+candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0` from `9802b09`), sixteen
+ordered oMLX 0.7.0 overlays (`compressed-growth` through `prefill-attn-act-fused`),
+**`mtp-serving-v1`, decode-only Engram-aware `DecodePipeline(8)` (`[7, 23, 31]`),
+native GLM, paired MTP, corrected Recipe 0.2.0**, **MLX / mlx-metal
+`0.33.0.dev20261205+f581aec`** (upstream `f581aec`; the `v0.32.5` tag is an
+ancestor), dependency identity `c852d13a…`. This is a **candidate** campaign:
+the Flash-1214 semantic edition and conformance receipt are not complete, and
+`ds41f-1017` remains the promoted Production installation.
 
 Single requests over loopback Chat Completions, `code_python`, **128 requested
 generation tokens**, **temperature 0**, reasoning **none** (effective top-p 1.0).
 Official quick warmup: target 32 prompt tokens / 8 generation tokens. Model
 loaded; fresh UUID-prefixed prompts, no cache flush or batch tests. Fresh
-Production process started before the run.
-[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261210/report.md).
+candidate process started before the run.
+[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261216/report.md).
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,160 / 128 | 2.898 | 400.3 | 48.9 | 5.516 |
-| 4K | 4,516 / 128 | 9.850 | 458.5 | 57.8 | 12.063 |
-| 8K | 8,308 / 128 | 17.424 | 476.8 | 68.1 | 19.305 |
-| 16K | 15,918 / 128 | 20.918 | 761.0 | 62.3 | 22.975 |
-| 32K | 31,037 / 128 | 35.217 | 881.3 | 60.8 | 37.322 |
-| 64K | 61,938 / 128 | 68.414 | 905.3 | 59.6 | 70.562 |
-| 128K | 121,761 / 128 | 140.432 | 867.0 | 59.2 | 142.594 |
-| 200K | 184,989 / 128 | 213.572 | 866.2 | 51.8 | 216.042 |
+| 1K | 1,158 / 128 | 2.539 | 456.0 | 64.8 | 4.514 |
+| 4K | 4,512 / 128 | 8.452 | 533.8 | 68.2 | 10.329 |
+| 8K | 8,309 / 128 | 15.101 | 550.2 | 63.0 | 17.134 |
+| 16K | 15,916 / 128 | 17.958 | 886.3 | 64.6 | 19.941 |
+| 32K | 31,030 / 128 | 30.097 | 1031.0 | 59.8 | 32.238 |
+| 64K | 61,939 / 128 | 58.473 | 1059.3 | 64.9 | 60.445 |
+| 128K | 121,761 / 128 | 121.340 | 1003.5 | 58.7 | 123.520 |
+| 200K | 184,992 / 128 | 191.495 | 966.0 | 68.3 | 193.370 |
 
 Targets are approximate (200K = 200,000; other K labels are powers of two).
 Streamed usage reported **0 cached tokens** for every trial; all ended with
@@ -420,17 +422,19 @@ SSE heartbeats are not content. **MTP acceptance is not measured by this table**
 the Runtime's per-request cycles and acceptance are in the report. These are
 single observations, not an SLA or a latency guarantee at the context ceiling.
 
-Compared with the 2026-12-09 campaign (`prod-2026-12-09-wpae`, same MLX,
-client, settings, checkpoint and execution identity): cold TTFT **−2.1 to
-+0.5 %** (median **−1.4 %**), processing estimate **−0.5 to +2.2 %** (median
-**+1.4 %**, up to 905.3 tok/s at 64K), generation **+1.6 to +32.4 %** (median
-**+11.9 %**, faster on all 8/8 sizes, up to 68.1 tok/s at 8K, 62.3 tok/s at
-16K, 60.8 tok/s at 32K and 51.8 tok/s at 200K), and end-to-end **−4.6 to
-+0.2 %** (median **−2.0 %**). Cumulatively against the 2026-12-05 campaign
-(`prod-2026-12-05-mlx0325`): cold TTFT **−13.7 to −8.9 %** (median **−12.0 %**,
-saving 29.2 s at 200K and 20.1 s at 128K), generation **+48.6 to +133.2 %**
-(median **+96.6 %**), and end-to-end **−22.2 to −12.6 %** (median **−17.0 %**).
-The earlier 2026-12-09, 2026-12-05, 2026-12-03 and 2026-11-01 campaigns remain
+Compared with the 2026-12-15 campaign on the same Flash-1214 environment (twelve
+overlays through `decode-moe-dedup`; same MLX, client, settings and checkpoint):
+cold TTFT **−14.7 to −11.5 %** (median **−14.2 %**, saving 21.0 s at 128K and
+24.9 s at 200K), processing estimate **+13.0 to +17.3 %** (median **+16.6 %**,
+up to 1,059.3 tok/s at 64K), generation **−4.6 to +21.8 %** (median **+9.2 %**,
+faster on 7/8 sizes, up to 68.3 tok/s at 200K), and end-to-end **−14.8 to
+−11.2 %** (median **−13.9 %**). Against the 2026-12-10 Flash-1017 Production
+campaign (`prod-2026-12-10-holistic`, different checkpoint and Runtime source):
+cold TTFT **−14.5 to −10.3 %** (median **−13.9 %**), processing estimate
+**+11.5 to +17.0 %** (median **+16.1 %**), generation **−7.5 to +32.5 %**
+(median **+6.3 %**), and end-to-end **−18.2 to −10.5 %** (median **−13.5 %**).
+These are single-observation comparisons, not paired A/Bs. The 2026-12-15,
+2026-12-10, 2026-12-09, 2026-12-05, 2026-12-03 and 2026-11-01 campaigns remain
 retained as historical series; see [performance](docs/performance.md) and the
 report for the process state and identity receipt.
 
