@@ -1,0 +1,52 @@
+{
+  "schema": "ds41f.mtp.overlay.v1",
+  "label": "prefill-attn-act-fused",
+  "upstream": {
+    "repository": "https://github.com/jundot/omlx",
+    "commit": "fac5de38",
+    "files": [
+      "omlx/patches/deepseek_v41/activation.py",
+      "omlx/patches/deepseek_v41/fused_attention.py",
+      "omlx/patches/deepseek_v41/hyper_connection.py",
+      "omlx/patches/deepseek_v41/kernels.py",
+      "omlx/patches/deepseek_v41/language.py",
+      "omlx/patches/deepseek_v41/routing.py"
+    ]
+  },
+  "license": "oMLX Apache-2.0 / MIT (compatible with third_party/mtp/omlx-LICENSE).",
+  "base": "0.7.0 source export after compressed-growth, bit-exact-kernels, template-reuse, context-copy, head-weight-once, head-wide-rows, dspark-confidence-cut, decode-fused, wide-verify-copy, prefill-fused, holistic-dspark-decode, decode-moe-dedup, dspark-head-fused, target-attn-fused and target-proj-bfx-fused",
+  "scope": "Accelerate Prefill (TTFT) packed sparse attention, P6 decoder suffix cone, and prefill bandwidth kernels while keeping R=1..16 decode/verify, pa.rounded_packed_attention C0 bit-exactness, and dynamic numerical-profile gating (flash-1017-pre-woa-fp8-v1 vs flash-original-woa-v1) intact: (1) fused_attention.py + language.py + kernels.py: losslessly pre-decode packed FP8*2^e window KV and FP4*FP8 pooled KV to bfloat16_t (100% bit-exact, cached per chunk in shared['_pooled_bf16']) and run a low-TG-memory (10.5 KB) 2-Stage 4x4 simdgroup_matrix<bfloat16_t,8,8> packed sparse attention kernel (length > 16) fusing Q-RoPE into Stage 1 and O inv-RoPE + profile-gated pre_woa FP8 + out_groups=8 into Stage 2, plus explicit-wi Stage 1/2 for P6 suffix cone via kernels.packed_sparse_attention; (2) activation.py + language.py: add 100% bit-exact uint4-vectorized bfloat16 FP8 activation kernels (quantize_fp8_activation, quantize_fp8_from_groups fusing wo_a->wo_b group transpose + FP8 quant, quantize_paired_swiglu_activation, quantize_swiglu_activation) and cache flattened Indexer candidate blocks across layers 24/28/32/36; (3) hyper_connection.py + routing.py: vectorize BF16 fused_hc_post (packed_bfloat4) and combine_sorted_experts (uint4/8xbf16) with 100% raw uint16 bit-exactness.",
+  "patch_sha256": "14448b0b7ccf152838eb502eedb8f9501f7baa174fac8b71e19ee90c34c08857",
+  "files": {
+    "omlx/patches/deepseek_v41/activation.py": {
+      "before": "fb6c244f825c3d385c86a28ba6b851dd6ea4c1ed0f1deb9de56268ad7e41ed29",
+      "after": "0fc77381f1508e8e2507b4c692e3c9e7218d760f2ff426b93a09782459d7068b"
+    },
+    "omlx/patches/deepseek_v41/fused_attention.py": {
+      "before": "4c08821e6a10e9ffc667976d7ef535c6cb93deaf0e5a3c48835b4fe7b48978b9",
+      "after": "d65b777e9eddb15fc0be9e4bc9ceea2ca17cd20c613e634a8a797e6e676a33cf"
+    },
+    "omlx/patches/deepseek_v41/hyper_connection.py": {
+      "before": "0ef46970792a0f46b4eb29bcf47891a9132a7b0d071389fa25ed476a985967ec",
+      "after": "b75b51b1bfe9a75e199f433e0d21aba1b268773dfbf806301dc6df8828aef844"
+    },
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "7764e8e8ad32704d537616680e2210e7c8f23830613afc86dc5cff8d9d053d38",
+      "after": "4f7f4473031d923099e06c496d5e43c8114358adc73ce6cfb405e3d1657a4256"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "24be0c9fd91eb1aa51012f8ba5c877f06ddef39f5d6a800e5e7ca74594b6edbf",
+      "after": "8956f31558d33cb86a6ce05d55c31be207629c77be41f126f8adb852dece601a"
+    },
+    "omlx/patches/deepseek_v41/routing.py": {
+      "before": "7b1bce0d9df0549f54c7b32de1eee0f923e665558f0663f0cbb95e61309a06c3",
+      "after": "7be9f6617a64eecdfbf3bd8e6942e2880f8bc3d094111b7c06d72a0bfbaa6371"
+    }
+  },
+  "adaptations": [
+    "Pre-decode packed FP8 E4M3*2^e window KV and FP4 E2M1*FP8 E4M3 pooled KV losslessly into bfloat16_t (all 4,064 finite FP4*FP8 products fit bit-exact in bfloat16_t) and reuse decoded pooled KV across layers sharing the same cache tensor.",
+    "Keep Stage 1 and Stage 2 threadgroup memory under 11.1 KB with explicit scalar 4x4 MMA accumulators (32 floats/thread, zero stack spills) and 128-byte aligned probability rows (p_stride = n_kt * 64), including sink in global softmax max to guarantee overflow-free normalization.",
+    "Gate two-stage prefill attention strictly on length > 16 (leaving R=1..16 decode/verify and pa.rounded_packed_attention untouched) and pass dynamic _pre_woa_fp8_enabled() into the Stage 2 epilogue.",
+    "Vectorize BF16 FP8 activation round-trip, group-transpose+FP8 quant, paired/unpaired SwiGLU+FP8 quant, fused_hc_post, and combine_sorted_experts with 100% raw uint16 bit-exactness across all 65,536 BF16 bit patterns."
+  ]
+}

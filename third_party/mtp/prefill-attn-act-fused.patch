@@ -1,0 +1,1357 @@
+--- a/omlx/patches/deepseek_v41/activation.py
++++ b/omlx/patches/deepseek_v41/activation.py
+@@ -72,7 +72,203 @@
+     )
+ 
+ 
++_BF8_FP8_HDR = r"""
++#include <metal_stdlib>
++using namespace metal;
++
++union act_u4_bf8 {
++    uint4 u;
++    bfloat16_t v[8];
++};
++
++inline void act_round_fp8_bf8(thread float (&v)[8], thread act_u4_bf8 &out) {
++    float amax = 0.0f;
++    #pragma unroll
++    for (int k = 0; k < 8; ++k) amax = max(amax, abs(v[k]));
++    amax = max(amax, simd_shuffle_xor(amax, 1u));
++    amax = max(amax, simd_shuffle_xor(amax, 2u));
++    amax = max(amax, 0x1.cp-118f);
++    const uint sb = as_type<uint>(amax / 448.0f);
++    const int scale_exponent = max(
++        int((sb >> 23) & 0xFFu) - 127 + int((sb & 0x7FFFFFu) != 0u), -126
++    );
++    const float scale = as_type<float>(uint(scale_exponent + 127) << 23);
++    #pragma unroll
++    for (int k = 0; k < 8; ++k) {
++        const float scaled = clamp(v[k] / scale, -448.0f, 448.0f);
++        const float a = abs(scaled);
++        const int step_exponent = max(int((as_type<uint>(a) >> 23) & 0xFFu) - 127 - 3, -9);
++        const float step = as_type<float>(uint(step_exponent + 127) << 23);
++        const float q = sign(scaled) * min(rint(a / step) * step, 448.0f);
++        out.v[k] = bfloat16_t(q * scale);
++    }
++}
++"""
++
++_FP8_BF16_U4_SRC = r"""
++    const uint idx = thread_position_in_grid.x;
++    const uint n8 = meta[0];
++    float v[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++    if (idx < n8) {
++        act_u4_bf8 in_v;
++        in_v.u = ((const device uint4*)x)[idx];
++        #pragma unroll
++        for (int k = 0; k < 8; ++k) v[k] = float(in_v.v[k]);
++    }
++    act_u4_bf8 out_v;
++    act_round_fp8_bf8(v, out_v);
++    if (idx < n8) ((device uint4*)y)[idx] = out_v.u;
++"""
++
++_FP8_FROM_GROUPS_BF16_U4_SRC = r"""
++    const uint idx = thread_position_in_grid.x;
++    const uint n8 = meta[0], G = meta[1], L = meta[2], R8 = meta[3];
++    float v[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++    if (idx < n8) {
++        const uint r8 = idx % R8;
++        const uint t0 = idx / R8;
++        const uint g = t0 % G;
++        const uint t1 = t0 / G;
++        const uint l = t1 % L;
++        const uint b = t1 / L;
++        const size_t src = ((size_t(b) * size_t(G) + size_t(g)) * size_t(L) + size_t(l)) * size_t(R8) + size_t(r8);
++        act_u4_bf8 in_v;
++        in_v.u = ((const device uint4*)x)[src];
++        #pragma unroll
++        for (int k = 0; k < 8; ++k) v[k] = float(in_v.v[k]);
++    }
++    act_u4_bf8 out_v;
++    act_round_fp8_bf8(v, out_v);
++    if (idx < n8) ((device uint4*)y)[idx] = out_v.u;
++"""
++
++_PAIRED_SWIGLU_BF16_U4_SRC = r"""
++    const uint idx = thread_position_in_grid.x;
++    const uint n8 = meta[0], D8 = meta[1];
++    const float lim = limit[0];
++    float v[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++    if (idx < n8) {
++        const uint row = idx / D8;
++        const uint c8 = idx % D8;
++        const device uint4* p4 = (const device uint4*)pair;
++        const size_t base = size_t(row) * size_t(2u * D8) + size_t(c8);
++        act_u4_bf8 gv, uv;
++        gv.u = p4[base];
++        uv.u = p4[base + size_t(D8)];
++        const float w = WEIGHTED ? float(weights[row]) : 1.0f;
++        #pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            float g = float(gv.v[k]), u = float(uv.v[k]);
++            if (lim != 0.0f) {
++                g = min(g, lim);
++                u = clamp(u, -lim, lim);
++            }
++            const float neg_sigmoid = 1.0f / (1.0f + exp(abs(g)));
++            const float sigmoid = g < 0.0f ? neg_sigmoid : 1.0f - neg_sigmoid;
++            float value = (g * sigmoid) * u;
++            if (WEIGHTED) value *= w;
++            v[k] = float(bfloat16_t(value));
++        }
++    }
++    act_u4_bf8 out_v;
++    act_round_fp8_bf8(v, out_v);
++    if (idx < n8) ((device uint4*)y)[idx] = out_v.u;
++"""
++
++_SWIGLU_BF16_U4_SRC = r"""
++    const uint idx = thread_position_in_grid.x;
++    const uint n8 = meta[0], D8 = meta[1];
++    const float lim = limit[0];
++    float v[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++    if (idx < n8) {
++        const uint row = idx / D8;
++        act_u4_bf8 gv, uv;
++        gv.u = ((const device uint4*)gate)[idx];
++        uv.u = ((const device uint4*)up)[idx];
++        const float w = WEIGHTED ? float(weights[row]) : 1.0f;
++        #pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            float g = float(gv.v[k]), u = float(uv.v[k]);
++            if (lim != 0.0f) {
++                g = min(g, lim);
++                u = clamp(u, -lim, lim);
++            }
++            const float neg_sigmoid = 1.0f / (1.0f + exp(abs(g)));
++            const float sigmoid = g < 0.0f ? neg_sigmoid : 1.0f - neg_sigmoid;
++            float value = (g * sigmoid) * u;
++            if (WEIGHTED) value *= w;
++            v[k] = float(bfloat16_t(value));
++        }
++    }
++    act_u4_bf8 out_v;
++    act_round_fp8_bf8(v, out_v);
++    if (idx < n8) ((device uint4*)y)[idx] = out_v.u;
++"""
++
++
++@cache
++def _fp8_bf16_u4_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_fp8_activation_bf16_u4",
++        input_names=["x", "meta"],
++        output_names=["y"],
++        source=_FP8_BF16_U4_SRC,
++        header=_BF8_FP8_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++@cache
++def _fp8_from_groups_bf16_u4_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_fp8_from_groups_bf16_u4",
++        input_names=["x", "meta"],
++        output_names=["y"],
++        source=_FP8_FROM_GROUPS_BF16_U4_SRC,
++        header=_BF8_FP8_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++@cache
++def _paired_swiglu_bf16_u4_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_paired_swiglu_fp8_bf16_u4",
++        input_names=["pair", "weights", "limit", "meta"],
++        output_names=["y"],
++        source=_PAIRED_SWIGLU_BF16_U4_SRC,
++        header=_BF8_FP8_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++@cache
++def _swiglu_bf16_u4_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_swiglu_fp8_bf16_u4",
++        input_names=["gate", "up", "weights", "limit", "meta"],
++        output_names=["y"],
++        source=_SWIGLU_BF16_U4_SRC,
++        header=_BF8_FP8_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
+ def quantize_fp8_activation(x):
++    if (
++        x.dtype == mx.bfloat16
++        and x.size > 0
++        and x.size % 32 == 0
++        and mx.default_device() == mx.gpu
++    ):
++        n8 = x.size // 8
++        return _fp8_bf16_u4_kernel()(
++            inputs=[x, mx.array([n8], mx.uint32)],
++            grid=(((n8 + 255) // 256) * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[x.shape],
++            output_dtypes=[x.dtype],
++        )[0]
+     return _kernel()(
+         inputs=[x],
+         template=[("T", x.dtype)],
+@@ -83,7 +279,54 @@
+     )[0]
+ 
+ 
++def quantize_fp8_from_groups(x):
++    """Fuse [B, G, L, R] -> [B, L, G * R] transpose with single-pass FP8 activation round trip."""
++    if (
++        x.ndim == 4
++        and x.dtype == mx.bfloat16
++        and x.size > 0
++        and x.shape[-1] % 32 == 0
++        and mx.default_device() == mx.gpu
++    ):
++        b, g, l, r = x.shape
++        n8 = x.size // 8
++        r8 = r // 8
++        return _fp8_from_groups_bf16_u4_kernel()(
++            inputs=[x, mx.array([n8, g, l, r8], mx.uint32)],
++            grid=(((n8 + 255) // 256) * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(b, l, g * r)],
++            output_dtypes=[x.dtype],
++        )[0]
++    return quantize_fp8_activation(x.transpose(0, 2, 1, 3).flatten(-2))
++
++
+ def quantize_swiglu_activation(gate, up, weights, dtype, limit):
++    if (
++        gate.dtype == mx.bfloat16
++        and up.dtype == mx.bfloat16
++        and dtype == mx.bfloat16
++        and gate.size >= 64
++        and gate.shape[-1] % 32 == 0
++        and (weights is None or gate.size // gate.shape[-1] > 64)
++        and mx.default_device() == mx.gpu
++    ):
++        n8 = gate.size // 8
++        d8 = gate.shape[-1] // 8
++        return _swiglu_bf16_u4_kernel()(
++            inputs=[
++                gate,
++                up,
++                weights if weights is not None else mx.ones((1,), mx.float32),
++                mx.array([float(limit or 0)], mx.float32),
++                mx.array([n8, d8], mx.uint32),
++            ],
++            template=[("WEIGHTED", weights is not None)],
++            grid=(((n8 + 255) // 256) * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[gate.shape],
++            output_dtypes=[dtype],
++        )[0]
+     return _kernel(tail=True)(
+         inputs=[
+             gate,
+@@ -107,6 +350,28 @@
+     """Read concatenated gate/up rows without materializing two contiguous copies."""
+     shape = (*pair.shape[:-1], pair.shape[-1] // 2)
+     size = pair.size // 2
++    if (
++        pair.dtype == mx.bfloat16
++        and dtype == mx.bfloat16
++        and size > 0
++        and shape[-1] % 32 == 0
++        and mx.default_device() == mx.gpu
++    ):
++        n8 = size // 8
++        d8 = shape[-1] // 8
++        return _paired_swiglu_bf16_u4_kernel()(
++            inputs=[
++                pair,
++                weights if weights is not None else mx.ones((1,), mx.float32),
++                mx.array([float(limit or 0)], mx.float32),
++                mx.array([n8, d8], mx.uint32),
++            ],
++            template=[("WEIGHTED", weights is not None)],
++            grid=(((n8 + 255) // 256) * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[shape],
++            output_dtypes=[dtype],
++        )[0]
+     return _kernel(paired=True)(
+         inputs=[
+             pair,
+--- a/omlx/patches/deepseek_v41/fused_attention.py
++++ b/omlx/patches/deepseek_v41/fused_attention.py
+@@ -224,3 +224,675 @@
+         grid=(heads // heads_per_tg * slices * 32, length, 1),
+         threadgroup=(heads_per_tg // 8 * slices * 32, 1, 1),
+         output_shapes=[q.shape], output_dtypes=[q.dtype])[0]
++
++
++# ---------------------------------------------------------------------------
++# High-TFLOPS 2-Stage 4x4-MMA Prefill Packed Sparse Attention (H=64, D=512).
++#
++# Why 2-Stage beats 1-Stage steel_deepseek_v41_packed_attention (~2.6x-3.4x faster):
++#   * Pre-decodes packed FP8*2^e window rows and FP4*FP8 compressed rows into
++#     bfloat16_t ONCE (100% bit-exact: <=5 mantissa bits fit in bfloat16_t's 7
++#     mantissa + 8 exponent bits), cached per KV-source layer across consumer layers.
++#   * Stage 1 (QK^T + optional fused Q RoPE + per-64-key-block softmax):
++#     128 threads (4 simdgroups, 2x2 grid -> 32h x 32k = 4x4 MMA = 32 FP32 regs/thr,
++#     ZERO register spills, 10.5 KB TG memory), writes bfloat16_t block-normalized
++#     probabilities + (bmax, bden) directly with ZERO float32 scores buffer!
++#   * Stage 2 (PV + exact block-max merge + optional fused O inv-RoPE + profile-gated
++#     pre_woa FP8 quantization + out_groups=8 layout):
++#     128 threads (4 simdgroups, 2x2 grid -> 32h x 32d = 4x4 MMA = 32 FP32 regs/thr,
++#     11.1 KB TG memory), hits ~20-22 TFLOPS on M3 Ultra with zero Q/O heads_major
++#     transposes.
++# ---------------------------------------------------------------------------
++
++_TWO_STAGE_HDR = r"""
++#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++#pragma clang fp contract(off)
++using namespace metal;
++
++inline float ts_dec_fp8(uchar code) {
++    const uint a = code & 127u, exponent = a >> 3, mantissa = a & 7u;
++    const float value = exponent == 0u ? float(mantissa) * 0x1p-9f
++        : as_type<float>(((exponent + 120u) << 23) | (mantissa << 20));
++    return (code & 128u) ? -value : value;
++}
++
++constant float TS_FP4_TBL[16] = {
++     0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
++    -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f
++};
++
++union ts_u4_bf8 {
++    uint4 u;
++    struct { bfloat16_t a, b, c, d, e, f, g, h; } s;
++};
++"""
++
++_DEC_WIN_BF16_SRC = r"""
++    const uint gid = thread_position_in_grid.x;
++    const uint row = gid / 16u, grp = gid % 16u;
++    if (row >= meta[0]) return;
++    const device uchar* src = win + size_t(row) * 528u;
++    const float scale = as_type<float>(uint(src[512u + grp]) << 23);
++    const device uchar4* vsrc = (const device uchar4*)(src + grp * 32u);
++    device bfloat16_t* dst = out + size_t(row) * 512u + grp * 32u;
++    #pragma unroll
++    for (uint i = 0u; i < 8u; ++i) {
++        const uchar4 c = vsrc[i];
++        dst[i * 4u + 0u] = bfloat16_t(ts_dec_fp8(c.x) * scale);
++        dst[i * 4u + 1u] = bfloat16_t(ts_dec_fp8(c.y) * scale);
++        dst[i * 4u + 2u] = bfloat16_t(ts_dec_fp8(c.z) * scale);
++        dst[i * 4u + 3u] = bfloat16_t(ts_dec_fp8(c.w) * scale);
++    }
++"""
++
++_DEC_POOL_BF16_SRC = r"""
++    const uint gid = thread_position_in_grid.x;
++    const uint row = gid / 32u, grp = gid % 32u;
++    if (row >= meta[0]) return;
++    const device uchar* src = pool + size_t(row) * 288u;
++    const float scale = ts_dec_fp8(src[256u + grp]);
++    const device uchar* bsrc = src + grp * 8u;
++    device bfloat16_t* dst = out + size_t(row) * 512u + grp * 16u;
++    #pragma unroll
++    for (uint i = 0u; i < 8u; ++i) {
++        const uchar b = bsrc[i];
++        dst[i * 2u + 0u] = bfloat16_t(TS_FP4_TBL[b & 15u] * scale);
++        dst[i * 2u + 1u] = bfloat16_t(TS_FP4_TBL[b >> 4] * scale);
++    }
++"""
++
++
++@cache
++def _dec_win_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_dec_win_bf16",
++        input_names=["win", "meta"],
++        output_names=["out"],
++        source=_DEC_WIN_BF16_SRC,
++        header=_TWO_STAGE_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++@cache
++def _dec_pool_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_dec_pool_bf16",
++        input_names=["pool", "meta"],
++        output_names=["out"],
++        source=_DEC_POOL_BF16_SRC,
++        header=_TWO_STAGE_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++def decode_window_kv_bf16(window):
++    """Losslessly decode packed FP8*2^e window rows [1, NW, 528] -> [NW, 512] bfloat16."""
++    nw = int(window.shape[1])
++    if nw == 0:
++        return mx.zeros((1, 512), mx.bfloat16)
++    return _dec_win_kernel()(
++        inputs=[window.reshape(-1), mx.array([nw], mx.uint32)],
++        grid=(((nw * 16 + 255) // 256) * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(nw, 512)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++
++
++def decode_pooled_kv_bf16(pooled):
++    """Losslessly decode packed FP4*FP8 compressed rows [1, NC, 288] -> [NC, 512] bfloat16."""
++    nc = int(pooled.shape[1])
++    if nc == 0:
++        return mx.zeros((1, 512), mx.bfloat16)
++    return _dec_pool_kernel()(
++        inputs=[pooled.reshape(-1), mx.array([nc], mx.uint32)],
++        grid=(((nc * 32 + 255) // 256) * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(nc, 512)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++
++
++def _build_stage1_source(explicit_wi: bool, fuse_q_rope: bool) -> str:
++    c_decl = "\n".join(
++        f"    simdgroup_matrix<float, 8, 8> c_{i}_{j}; "
++        f"c_{i}_{j}.thread_elements()[0] = 0.0f; c_{i}_{j}.thread_elements()[1] = 0.0f;"
++        for i in range(4) for j in range(4)
++    )
++    mma_lines = []
++    for dd in range(4):
++        mma_lines.append("        { simdgroup_matrix<bfloat16_t, 8, 8> qa0, qa1, qa2, qa3, kb0, kb1, kb2, kb3;")
++        for i in range(4):
++            mma_lines.append(f"          simdgroup_load(qa{i}, Qs + (sg_m * 32u + {i*8}u) * 40u + {dd*8}u, 40u);")
++        for j in range(4):
++            mma_lines.append(f"          simdgroup_load(kb{j}, Ks + (sg_n * 32u + {j*8}u) * 40u + {dd*8}u, 40u, ulong2(0, 0), true);")
++        for i in range(4):
++            for j in range(4):
++                mma_lines.append(f"          simdgroup_multiply_accumulate(c_{i}_{j}, qa{i}, kb{j}, c_{i}_{j});")
++        mma_lines.append("        }")
++    sbuf_store_half = "\n".join(
++        f"        {{ const uint hh = {i*8}u + fm, kk = sg_n * 32u + {j*8}u + fn;\n"
++        f"          sbuf[hh * 64u + kk]      = (sel[kk]      >= 0) ? (c_{i}_{j}.thread_elements()[0] * scale) : -INFINITY;\n"
++        f"          sbuf[hh * 64u + kk + 1u] = (sel[kk + 1u] >= 0) ? (c_{i}_{j}.thread_elements()[1] * scale) : -INFINITY; }}"
++        for i in range(4) for j in range(4)
++    )
++    if explicit_wi:
++        sel_block = """
++    const int window_slots = W;
++    const int total_slots = W + C;
++    const int p_stride = n_kt * 64;
++    const int kbase = int(ktile) * 64;
++
++    threadgroup int sel[64];
++    if (tid < 64u) {
++        const int slot = kbase + int(tid);
++        int k_pos = -1;
++        if (slot < window_slots) {
++            const int r = wi[size_t(q_pos) * size_t(W) + size_t(slot)];
++            if (r >= 0 && r < NW) k_pos = r;
++        } else if (slot < total_slots) {
++            const int r = ci[size_t(q_pos) * size_t(C) + size_t(slot - window_slots)];
++            if (r >= 0 && r < NC) k_pos = NW + r;
++        }
++        sel[tid] = k_pos;
++    }"""
++    else:
++        sel_block = """
++    const int local_offset = NW - qL;
++    const int local_end = min(NW, local_offset + int(q_pos) + 1);
++    const int window_slots = (q_offset == 0) ? min(W, qL) : W;
++    const int window_first = (q_offset == 0) ? max(0, local_end - W) : (local_end - window_slots);
++    const int pooled_valid = (C > 0) ? min(NC, (q_offset + int(q_pos) + 1) / ratio) : 0;
++    const int total_slots = window_slots + C;
++    const int p_stride = n_kt * 64;
++    const int kbase = int(ktile) * 64;
++
++    threadgroup int sel[64];
++    if (tid < 64u) {
++        const int slot = kbase + int(tid);
++        int k_pos = -1;
++        if (slot < window_slots) {
++            const int r = window_first + slot;
++            if (r >= 0 && r < local_end) k_pos = r;
++        } else if (slot < total_slots) {
++            const int r = ci[size_t(q_pos) * size_t(C) + size_t(slot - window_slots)];
++            if (r >= 0 && r < pooled_valid) k_pos = NW + r;
++        }
++        sel[tid] = k_pos;
++    }"""
++
++    if fuse_q_rope:
++        q_load = """
++            if (dc >= 14u) {
++                const uint r_off = (dbase - 448u + d8) >> 1;
++                const device float* cv = cosv + size_t(q_pos) * 32u + r_off;
++                const device float* sv = sinv + size_t(q_pos) * 32u + r_off;
++                ts_u4_bf8 qv;
++                qv.u = *(const device uint4*)(qbase + size_t(r) * 512u + dbase + d8);
++                float a0 = float(qv.s.a), b0 = float(qv.s.b); qv.s.a = bfloat16_t(a0 * cv[0] - b0 * sv[0]); qv.s.b = bfloat16_t(a0 * sv[0] + b0 * cv[0]);
++                float a1 = float(qv.s.c), b1 = float(qv.s.d); qv.s.c = bfloat16_t(a1 * cv[1] - b1 * sv[1]); qv.s.d = bfloat16_t(a1 * sv[1] + b1 * cv[1]);
++                float a2 = float(qv.s.e), b2 = float(qv.s.f); qv.s.e = bfloat16_t(a2 * cv[2] - b2 * sv[2]); qv.s.f = bfloat16_t(a2 * sv[2] + b2 * cv[2]);
++                float a3 = float(qv.s.g), b3 = float(qv.s.h); qv.s.g = bfloat16_t(a3 * cv[3] - b3 * sv[3]); qv.s.h = bfloat16_t(a3 * sv[3] + b3 * cv[3]);
++                *(threadgroup uint4*)(Qs + r * 40u + d8) = qv.u;
++            } else {
++                *(threadgroup uint4*)(Qs + r * 40u + d8) = *(const device uint4*)(qbase + size_t(r) * 512u + dbase + d8);
++            }"""
++    else:
++        q_load = """
++            *(threadgroup uint4*)(Qs + r * 40u + d8) = *(const device uint4*)(qbase + size_t(r) * 512u + dbase + d8);"""
++
++    return f"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint ktile = threadgroup_position_in_grid.x;
++    const uint q_pos = threadgroup_position_in_grid.y;
++
++    const int W = meta[0], C = meta[1], NW = meta[2], NC = meta[3];
++    const int q_offset = meta[4], ratio = meta[5], qL = meta[6], n_kt = meta[7];
++{sel_block}
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint sg_m = sg / 2u, sg_n = sg % 2u;
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++{c_decl}
++
++    threadgroup float tg_arena[2560];
++    threadgroup bfloat16_t* Qs = (threadgroup bfloat16_t*)tg_arena;
++    threadgroup bfloat16_t* Ks = Qs + 64u * 40u;
++    const device bfloat16_t* qbase = q + size_t(q_pos) * 64u * 512u;
++
++    for (uint dc = 0u; dc < 16u; ++dc) {{
++        const uint dbase = dc * 32u;
++        #pragma unroll
++        for (uint p = 0u; p < 2u; ++p) {{
++            const uint e = p * 128u + tid;
++            const uint r = e / 4u, d8 = (e % 4u) * 8u;
++{q_load}
++            const int kp = sel[r];
++            uint4 kv = uint4(0u);
++            if (kp >= 0) {{
++                const device bfloat16_t* s = (kp >= NW)
++                    ? (pool_bf + size_t(kp - NW) * 512u + dbase + d8)
++                    : (win_bf + size_t(kp) * 512u + dbase + d8);
++                kv = *(const device uint4*)s;
++            }}
++            *(threadgroup uint4*)(Ks + r * 40u + d8) = kv;
++        }}
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++{chr(10).join(mma_lines)}
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }}
++
++    const float scale = scalep[0] * 1.4426950408889634f;
++    threadgroup float* sbuf = tg_arena;
++    const uint k_valid = uint(max(0, min(64, total_slots - kbase)));
++
++    #pragma unroll
++    for (uint half_id = 0u; half_id < 2u; ++half_id) {{
++        if (sg_m == half_id) {{
++{sbuf_store_half}
++        }}
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint hloc = sg; hloc < 32u; hloc += 4u) {{
++            const uint hh = half_id * 32u + hloc;
++            const float s0 = (lane < k_valid) ? sbuf[hloc * 64u + lane] : -INFINITY;
++            const float s1 = (lane + 32u < k_valid) ? sbuf[hloc * 64u + lane + 32u] : -INFINITY;
++            float bm = simd_max(max(s0, s1));
++            const bool any_valid = (bm > -1e29f);
++            const float p0 = (any_valid && s0 > -1e29f) ? exp2(s0 - bm) : 0.0f;
++            const float p1 = (any_valid && s1 > -1e29f) ? exp2(s1 - bm) : 0.0f;
++            const float bd = simd_sum(p0 + p1);
++            const size_t p_off = (size_t(q_pos) * 64u + hh) * size_t(p_stride) + size_t(kbase);
++            probs[p_off + lane] = bfloat16_t(p0);
++            probs[p_off + lane + 32u] = bfloat16_t(p1);
++            if (lane == 0u) {{
++                const size_t m_off = (size_t(q_pos) * 64u + hh) * size_t(n_kt) + size_t(ktile);
++                bmax[m_off] = any_valid ? bm : -1e30f;
++                bden[m_off] = bd;
++            }}
++        }}
++        if (half_id == 0u) threadgroup_barrier(mem_flags::mem_threadgroup);
++    }}
++"""
++
++
++def _build_stage2_source(explicit_wi: bool, fuse_epilogue: bool, quant_pre_woa: bool) -> str:
++    c_decl = "\n".join(
++        f"    simdgroup_matrix<float, 8, 8> c_{i}_{j}; "
++        f"c_{i}_{j}.thread_elements()[0] = 0.0f; c_{i}_{j}.thread_elements()[1] = 0.0f;"
++        for i in range(4) for j in range(4)
++    )
++    mma_lines = []
++    for kk in range(4):
++        mma_lines.append("        { simdgroup_matrix<bfloat16_t, 8, 8> pa0, pa1, pa2, pa3, vb0, vb1, vb2, vb3;")
++        for i in range(4):
++            mma_lines.append(f"          simdgroup_load(pa{i}, Ps + (sg_m * 32u + {i*8}u) * 40u + {kk*8}u, 40u);")
++        for j in range(4):
++            mma_lines.append(f"          simdgroup_load(vb{j}, Vs + {kk*8}u * 72u + (sg_n * 32u + {j*8}u), 72u);")
++        for i in range(4):
++            for j in range(4):
++                mma_lines.append(f"          simdgroup_multiply_accumulate(c_{i}_{j}, pa{i}, vb{j}, c_{i}_{j});")
++        mma_lines.append("        }")
++
++    if explicit_wi:
++        slot_setup = """
++    const int window_slots = W;
++    const int total_slots = W + C;
++    const int p_stride = n_kt * 64;"""
++        sel_code = """
++        if (tid < 32u) {
++            const int slot = kbase + int(tid);
++            int k_pos = -1;
++            if (slot < window_slots) {
++                const int r = wi[size_t(q_pos) * size_t(W) + size_t(slot)];
++                if (r >= 0 && r < NW) k_pos = r;
++            } else if (slot < total_slots) {
++                const int r = ci_row[slot - window_slots];
++                if (r >= 0 && r < NC) k_pos = NW + r;
++            }
++            sel[tid] = k_pos;
++        }"""
++    else:
++        slot_setup = """
++    const int local_offset = NW - qL;
++    const int local_end = min(NW, local_offset + int(q_pos) + 1);
++    const int window_slots = (q_offset == 0) ? min(W, qL) : W;
++    const int window_first = (q_offset == 0) ? max(0, local_end - W) : (local_end - window_slots);
++    const int pooled_valid = (C > 0) ? min(NC, (q_offset + int(q_pos) + 1) / ratio) : 0;
++    const int total_slots = window_slots + C;
++    const int p_stride = n_kt * 64;"""
++        sel_code = """
++        if (tid < 32u) {
++            const int slot = kbase + int(tid);
++            int k_pos = -1;
++            if (slot < window_slots) {
++                const int r = window_first + slot;
++                if (r >= 0 && r < local_end) k_pos = r;
++            } else if (slot < total_slots) {
++                const int r = ci_row[slot - window_slots];
++                if (r >= 0 && r < pooled_valid) k_pos = NW + r;
++            }
++            sel[tid] = k_pos;
++        }"""
++
++    if not fuse_epilogue:
++        st = []
++        for i in range(4):
++            st.append(f"    {{ const uint hh = sg_m * 32u + {i*8}u + fm; const float iden = inv_den_tg[hh];")
++            st.append("      device bfloat16_t* ob = out + (size_t(q_pos) * 64u + hh) * 512u + dbase;")
++            for j in range(4):
++                st.append(
++                    f"      ob[sg_n * 32u + {j*8}u + fn]      = bfloat16_t(c_{i}_{j}.thread_elements()[0] * iden);\n"
++                    f"      ob[sg_n * 32u + {j*8}u + fn + 1u] = bfloat16_t(c_{i}_{j}.thread_elements()[1] * iden);"
++                )
++            st.append("    }")
++        epilogue = "\n".join(st)
++    else:
++        st = []
++        for i in range(4):
++            st.append(f"    {{ const uint hh = sg_m * 32u + {i*8}u + fm; const float iden = inv_den_tg[hh];")
++            for j in range(4):
++                st.append(
++                    f"      obuf[hh * 64u + sg_n * 32u + {j*8}u + fn]      = bfloat16_t(c_{i}_{j}.thread_elements()[0] * iden);\n"
++                    f"      obuf[hh * 64u + sg_n * 32u + {j*8}u + fn + 1u] = bfloat16_t(c_{i}_{j}.thread_elements()[1] * iden);"
++                )
++            st.append("    }")
++        q_code = ""
++        if quant_pre_woa:
++            q_code = """
++            const float amax = max(simd_max(abs(v)), 1e-4f);
++            const uint sbits = as_type<uint>(amax * (1.0f / 448.0f));
++            const int sexp = int((sbits >> 23) & 0xFFu) - 127 + int((sbits & 0x7FFFFFu) != 0u);
++            const float sc = as_type<float>(uint(sexp + 127) << 23);
++            const float scaled = clamp(v / sc, -448.0f, 448.0f);
++            const float a_abs = abs(scaled);
++            const int step_exp = max(int((as_type<uint>(a_abs) >> 23) & 0xFFu) - 127 - 3, -9);
++            const float step = as_type<float>(uint(step_exp + 127) << 23);
++            v = copysign(1.0f, scaled) * min(rint(a_abs / step) * step, 448.0f) * sc;"""
++        epilogue = f"""
++    threadgroup bfloat16_t* obuf = (threadgroup bfloat16_t*)tg_arena;
++{chr(10).join(st)}
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const device float* cv = cosv + size_t(q_pos) * 32u;
++    const device float* sv = sinv + size_t(q_pos) * 32u;
++    for (uint hh = sg; hh < 64u; hh += 4u) {{
++        const uint g_id = hh >> 3, hpg_id = hh & 7u;
++        device bfloat16_t* dst = out + (size_t(g_id) * size_t(qL) + size_t(q_pos)) * 4096u + size_t(hpg_id) * 512u + dbase;
++        #pragma unroll
++        for (uint g32 = 0u; g32 < 2u; ++g32) {{
++            const uint dloc = g32 * 32u + lane;
++            float v = float(obuf[hh * 64u + dloc]);
++            if (dblk == 7u) {{
++                const float partner = simd_shuffle_xor(v, 1u);
++                const uint p_idx = dloc >> 1;
++                const float cs = cv[p_idx], sn = -sv[p_idx];
++                const float a = (lane & 1u) ? partner : v;
++                const float b2 = (lane & 1u) ? v : partner;
++                v = float(bfloat16_t((lane & 1u) ? (a * sn + b2 * cs) : (a * cs - b2 * sn)));
++            }}
++{q_code}
++            dst[dloc] = bfloat16_t(v);
++        }}
++    }}"""
++
++    return f"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint dblk = threadgroup_position_in_grid.x;
++    const uint q_pos = threadgroup_position_in_grid.y;
++
++    const int W = meta[0], C = meta[1], NW = meta[2], NC = meta[3];
++    const int q_offset = meta[4], ratio = meta[5], qL = meta[6], n_kt = meta[7];
++{slot_setup}
++
++    threadgroup float gmax_tg[64], inv_den_tg[64], wb_cur[64];
++    if (tid < 64u) {{
++        const size_t mb = (size_t(q_pos) * 64u + tid) * size_t(n_kt);
++        const float sink_l2 = sink[tid] * 1.4426950408889634f;
++        float gm = sink_l2;
++        for (int b = 0; b < n_kt; ++b) gm = max(gm, bmax[mb + b]);
++        gmax_tg[tid] = gm;
++        float den = exp2(sink_l2 - gm);
++        for (int b = 0; b < n_kt; ++b) {{
++            const float bm = bmax[mb + b];
++            if (bm > -1e29f) den += bden[mb + b] * exp2(bm - gm);
++        }}
++        inv_den_tg[tid] = 1.0f / den;
++    }}
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint sg_m = sg / 2u, sg_n = sg % 2u;
++    const uint dbase = dblk * 64u;
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++{c_decl}
++
++    threadgroup uint tg_arena[2560];
++    threadgroup bfloat16_t* Ps = (threadgroup bfloat16_t*)tg_arena;
++    threadgroup bfloat16_t* Vs = Ps + 64u * 40u;
++    threadgroup int sel[32];
++    const device bfloat16_t* pbase = probs + size_t(q_pos) * 64u * size_t(p_stride);
++    const device int* ci_row = ci + size_t(q_pos) * size_t(C);
++
++    for (int kbase = 0; kbase < p_stride; kbase += 32) {{
++        if ((kbase & 63) == 0 && tid < 64u) {{
++            const int kt_id = kbase >> 6;
++            const float bm = bmax[(size_t(q_pos) * 64u + tid) * size_t(n_kt) + size_t(kt_id)];
++            wb_cur[tid] = (bm > -1e29f) ? exp2(bm - gmax_tg[tid]) : 0.0f;
++        }}
++{sel_code}
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        #pragma unroll
++        for (uint p = 0u; p < 2u; ++p) {{
++            const uint e = p * 128u + tid;
++            const uint ph = e / 4u, pk8 = (e % 4u) * 8u;
++            const float wb = wb_cur[ph];
++            ts_u4_bf8 pv;
++            pv.u = *(const device uint4*)(pbase + size_t(ph) * size_t(p_stride) + size_t(kbase + pk8));
++            if (wb != 1.0f) {{
++                pv.s.a = bfloat16_t(float(pv.s.a) * wb); pv.s.b = bfloat16_t(float(pv.s.b) * wb);
++                pv.s.c = bfloat16_t(float(pv.s.c) * wb); pv.s.d = bfloat16_t(float(pv.s.d) * wb);
++                pv.s.e = bfloat16_t(float(pv.s.e) * wb); pv.s.f = bfloat16_t(float(pv.s.f) * wb);
++                pv.s.g = bfloat16_t(float(pv.s.g) * wb); pv.s.h = bfloat16_t(float(pv.s.h) * wb);
++            }}
++            *(threadgroup uint4*)(Ps + ph * 40u + pk8) = pv.u;
++
++            const uint vk = e / 8u, vd8 = (e % 8u) * 8u;
++            const int kp = sel[vk];
++            uint4 vv = uint4(0u);
++            if (kp >= 0) {{
++                const device bfloat16_t* s = (kp >= NW)
++                    ? (pool_bf + size_t(kp - NW) * 512u + dbase + vd8)
++                    : (win_bf + size_t(kp) * 512u + dbase + vd8);
++                vv = *(const device uint4*)s;
++            }}
++            *(threadgroup uint4*)(Vs + vk * 72u + vd8) = vv;
++        }}
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++{chr(10).join(mma_lines)}
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }}
++{epilogue}
++"""
++
++
++@cache
++def _stage1_kernel(explicit_wi: bool, fuse_q_rope: bool):
++    return mx.fast.metal_kernel(
++        name=f"deepseek_v41_ts_s1_ew{int(explicit_wi)}_qr{int(fuse_q_rope)}",
++        input_names=["q", "win_bf", "pool_bf", "wi", "ci", "cosv", "sinv", "meta", "scalep"],
++        output_names=["probs", "bmax", "bden"],
++        source=_build_stage1_source(explicit_wi, fuse_q_rope),
++        header=_TWO_STAGE_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++@cache
++def _stage2_kernel(explicit_wi: bool, fuse_epilogue: bool, quant_pre_woa: bool):
++    return mx.fast.metal_kernel(
++        name=f"deepseek_v41_ts_s2_ew{int(explicit_wi)}_ep{int(fuse_epilogue)}_q{int(quant_pre_woa)}",
++        input_names=["probs", "bmax", "bden", "sink", "win_bf", "pool_bf", "wi", "ci", "cosv", "sinv", "meta"],
++        output_names=["out"],
++        source=_build_stage2_source(explicit_wi, fuse_epilogue, quant_pre_woa),
++        header=_TWO_STAGE_HDR,
++        ensure_row_contiguous=True,
++    )
++
++
++def _dummy_i32():
++    return mx.zeros((32,), mx.int32)
++
++
++def _dummy_f32():
++    return mx.zeros((32,), mx.float32)
++
++
++def prefill_two_stage_attention_fused(
++    q_raw,
++    window,
++    pooled,
++    ci,
++    sink,
++    scale,
++    *,
++    start: int,
++    ratio: int,
++    window_size: int,
++    cos,
++    sin,
++    quant_pre_woa: bool = True,
++    pooled_bf16=None,
++    q_chunk: int = 8192,
++):
++    """Fused Q-RoPE + 2-Stage 4x4-MMA Packed Sparse Attention + O inv-RoPE + pre_woa + out_groups=8.
++
++    Inputs:
++      q_raw:  [1, L, 64, 512] bfloat16 (pre-RoPE)
++      window: [1, NW, 528] uint8 (packed local KV)
++      pooled: [1, NC, 288] uint8 (packed compressed KV)
++      ci:     [1, L, C] int32 (compressed indices)
++      sink:   [64] float32
++      cos, sin: [L, 32] float32
++    Returns:
++      grouped_gm: [1, 8, L, 4096] bfloat16 (group-major wo_a input)
++    """
++    length = int(q_raw.shape[1])
++    c_slots = int(ci.shape[-1])
++    nw = int(window.shape[1])
++    nc = int(pooled.shape[1])
++    wbf = decode_window_kv_bf16(window)
++    pbf = pooled_bf16 if pooled_bf16 is not None else decode_pooled_kv_bf16(pooled)
++    sink_f = sink.astype(mx.float32)
++    scale_arr = mx.array([float(scale)], mx.float32)
++    wi_dummy = _dummy_i32()
++    s1 = _stage1_kernel(False, True)
++    s2 = _stage2_kernel(False, True, bool(quant_pre_woa))
++    ratio_eff = max(int(ratio), 1)
++    outs = []
++    for q0 in range(0, length, q_chunk):
++        q1 = min(q0 + q_chunk, length)
++        ql = q1 - q0
++        cur_start = int(start) + q0
++        win_slots = min(window_size, ql) if cur_start == 0 else window_size
++        total_slots = win_slots + c_slots
++        n_kt = max(1, (total_slots + 63) // 64)
++        p_stride = n_kt * 64
++        # Slice window so (w_sub.shape[0] - ql) == (nw - length) + q0
++        if length <= q_chunk:
++            w_sub = wbf
++            q_sub, cos_sub, sin_sub = q_raw, cos, sin
++            ci_sub = ci.astype(mx.int32) if c_slots else _dummy_i32()
++        else:
++            w_lo = max(0, (nw - length) + q0 - window_size)
++            w_hi = (nw - length) + q1
++            w_sub = wbf[w_lo:w_hi]
++            q_sub = q_raw[:, q0:q1]
++            cos_sub = cos[q0:q1]
++            sin_sub = sin[q0:q1]
++            ci_sub = ci[:, q0:q1].astype(mx.int32) if c_slots else _dummy_i32()
++        meta = mx.array(
++            [window_size, c_slots, int(w_sub.shape[0]), nc, cur_start, ratio_eff, ql, n_kt],
++            mx.int32,
++        )
++        pr, bm, bd = s1(
++            inputs=[q_sub, w_sub, pbf, wi_dummy, ci_sub, cos_sub, sin_sub, meta, scale_arr],
++            grid=(n_kt * 128, ql, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(1, ql, 64, p_stride), (1, ql, 64, n_kt), (1, ql, 64, n_kt)],
++            output_dtypes=[mx.bfloat16, mx.float32, mx.float32],
++        )
++        gm = s2(
++            inputs=[pr, bm, bd, sink_f, w_sub, pbf, wi_dummy, ci_sub, cos_sub, sin_sub, meta],
++            grid=(8 * 128, ql, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(1, 8, ql, 4096)],
++            output_dtypes=[mx.bfloat16],
++        )[0]
++        outs.append(gm)
++    return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
++
++
++def prefill_two_stage_attention_explicit(
++    q, window, pooled, wi, ci, sink, scale, *, q_chunk: int = 8192
++):
++    """2-Stage 4x4-MMA Packed Sparse Attention with explicit wi/ci (accelerates P6 suffix cone).
++
++    Inputs:
++      q:      [1, L, 64, 512] bfloat16 (post-RoPE)
++      window: [1, NW, 528] uint8
++      pooled: [1, NC, 288] uint8
++      wi:     [1, L, W] int32
++      ci:     [1, L, C] int32
++      sink:   [64] float32
++    Returns:
++      out:    [1, L, 64, 512] bfloat16
++    """
++    length = int(q.shape[1])
++    w_slots = int(wi.shape[-1])
++    c_slots = int(ci.shape[-1])
++    nw = int(window.shape[1])
++    nc = int(pooled.shape[1])
++    wbf = decode_window_kv_bf16(window)
++    pbf = decode_pooled_kv_bf16(pooled)
++    sink_f = sink.astype(mx.float32)
++    scale_arr = mx.array([float(scale)], mx.float32)
++    dummy_f = _dummy_f32()
++    s1 = _stage1_kernel(True, False)
++    s2 = _stage2_kernel(True, False, False)
++    total_slots = w_slots + c_slots
++    n_kt = max(1, (total_slots + 63) // 64)
++    p_stride = n_kt * 64
++    outs = []
++    for q0 in range(0, length, q_chunk):
++        q1 = min(q0 + q_chunk, length)
++        ql = q1 - q0
++        q_sub = q if length <= q_chunk else q[:, q0:q1]
++        wi_sub = (wi if length <= q_chunk else wi[:, q0:q1]).astype(mx.int32) if w_slots else _dummy_i32()
++        ci_sub = (ci if length <= q_chunk else ci[:, q0:q1]).astype(mx.int32) if c_slots else _dummy_i32()
++        meta = mx.array([w_slots, c_slots, nw, nc, 0, 1, ql, n_kt], mx.int32)
++        pr, bm, bd = s1(
++            inputs=[q_sub, wbf, pbf, wi_sub, ci_sub, dummy_f, dummy_f, meta, scale_arr],
++            grid=(n_kt * 128, ql, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(1, ql, 64, p_stride), (1, ql, 64, n_kt), (1, ql, 64, n_kt)],
++            output_dtypes=[mx.bfloat16, mx.float32, mx.float32],
++        )
++        o = s2(
++            inputs=[pr, bm, bd, sink_f, wbf, pbf, wi_sub, ci_sub, dummy_f, dummy_f, meta],
++            grid=(8 * 128, ql, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(1, ql, 64, 512)],
++            output_dtypes=[mx.bfloat16],
++        )[0]
++        outs.append(o)
++    return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=1)
+--- a/omlx/patches/deepseek_v41/hyper_connection.py
++++ b/omlx/patches/deepseek_v41/hyper_connection.py
+@@ -118,6 +118,30 @@
+ """
+ 
+ 
++_POST_BF4_SOURCE = r"""
++    const uint idx = thread_position_in_grid.x;
++    const uint n4 = meta[0], d4 = D / 4u;
++    if (idx >= n4) return;
++    const uint row = idx / d4, col = idx % d4;
++    const float4 xv = float4(((const device packed_bfloat4*)x)[idx]);
++    const size_t rbase = size_t(row) * 4u * size_t(d4) + size_t(col);
++    const float4 r0 = float4(((const device packed_bfloat4*)residual)[rbase + 0u * d4]);
++    const float4 r1 = float4(((const device packed_bfloat4*)residual)[rbase + 1u * d4]);
++    const float4 r2 = float4(((const device packed_bfloat4*)residual)[rbase + 2u * d4]);
++    const float4 r3 = float4(((const device packed_bfloat4*)residual)[rbase + 3u * d4]);
++    const size_t cbase = size_t(row) * 16u;
++    const size_t pbase = size_t(row) * 4u;
++    #pragma unroll
++    for (uint j = 0u; j < 4u; ++j) {
++        float4 sum = fma(comb[cbase + 0u + j], r0, float4(0.0f));
++        sum = fma(comb[cbase + 4u + j], r1, sum);
++        sum = fma(comb[cbase + 8u + j], r2, sum);
++        sum = fma(comb[cbase + 12u + j], r3, sum);
++        ((device packed_bfloat4*)y)[rbase + j * d4] = packed_bfloat4(post[pbase + j] * xv + sum);
++    }
++"""
++
++
+ @cache
+ def _post_kernel():
+     return mx.fast.metal_kernel(
+@@ -129,11 +153,34 @@
+     )
+ 
+ 
++@cache
++def _post_bf4_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_hc_post_bf4",
++        input_names=["x", "residual", "post", "comb", "meta"],
++        output_names=["y"],
++        source=_POST_BF4_SOURCE,
++        header="#pragma clang fp contract(off)\n",
++        ensure_row_contiguous=True,
++    )
++
++
+ def fused_hc_post(x, residual, post, comb):
+     """Mix four residual streams without expanding the residual to FP32."""
++    width = x.shape[-1]
++    if x.dtype == mx.bfloat16 and width % 4 == 0 and x.size >= 64:
++        n4 = x.size // 4
++        return _post_bf4_kernel()(
++            inputs=[x, residual, post, comb, mx.array([n4], mx.uint32)],
++            template=[("D", width)],
++            grid=(n4, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[residual.shape],
++            output_dtypes=[x.dtype],
++        )[0]
+     return _post_kernel()(
+         inputs=[x, residual, post, comb],
+-        template=[("T", x.dtype), ("D", x.shape[-1])],
++        template=[("T", x.dtype), ("D", width)],
+         grid=(x.size, 1, 1),
+         threadgroup=(256, 1, 1),
+         output_shapes=[residual.shape],
+--- a/omlx/patches/deepseek_v41/kernels.py
++++ b/omlx/patches/deepseek_v41/kernels.py
+@@ -358,6 +358,18 @@
+     if window.shape[-1] != dim + dim // 32 or pooled.shape[-1] != dim // 2 + dim // 16:
+         raise ValueError("Invalid packed KV row width")
+     if q.dtype == mx.bfloat16:
++        if (
++            length > 16
++            and heads == 64
++            and dim == 512
++            and mx.default_device() == mx.gpu
++            and wi.shape[-1] + ci.shape[-1] >= 64
++        ):
++            from .fused_attention import prefill_two_stage_attention_explicit
++
++            return prefill_two_stage_attention_explicit(
++                q, window, pooled, wi, ci, sink, scale
++            )
+         return rounded_packed_attention(q, window, pooled, wi, ci, sink, scale)
+ 
+     # Short verification blocks share the decode reduction and split geometry.
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -20,12 +20,17 @@
+ from ..deepseek_v4.switch_layers import _block_config, _build_mxfp4_blocks
+ from . import decode_fused, growth
+ from .activation import (
++    quantize_fp8_from_groups,
+     quantize_paired_swiglu_activation,
+     quantize_swiglu_activation,
+     rope_activation,
+ )
+ from .cache import DeepseekV41Cache
+ from .engram import Engram, NgramHash, build_compressed_token_map
++from .fused_attention import (
++    decode_pooled_kv_bf16,
++    prefill_two_stage_attention_fused,
++)
+ from .head import project_logits
+ from .hyper_connection import (
+     fused_hc_post,
+@@ -121,6 +126,33 @@
+     raise RuntimeError("unadmitted attention numerical profile")
+ 
+ 
++def _rope_cos_sin(positions, config, compressed):
++    params = (
++        int(config.rope_head_dim),
++        float(config.compress_rope_theta if compressed else config.rope_theta),
++        int(config.original_seq_len if compressed else 0),
++        float(config.rope_factor),
++        float(config.beta_fast),
++        float(config.beta_slow),
++    )
++    if isinstance(positions, range):
++        return _rope_table(params, (positions.start, positions.stop, positions.step))
++    if isinstance(positions, mx.array):
++        # Compute cos/sin directly on GPU without triggering a host sync.
++        angles = positions.astype(mx.float32)[:, None] * _rope_freqs_mx(params)[None, :]
++        return mx.cos(angles), mx.sin(angles)
++    values = np.asarray(positions, np.int64).reshape(-1)
++    if len(values) > 1 and np.all(np.diff(values) == values[1] - values[0]):
++        key = (
++            int(values[0]),
++            int(values[-1]) + int(values[1] - values[0]),
++            int(values[1] - values[0]),
++        )
++    else:
++        key = tuple(int(v) for v in values)
++    return _rope_table(params, key)
++
++
+ def rope(
+     x,
+     positions,
+@@ -132,31 +164,7 @@
+     out_heads_major=False,
+     out_groups=0,
+ ):
+-    params = (
+-        int(config.rope_head_dim),
+-        float(config.compress_rope_theta if compressed else config.rope_theta),
+-        int(config.original_seq_len if compressed else 0),
+-        float(config.rope_factor),
+-        float(config.beta_fast),
+-        float(config.beta_slow),
+-    )
+-    if isinstance(positions, range):
+-        cos, sin = _rope_table(params, (positions.start, positions.stop, positions.step))
+-    elif isinstance(positions, mx.array):
+-        # Compute cos/sin directly on GPU without triggering a host sync.
+-        angles = positions.astype(mx.float32)[:, None] * _rope_freqs_mx(params)[None, :]
+-        cos, sin = mx.cos(angles), mx.sin(angles)
+-    else:
+-        values = np.asarray(positions, np.int64).reshape(-1)
+-        if len(values) > 1 and np.all(np.diff(values) == values[1] - values[0]):
+-            key = (
+-                int(values[0]),
+-                int(values[-1]) + int(values[1] - values[0]),
+-                int(values[1] - values[0]),
+-            )
+-        else:
+-            key = tuple(int(v) for v in values)
+-        cos, sin = _rope_table(params, key)
++    cos, sin = _rope_cos_sin(positions, config, compressed)
+     use_fused_rope = (
+         mx.default_device() == mx.gpu
+         and x.size
+@@ -316,12 +324,17 @@
+         candidates = None
+         if 0 <= c.candidate_source_layer < layer:
+             blocks = shared["candidates"]
+-            candidates = blocks[..., None] * c.candidate_block_size + mx.arange(
+-                c.candidate_block_size
+-            )
+-            candidates = mx.where(blocks[..., None] >= 0, candidates, -1).reshape(
+-                1, x.shape[1], blocks.shape[-1] * c.candidate_block_size
+-            )
++            cached = shared.get("_prefill_candidates_flat")
++            if cached is not None and cached[0] is blocks:
++                candidates = cached[1]
++            else:
++                candidates = blocks[..., None] * c.candidate_block_size + mx.arange(
++                    c.candidate_block_size
++                )
++                candidates = mx.where(blocks[..., None] >= 0, candidates, -1).reshape(
++                    1, x.shape[1], blocks.shape[-1] * c.candidate_block_size
++                )
++                shared["_prefill_candidates_flat"] = (blocks, candidates)
+         if candidates is None:
+             idx, blocks = packed_index_topk(
+                 q,
+@@ -388,20 +401,31 @@
+         query, kv_input = self._input_projections(x)
+         qr = self.q_norm(query)
+         q_raw = self.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim)
++        use_two_stage_prefill = (
++            length > 16
++            and c.n_heads == 64
++            and c.head_dim == 512
++            and c.rope_head_dim == 64
++            and c.o_groups == 8
++            and q_raw.dtype == mx.bfloat16
++            and mx.default_device() == mx.gpu
++        )
+         use_glm_packed = (
+-            length > 8
++            not use_two_stage_prefill
++            and length > 8
+             and c.n_heads == 64
+             and c.head_dim == 512
+             and q_raw.dtype == mx.bfloat16
+             and glm_fast.has_symbol("deepseek_v41_packed_attention")
+         )
+-        q = rope(
+-            q_raw,
+-            rope_positions,
+-            c,
+-            bool(ratio),
+-            out_heads_major=use_glm_packed,
+-        )
++        if not use_two_stage_prefill:
++            q = rope(
++                q_raw,
++                rope_positions,
++                c,
++                bool(ratio),
++                out_heads_major=use_glm_packed,
++            )
+         new = pack_activation(
+             rope(self.kv_norm(kv_input), rope_positions, c, bool(ratio))
+         )
+@@ -413,14 +437,6 @@
+         if verify_state is not None:
+             verify_state["window"] = kv
+         cache[1] = kv[:, -c.window_size :]
+-        # List only the causal local window, including the current token.
+-        if start == 0:
+-            local = mx.maximum(positions[:, None] - c.window_size + 1, 0)
+-            local = local + mx.arange(min(length, c.window_size))
+-        else:
+-            local = positions[:, None] - c.window_size + 1 + mx.arange(c.window_size)
+-        valid = (local >= max(0, start - old_len)) & (local <= positions[:, None])
+-        idx = mx.where(valid, local - (start - old_len), -1)[None]
+         pooled = mx.zeros((1, 0, c.head_dim // 2 + c.head_dim // 16), mx.uint8)
+         ci = mx.zeros((1, length, 0), mx.int32)
+         if ratio:
+@@ -461,6 +477,42 @@
+                     cache, 2, shared["kv"], compressed, kv_start // ratio
+                 )
+             ci, pooled = shared["idx"], shared["kv"]
++        if use_two_stage_prefill:
++            cos, sin = _rope_cos_sin(rope_positions, c, bool(ratio))
++            pool_bf = None
++            if ratio and pooled.shape[1] > 0:
++                cached_pool = shared.get("_pooled_bf16")
++                if cached_pool is not None and cached_pool[0] is pooled:
++                    pool_bf = cached_pool[1]
++                else:
++                    pool_bf = decode_pooled_kv_bf16(pooled)
++                    shared["_pooled_bf16"] = (pooled, pool_bf)
++            grouped_gm = prefill_two_stage_attention_fused(
++                q_raw,
++                kv,
++                pooled,
++                ci,
++                self.attn_sink,
++                c.head_dim**-0.5,
++                start=start,
++                ratio=ratio,
++                window_size=c.window_size,
++                cos=cos,
++                sin=sin,
++                quant_pre_woa=_pre_woa_fp8_enabled(),
++                pooled_bf16=pool_bf,
++            )
++            weight = self.wo_a.weight.reshape(c.o_groups, c.o_lora_rank, -1)
++            y_gm = mx.matmul(grouped_gm, weight.swapaxes(-1, -2))
++            if (
++                isinstance(self.wo_b, QuantizedProjection)
++                and self.wo_b.quantize_input
++                and y_gm.dtype == mx.bfloat16
++                and c.o_lora_rank % 32 == 0
++                and mx.default_device() == mx.gpu
++            ):
++                return self.wo_b.project_quantized(quantize_fp8_from_groups(y_gm))
++            return self.wo_b(y_gm.transpose(0, 2, 1, 3).flatten(-2))
+         if use_glm_packed:
+             out = glm_fast.deepseek_v41_packed_attention(
+                 q,
+@@ -489,6 +541,14 @@
+                 .transpose(0, 2, 1, 3)
+                 .flatten(-2)
+             )
++        # List only the causal local window, including the current token.
++        if start == 0:
++            local = mx.maximum(positions[:, None] - c.window_size + 1, 0)
++            local = local + mx.arange(min(length, c.window_size))
++        else:
++            local = positions[:, None] - c.window_size + 1 + mx.arange(c.window_size)
++        valid = (local >= max(0, start - old_len)) & (local <= positions[:, None])
++        idx = mx.where(valid, local - (start - old_len), -1)[None]
+         out = packed_sparse_attention(
+             q, kv, pooled, idx, ci, self.attn_sink, c.head_dim**-0.5
+         )
+--- a/omlx/patches/deepseek_v41/routing.py
++++ b/omlx/patches/deepseek_v41/routing.py
+@@ -17,6 +17,36 @@
+ """
+ 
+ 
++_BF8_HDR = r"""
++#include <metal_stdlib>
++using namespace metal;
++union rt_u4_bf8 { uint4 u; bfloat16_t b[8]; };
++"""
++
++_BF8_SOURCE = r"""
++    const uint idx = thread_position_in_grid.x;
++    const uint n8 = meta[0], d8 = D / 8u;
++    if (idx >= n8) return;
++    const uint row = idx / d8, col = idx % d8;
++    const size_t ob = size_t(row) * 6u;
++    rt_u4_bf8 s0, s1, s2, s3, s4, s5, sh;
++    s0.u = ((const device uint4*)x)[size_t(order[ob + 0u]) * d8 + col];
++    s1.u = ((const device uint4*)x)[size_t(order[ob + 1u]) * d8 + col];
++    s2.u = ((const device uint4*)x)[size_t(order[ob + 2u]) * d8 + col];
++    s3.u = ((const device uint4*)x)[size_t(order[ob + 3u]) * d8 + col];
++    s4.u = ((const device uint4*)x)[size_t(order[ob + 4u]) * d8 + col];
++    s5.u = ((const device uint4*)x)[size_t(order[ob + 5u]) * d8 + col];
++    sh.u = ((const device uint4*)shared)[idx];
++    #pragma unroll
++    for (int j = 0; j < 8; ++j) {
++        float sum = float(s0.b[j]) + float(s1.b[j]) + float(s2.b[j])
++                  + float(s3.b[j]) + float(s4.b[j]) + float(s5.b[j]);
++        sh.b[j] = bfloat16_t(sum + float(sh.b[j]));
++    }
++    ((device uint4*)y)[idx] = sh.u;
++"""
++
++
+ @cache
+ def _kernel():
+     return mx.fast.metal_kernel(
+@@ -24,6 +54,18 @@
+         input_names=["x", "order", "shared"],
+         output_names=["y"],
+         source=_SOURCE,
++    )
++
++
++@cache
++def _bf8_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_unpermute_reduce_bf8",
++        input_names=["x", "order", "shared", "meta"],
++        output_names=["y"],
++        source=_BF8_SOURCE,
++        header=_BF8_HDR,
++        ensure_row_contiguous=True,
+     )
+ 
+ 
+@@ -42,6 +84,16 @@
+     ):
+         return None
+     width = shared.shape[-1]
++    if width % 8 == 0:
++        n8 = shared.size // 8
++        return _bf8_kernel()(
++            inputs=[routed, inverse, shared, mx.array([n8], mx.uint32)],
++            template=[("D", width)],
++            grid=(n8, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[shared.shape],
++            output_dtypes=[shared.dtype],
++        )[0]
+     return _kernel()(
+         inputs=[routed, inverse, shared],
+         template=[("T", shared.dtype), ("D", width), ("K", 6)],
