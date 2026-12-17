@@ -37,6 +37,16 @@ Purpose-built for DeepSeek-V4.1-Flash on the Mac Studio M3 Ultra, it combines pr
 - **Native DeepSeek compatibility** — Supports native Messages, reasoning controls, tool semantics, multimodal inputs, and DeepSeek Harness workflows within its qualified scope.
 - **Continuous optimization** — Uses a verified semantic baseline to evolve execution independently of model semantics, adopting proven techniques from upstream and other inference runtimes.
 
+### Why lossless weights alone are not enough (1017 / 1214)
+
+For **DeepSeek-V4.1-Flash-1017** and **Flash-1214**, practical output quality—especially on multi-turn reasoning, coding, and tool-using agent tasks—depends on **three layers working together**, not just unquantized weights:
+
+1. **Weights and reference numerical boundaries** — Preserving the official FP8/UE8M0 weights without requantization *and* matching the 1017/1214 reference arithmetic boundaries (such as the `pre_woa` activation-quantization seam, shared indexer publication, Sinkhorn order, and official sampling rules).
+2. **Protocol and Recipe encoding path** — Serving over **Native Messages (`POST /v1/messages`)** through official **Recipe 0.2.0** directly, rather than a generic Jinja template or a Messages-to-Chat translation layer. Recipe 0.2.0 enforces explicit special-token boundaries (distinguishing control tokens from ordinary text in user/tool outputs), preserves thinking blocks, signatures, checksummed `ET_`-encoded exact tool IDs, and nested image tool results, and resolves official reasoning/sampling defaults.
+3. **Client and agent harness behavior** — Using a native-aware client such as **DeepSeek Harness** (`deepseek-official`) that round-trips thinking blocks, signatures, and exact tool IDs unmodified, appends changes via `in-history` system updates and `addition-only` (`tool_addition`) blocks instead of rewriting prior turns, and keeps prompt formatting aligned with how the model was trained.
+
+Even with lossless weights, routing 1017/1214 through a generic OpenAI Chat Completions proxy or a client that strips signatures, rewrites tool IDs, or mutates history can noticeably degrade multi-turn reasoning and tool-calling reliability. `ds41f-mlx` is designed to preserve fidelity across all three layers end to end.
+
 Built on the foundations of DeepSeek, DwarfStar, oMLX, and MLX, `ds41f-mlx` brings these technologies together into a specialized runtime optimized for real-world local agent workloads.
 
 The goal is not another general-purpose inference server. It is to deliver high-performance, faithful DeepSeek inference for sustained local agent operation.
@@ -180,8 +190,18 @@ both checkpoints implement Chat Completions and native Recipe 0.2 Messages.
 
 | Checkpoint | Recommended Harness route | Protocol |
 | --- | --- | --- |
-| DeepSeek-V4.1-Flash-1017 | `deepseek-official` | Native DeepSeek Messages |
+| DeepSeek-V4.1-Flash-1017 / Flash-1214 (candidate) | `deepseek-official` | Native DeepSeek Messages |
 | DeepSeek-V4.1-Flash (original) | Custom OpenAI provider through `dsh-llm-pi-ai` | OpenAI Chat Completions |
+
+**Why route and client choice matter for accuracy:** For Flash-1017 and
+Flash-1214, the `deepseek-official` Native Messages route is recommended not
+just for feature compatibility, but for **inference fidelity**. Unlike generic
+OpenAI Chat Completions adapters that flatten or normalize turns, the native
+Messages + DeepSeek Harness path preserves thinking signatures, Recipe 0.2
+exact tool IDs (including `ET_` empty-thinking markers and checksums),
+`in-history` system updates, `addition-only` (`tool_addition`) tool updates,
+and nested image tool results—while keeping the exact prefix intact for
+paired-prefix KV reuse.
 
 Start the correctly provisioned, checkpoint-fixed **`mtp-serving-v1`** Runtime;
 verify **`model_ready: true`** at `/health`. For Windows-to-Mac access, explicitly
