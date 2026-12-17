@@ -382,72 +382,51 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 
 ## Measured performance
 
-**Benchmark: oMLX External Benchmark**, measured 2026-12-16 using unmodified
-[jundot/omlx](https://github.com/jundot/omlx) benchmark/client functions at
-[`17fce1d939f65a3cb92616862710c3007ea32b95`](https://github.com/jundot/omlx/tree/17fce1d939f65a3cb92616862710c3007ea32b95).
-**Mac Studio M3 Ultra / 512 GB**, actual **DeepSeek-V4.1-Flash-1214** checkpoint;
-candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0` from `317fa10`), twenty
-ordered oMLX 0.7.0 overlays (`compressed-growth` through `dspark-ragged-batch`),
-**`mtp-serving-v1`, decode-only Engram-aware `DecodePipeline(8)` (`[7, 23, 31]`),
-native GLM, paired MTP, corrected Recipe 0.2.0**, **MLX / mlx-metal
-`0.33.0.dev20261205+f581aec`** (upstream `f581aec`; the `v0.32.5` tag is an
-ancestor), dependency identity `c852d13a…`. This is a **candidate** campaign:
-the Flash-1214 semantic edition and conformance receipt are not complete, and
-`ds41f-1017` remains the promoted Production installation.
+On a **Mac Studio M3 Ultra (512 GB)** running the **unquantized official
+DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **~980–1,070 tok/s**
+cold prompt processing across 32K–200K contexts and **60–68 tok/s** single-request
+generation all the way to 200K. On a warm multi-turn continuation at **200K**
+(99.99 % paired-prefix cache hit), TTFT drops from **189.4 s to 0.503 s**
+(**69.5 tok/s** generation, **2.345 s** end-to-end).
 
-Single requests over loopback Chat Completions, `code_python`, **128 requested
-generation tokens**, **temperature 0**, reasoning **none** (effective top-p 1.0).
-Official quick warmup: target 32 prompt tokens / 8 generation tokens. Model
-loaded; fresh UUID-prefixed prompts, no cache flush or batch tests. Fresh
-candidate process started before the run.
-[Raw measurements, commands, identities and limitations](artifacts/omlx-external-benchmark-20261216-overlay20/report.md).
+- **Benchmark:** unmodified [jundot/omlx](https://github.com/jundot/omlx)
+  external benchmark (`code_python`, single cold requests over loopback Chat
+  Completions, `max_tokens=128`, `temperature=0`, `reasoning_effort=none`),
+  measured **2026-12-17**.
+- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 21 oMLX 0.7.0
+  overlays through `dspark-holistic-boundary-opt`, native GLM, paired MTP,
+  `MLX 0.33.0.dev20261205+f581aec`). This is a **candidate** campaign
+  (`ds41f-1017` remains the promoted Production installation).
+- **Details:** [Full report, raw wire logs, MTP cycle stats, and campaign comparisons](artifacts/omlx-external-benchmark-20261217-overlay21/report.md)
+  · [Performance interpretation & historical series](docs/performance.md)
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,160 / 128 | 2.533 | 457.9 | 66.5 | 4.457 |
-| 4K | 4,517 / 128 | 8.416 | 536.7 | 64.7 | 10.394 |
-| 8K | 8,309 / 128 | 14.896 | 557.8 | 63.6 | 16.910 |
-| 16K | 15,912 / 128 | 17.891 | 889.4 | 61.5 | 19.972 |
-| 32K | 31,033 / 128 | 29.948 | 1036.2 | 52.9 | 32.368 |
-| 64K | 61,938 / 80 | 57.898 | 1069.8 | 67.5 | 59.083 |
-| 128K | 121,760 / 128 | 121.414 | 1002.8 | 70.7 | 123.226 |
-| 200K | 184,988 / 128 | 192.399 | 961.5 | 70.6 | 194.211 |
+| 1K | 1,164 / 128 | 2.543 | 457.8 | 60.1 | 4.673 |
+| 4K | 4,511 / 128 | 8.383 | 538.1 | 63.4 | 10.401 |
+| 8K | 8,311 / 128 | 14.863 | 559.2 | 67.9 | 16.748 |
+| 16K | 15,913 / 128 | 17.829 | 892.5 | 65.6 | 19.780 |
+| 32K | 31,030 / 128 | 30.746 | 1009.2 | 68.3 | 32.620 |
+| 64K | 61,935 / 128 | 57.719 | 1073.0 | 66.6 | 59.643 |
+| 128K | 121,767 / 128 | 120.514 | 1010.4 | 65.3 | 122.474 |
+| 200K | 184,989 / 128 | 189.374 | 976.8 | 66.4 | 191.301 |
 
-Targets are approximate (200K = 200,000; other K labels are powers of two).
-Streamed usage reported **0 cached tokens** for every trial; seven ended with
-`finish_reason=length` and the 64K trial stopped naturally after 80 completion
-tokens (`finish_reason=stop`; the identical request reproduces that stop on the
-archived sixteen-overlay environment). All ended with `[DONE]`. **External TTFT
-includes HTTP/delivery overhead**; processing is **actual prompt tokens /
-TTFT**, not native prefill throughput. Generation is **completion tokens /
-first-to-last-content span**, per upstream; SSE heartbeats are not content.
-**MTP acceptance is not measured by this table**; the Runtime's per-request
-cycles and acceptance are in the report. These are single observations, not an
-SLA or a latency guarantee at the context ceiling.
+**How to read these numbers:**
 
-Compared with the earlier 2026-12-16 campaign on the same Flash-1214 environment
-(sixteen overlays through `prefill-attn-act-fused`; same MLX, client, settings
-and checkpoint): cold TTFT **−1.4 to +0.5 %** (median **−0.4 %**), processing
-estimate **−0.5 to +1.4 %** (median **+0.5 %**), generation over the seven
-length-matched sizes **−11.5 to +20.4 %** (median **+1.0 %**), and end-to-end
-over those sizes **−1.3 to +0.6 %** (median **+0.2 %**). The four-overlay bundle
-did not materially change cold TTFT; generation and cycle differences include
-prompt/acceptance variation. Against the 2026-12-15 campaign (twelve overlays
-through `decode-moe-dedup`): cold TTFT **−15.5 to −11.1 %** (median **−14.6 %**,
-saving 20.9 s at 128K and 24.0 s at 200K), processing estimate **+12.5 to
-+18.4 %** (median **+17.3 %**), generation over the seven length-matched sizes
-**−6.5 to +20.9 %** (median **+9.8 %**), and end-to-end **−14.7 to −11.2 %**
-(median **−13.5 %**). Against the 2026-12-10 Flash-1017 Production campaign
-(`prod-2026-12-10-holistic`, different checkpoint and Runtime source): cold
-TTFT **−15.4 to −9.9 %** (median **−14.5 %**), processing estimate **+11.0 to
-+18.2 %** (median **+16.9 %**), generation over the seven length-matched sizes
-**−13.0 to +36.3 %** (median **+11.9 %**), and end-to-end **−19.2 to −10.1 %**
-(median **−13.3 %**). These are single-observation comparisons, not paired
-A/Bs. The earlier 2026-12-16
-(sixteen-overlay), 2026-12-15, 2026-12-10, 2026-12-09, 2026-12-05, 2026-12-03
-and 2026-11-01 campaigns remain retained as historical series; see
-[performance](docs/performance.md) and the report for the process state and
-identity receipt.
+- **Cold prompts vs. multi-turn reuse:** Every row above uses a fresh prompt
+  with **0 cached tokens** (cold prefill). In multi-turn agent sessions,
+  paired-prefix reuse processes only new tokens: a post-campaign follow-up turn
+  on the same 200K context (**185,117 cached / 19 new tokens**) completed in
+  **0.503 s TTFT** and **2.345 s end-to-end** at **69.5 tok/s**.
+- **MTP acceptance variation:** Generation throughput depends on speculative
+  MTP acceptance (**2.91–3.56 tokens/cycle**, **75.9–84.8 %** across these cold
+  Python trials), so single-request speed fluctuates modestly with prompt
+  predictability and rises further on repetitive tasks such as code edits.
+- **Methodology & scope:** All eight trials completed 128 tokens
+  (`finish_reason=length`, `[DONE]`). External TTFT includes HTTP/delivery
+  overhead (`Processing estimate = actual prompt tokens / TTFT`, not native
+  prefill throughput), and generation uses upstream's first-to-last-content
+  span. Single observations—not an SLA or context-ceiling guarantee.
 
 ## Current limitations
 
