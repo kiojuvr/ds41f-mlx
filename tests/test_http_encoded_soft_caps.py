@@ -104,15 +104,16 @@ def test_unsupported_messages_query_forms_still_denied(http, query):
     assert not prepared
 
 
-def test_inline_harness_sized_body_mismatch(http):
+def test_inline_harness_sized_body_within_new_fence(http):
     client, _, prepared = http
     image = inline(sized_png(1024 * 1024))
     wire = json.dumps(body([image] * 13)).encode()
     represented = 13 * len(image['source']['data'])
-    assert ORDINARY_BODY_BYTES < len(wire)
+    assert len(wire) < ORDINARY_BODY_BYTES
     assert represented < 20 * 1024 * 1024
-    assert client.post('/v1/messages', content=wire, headers={'content-type': 'application/json'}).status_code == 413
-    assert not prepared
+    assert client.post('/v1/messages', content=wire,
+                       headers={'content-type': 'application/json'}).status_code == 200
+    assert len(prepared) == 1
 
 
 @pytest.mark.parametrize('error', [RuntimeError, asyncio.CancelledError])
