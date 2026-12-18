@@ -232,7 +232,7 @@ API promise.
 | Image occurrences | 600 per request | [multimodal.py](../ds41f_mlx/runtime/multimodal.py) |
 | Aggregate encoded image bytes | 64 MiB | same |
 | Per-image encoded bytes / pixels | 16 MiB / 4,194,304 | same |
-| Request body | 16 MiB JSON | [capacity.py](../ds41f_mlx/serving/capacity.py) |
+| Request body | 32 MiB JSON | [capacity.py](../ds41f_mlx/serving/capacity.py) |
 | Image planning grid | 14 px patches, 3:1 per-axis downsample, 1,024 tokens per image cap, 544×544 pixel floor, no aspect clamp | [processing.py](../ds41f_mlx/model_execution/processing.py), [config.py](../ds41f_mlx/model_execution/config.py) |
 | **Checkpoint identity** | **Content-addressed by token blocks plus image identity ranges; no Harness session id participates.** Any earlier request that published a matching pair (from any Harness session) can be restored by a later request with the same prefix | [paired_checkpoint.py](../ds41f_mlx/serving/paired_checkpoint.py) (`acquire`, `get_computed_blocks(..., extra_key_ranges=image_ranges(images))`) |
 | Output defaults when omitted | 8,192 / 65,536 / 131,072 tokens for none, low-or-high, max thinking | [README](../README.md) |
@@ -405,7 +405,7 @@ user action in the model selector; the plugin does not change defaults.
 | `provider.maxTokens` | `131072` | default request output value; an explicit caller `maxTokens` wins (not a cap) |
 | `provider.imagePixelBudget` | unset → published grid | forwarded to the transport image target; changes sent dimensions and therefore patches |
 | `provider.maxImagesPerRequest` | `600` | transport count bound; not a patch bound |
-| `provider.maxInlineRequestImageBytes` | `12582912` | must stay below the 16 MiB body limit |
+| `provider.maxInlineRequestImageBytes` | `12582912` | must leave room for context JSON within the 32 MiB body limit |
 | `retry.mode` / `retry.maxRetries` / `retry.retryableCodes` | `normal` / `2` / `TRANSPORT, SERVER` | transport retry policy executed by `dsh-llm-retry`; P2 refuses `always` and any `INVALID_REQUEST` entry so a deterministic capacity refusal is never resubmitted |
 | `vision.mode` | `off` | `off` or `record`; `record` requires `log.enabled: true`; **no plugin/estimator offload exists**; the adapter's own limit path remains |
 | `log.enabled` | `true` | independent switch |

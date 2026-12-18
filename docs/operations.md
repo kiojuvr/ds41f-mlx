@@ -149,7 +149,7 @@ execution. Neither this nor Harness's count reference promises arbitrary visual
 context or 600-image residency. Do not apply the older experiment's test override
 to any installed Runtime. That historical qualification did not change Production;
 the later Multimodal-Runtime promotion is recorded above.
-The 16 MiB JSON body, 64 MiB encoded request residency, Files storage, context,
+The 32 MiB JSON body, 64 MiB encoded request residency, Files storage, context,
 output, queue and paired-cache limits remain independent. Current source removes
 only the default 128-entry Files ceiling and charges metadata/mapping allocations
 as well as encoded bytes to a separate 64 MiB retained-storage budget. Optional

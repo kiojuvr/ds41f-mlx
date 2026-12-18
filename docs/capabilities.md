@@ -156,7 +156,7 @@ This bounded native promotion does not enlarge API/image/long-context qualificat
 | Text core | At most **1,048,576 total tokens**, or the smaller checkpoint-configured range |
 | Ordinary MTP output | Integer **1..393,216**; omitted: **8192** non-thinking, **65,536** thinking low/high, **131,072** thinking max |
 | Ordinary MTP total admission | Actual recipe prompt + requested output must fit the total envelope |
-| Ordinary MTP body | **16 MiB** bounded JSON ingress; byte budget is not a token estimate |
+| Ordinary MTP body | **32 MiB** bounded JSON ingress; byte budget is not a token estimate |
 | Ordinary paired cache | 18 complete immutable pairs shared with logical-session pins (16 conversations + two publication slots), plus reserved null block; ordinary lookup is exact root-tail matching over the **8 most recently registered tails**, while a pinned lease restores its exact pair by hash; upstream lookup/refcount/LRU, no separate eviction authority. Active/restored handles are additional |
 | Production logical-session identities | 16 retained logical conversations, one native-active generation; 600-second nonbusy idle retirement (30-second sweep). 4096 non-reusable lifetimes/process and 65536 reserved application correlations/session; exhaustion fails closed |
 | Singleton | **8192 total / 768 output**, 1 MiB body; its specialized limits remain unchanged |
@@ -309,15 +309,16 @@ promise. Intersecting image spans still reject; no earlier paired state is
 discarded to force a cold miss. Broader conditional-discount reconstruction
 retains complete historical-coverage and supported-paired-layout requirements.
 
-The existing **16 MiB entire JSON body**, **64 MiB retained Files allocation**,
+The existing **32 MiB entire JSON body**, **64 MiB retained Files allocation**,
 queue serialization, checkpoint context/output and paired-cache residency limits
 remain independent. Current source removes the default 128-entry Files ceiling,
 charging encoded bytes plus Python metadata/mapping allocations to the existing
 storage budget instead; optional operator count policy remains. This
 [originally model-free correction](../artifacts/files-http-soft-caps/report.md)
-is now installed by the [Production retry](../artifacts/production-harness-alpha2-retry/report.md). These are not full compatibility with Harness's
-**128 MiB raw Files / 20 MiB represented inline-image** budgets. In particular,
-Runtime 400 does **not** trigger official image offload. Official projection and
+is now installed by the [Production retry](../artifacts/production-harness-alpha2-retry/report.md). These are not full compatibility
+with Harness's **128 MiB raw Files** budget; the 20 MiB represented inline-image
+budget now fits inside the 32 MiB JSON body fence. In particular, Runtime 400
+does **not** trigger official image offload. Official projection and
 compaction can change the prefix and invalidate the pair; surviving historical
 images require an independently compatible pair or the narrow independent
 Messages C=0 / whole-image-safe C>0 source admission.

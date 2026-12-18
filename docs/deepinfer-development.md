@@ -753,7 +753,7 @@ Remaining bounds:
   before decoding the offending image; patch/context excess rejects before any
   normalized patch arrays or Vision execution. Processing remains one image at
   a time. All supplied images, including cached history, consume these budgets.
-- Existing ordinary 16 MiB JSON body admission (including base64/history), one
+- Existing ordinary 32 MiB JSON body admission (including base64/history), one
   serialized active generation and existing session/queue ownership remain.
   These are bounded input/work admission rules, not physical-memory reservations.
 - Two terminal text tokens remain required for N-2/P5. Absolute ordered spans and

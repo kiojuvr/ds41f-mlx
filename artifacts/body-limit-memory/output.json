@@ -1,0 +1,176 @@
+[
+  {
+    "scenario": "inline20_16m",
+    "observations": [
+      {
+        "stage": "baseline",
+        "python_current": 216,
+        "python_peak": 262,
+        "rss_bytes": 243924992,
+        "process_peak_rss_bytes": 243924992,
+        "wire_bytes": 16001933,
+        "stored_bytes": 600000
+      },
+      {
+        "stage": "prepared",
+        "python_current": 12548837,
+        "python_peak": 48081480,
+        "rss_bytes": 393691136,
+        "process_peak_rss_bytes": 393691136,
+        "prompt_tokens": 3707,
+        "source_count": 20,
+        "source_bytes": 12000000
+      },
+      {
+        "stage": "sources_released",
+        "python_current": 546958,
+        "python_peak": 48081480,
+        "rss_bytes": 393691136,
+        "process_peak_rss_bytes": 393691136
+      },
+      {
+        "stage": "prepared_released",
+        "python_current": 440199,
+        "python_peak": 48081480,
+        "rss_bytes": 393691136,
+        "process_peak_rss_bytes": 393691136
+      }
+    ]
+  },
+  {
+    "scenario": "inline20_20m",
+    "observations": [
+      {
+        "stage": "baseline",
+        "python_current": 216,
+        "python_peak": 262,
+        "rss_bytes": 245071872,
+        "process_peak_rss_bytes": 245071872,
+        "wire_bytes": 20001933,
+        "stored_bytes": 750000
+      },
+      {
+        "stage": "prepared",
+        "python_current": 15547171,
+        "python_peak": 60081480,
+        "rss_bytes": 438943744,
+        "process_peak_rss_bytes": 438943744,
+        "prompt_tokens": 3707,
+        "source_count": 20,
+        "source_bytes": 15000000
+      },
+      {
+        "stage": "sources_released",
+        "python_current": 545566,
+        "python_peak": 60081480,
+        "rss_bytes": 438943744,
+        "process_peak_rss_bytes": 438943744
+      },
+      {
+        "stage": "prepared_released",
+        "python_current": 438807,
+        "python_peak": 60081480,
+        "rss_bytes": 438943744,
+        "process_peak_rss_bytes": 438943744
+      }
+    ]
+  },
+  {
+    "scenario": "filerefs24_48m",
+    "observations": [
+      {
+        "stage": "baseline",
+        "python_current": 216,
+        "python_peak": 262,
+        "rss_bytes": 224854016,
+        "process_peak_rss_bytes": 224854016,
+        "wire_bytes": 2549,
+        "stored_bytes": 2097152
+      },
+      {
+        "stage": "prepared",
+        "python_current": 50898654,
+        "python_peak": 201411931,
+        "rss_bytes": 604798976,
+        "process_peak_rss_bytes": 780566528,
+        "prompt_tokens": 4447,
+        "source_count": 24,
+        "source_bytes": 50331648
+      },
+      {
+        "stage": "sources_released",
+        "python_current": 564353,
+        "python_peak": 201411931,
+        "rss_bytes": 524140544,
+        "process_peak_rss_bytes": 780566528
+      },
+      {
+        "stage": "prepared_released",
+        "python_current": 437646,
+        "python_peak": 201411931,
+        "rss_bytes": 393871360,
+        "process_peak_rss_bytes": 780566528
+      }
+    ]
+  },
+  {
+    "scenario": "filerefs32_64m",
+    "observations": [
+      {
+        "stage": "baseline",
+        "python_current": 216,
+        "python_peak": 262,
+        "rss_bytes": 227295232,
+        "process_peak_rss_bytes": 227295232,
+        "wire_bytes": 3341,
+        "stored_bytes": 2097152
+      },
+      {
+        "stage": "failed",
+        "python_current": 142468471,
+        "python_peak": 268529891,
+        "rss_bytes": 676315136,
+        "process_peak_rss_bytes": 869367808,
+        "error": "RequestError: invalid image: aggregate image patch budget exceeded"
+      }
+    ]
+  },
+  {
+    "scenario": "file16",
+    "observations": [
+      {
+        "stage": "baseline",
+        "python_current": 216,
+        "python_peak": 262,
+        "rss_bytes": 303939584,
+        "process_peak_rss_bytes": 303939584,
+        "wire_bytes": 272,
+        "stored_bytes": 16777216
+      },
+      {
+        "stage": "prepared",
+        "python_current": 17216156,
+        "python_peak": 106696191,
+        "rss_bytes": 507641856,
+        "process_peak_rss_bytes": 507641856,
+        "prompt_tokens": 192,
+        "source_count": 1,
+        "source_bytes": 16777216
+      },
+      {
+        "stage": "sources_released",
+        "python_current": 438919,
+        "python_peak": 106696191,
+        "rss_bytes": 507641856,
+        "process_peak_rss_bytes": 507641856
+      },
+      {
+        "stage": "prepared_released",
+        "python_current": 428927,
+        "python_peak": 106696191,
+        "rss_bytes": 507641856,
+        "process_peak_rss_bytes": 507641856
+      }
+    ]
+  }
+]

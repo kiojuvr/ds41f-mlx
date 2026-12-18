@@ -157,9 +157,12 @@ retry on a partial repair and the next attempt still failed. A received value
 longer than 96 characters is truncated in the report; issued IDs are 37
 characters, so an admitted ID is never abbreviated. Other errors are non-2xx as
 well: invalid form/schema/image/expiry 400, excessive upload 413, retained-storage
-quota 429 (`file_storage_quota`), busy upload 503 (`upload_busy`). No inference
-retry, blank image substitution, history removal or filename reconstruction is
-performed.
+quota 429 (`file_storage_quota`), and a busy upload that waits past the body
+timeout 503 (`upload_busy`). File uploads wait for the shared preparation slot
+instead of being rejected immediately, so Harness 0.3's default concurrent image
+uploads (up to three) can complete serially; the earlier immediate 503 made the
+whole Harness request fall back to inline base64. No inference retry, blank image
+substitution, history removal or filename reconstruction is performed.
 
 ## Ownership, memory and lifecycle
 
@@ -191,11 +194,11 @@ checks expiry immediately. Request-held snapshots may outlive that sweep.
 | Encoded bytes per file | 16 MiB |
 | Retained files per deployment | No default count cap; optional positive operator count policy |
 | Aggregate retained Python allocations | 64 MiB, including encoded bytes, entry metadata and mapping allocation |
-| Concurrent uploads | 1; reuse the existing HTTP preparation lease, reject busy uploads rather than queue their bodies |
+| Concurrent uploads | Serialized through the existing HTTP preparation lease; uploads wait up to the body timeout instead of being rejected, so Harness 0.3's default three concurrent uploads complete |
 | Multipart wire bytes | 16 MiB + 64 KiB (includes form overhead); enforced before buffering, including chunked bodies |
 | Multipart shape | 3 parts, 2 headers/part, 2048 bytes/header, 32 bytes/expiry field, 70-byte boundary |
-| HTTP body timeout | Existing 30 seconds; no new unbounded upload wait |
-| Actual Messages JSON wire bytes | Unchanged 16 MiB |
+| HTTP body timeout | Existing 30 seconds; bounds upload wait as well as body receive |
+| Actual Messages JSON wire bytes | 32 MiB; covers Harness 0.3's default 20 MiB base64 inline-image budget plus text/tool JSON |
 | Files-mode image occurrences | 600 including inline images and repeated IDs; independent of persistent storage admission |
 | Resolved encoded image bytes | 64 MiB aggregate; counted per occurrence before base64 expansion |
 | Fresh source pixels | Current ordinary Flash-1017 source: no aggregate source-pixel rejection; sequential 4,194,304-pixel/image validation remains. Installed Production `4d4a9df` publishes `max_request_pixels=null` and `source_pixel_validation=sequential_per_image`; the `flash` variant retains the 16,777,216 aggregate fresh-pixel guard |

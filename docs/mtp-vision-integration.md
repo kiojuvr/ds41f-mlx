@@ -134,7 +134,7 @@ compatible paired coverage and supported-layout validation before restoration.
 See [current capability bounds](capabilities.md#bounded-inline-images) and the
 [narrow physical qualification](../artifacts/cached-image-admission/report.md).
 The retained original real-model delta below does **not** qualify expanded capacity. Legacy OFF remains four images / 8192 positions. No URL/video,
-batch Vision, Responses multimodal or MTP persistence is enabled. Existing ordinary JSON body admission remains 16 MiB
+batch Vision, Responses multimodal or MTP persistence is enabled. Existing ordinary JSON body admission remains 32 MiB
 in total, independently of per-image resource ceilings.
 
 ## Delta evidence

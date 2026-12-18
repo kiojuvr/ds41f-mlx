@@ -99,7 +99,7 @@ class LocalMTPBackend(InternalMTPQualificationBackend):
 
 
 class LocalBoundary:
-    """One no-queue bounded body/preparation slot; sends have finite stalls.
+    """One bounded body/preparation slot; sends have finite stalls.
 
     Transport timeouts never revoke native ownership. Response finally blocks own
     shielded settlement. GET can observe busy while preparation/generation runs.
@@ -215,18 +215,20 @@ class LocalBoundary:
                 self.telemetry.begin(scope['ds41f.diagnostic_id'])
                 if self.preparation_lock.locked():
                     self.telemetry.phase(scope['ds41f.diagnostic_id'], 'QUEUED', queue_reason='http_preparation')
-            if file_upload and self.preparation_lock.locked():
-                return await deny(503, 'upload_busy')
             if self.preparation_lock is not None:
                 # Transport/tokenizer capacity lease only, released immediately
                 # after recipe conversion. Executable requests queue exclusively
                 # in Scheduler, never behind this HTTP preparation semaphore.
+                # File uploads wait for the single slot instead of being
+                # rejected while another request prepares: DSH 0.3 uploads up
+                # to three images concurrently and turns any upload failure
+                # into a whole-request inline fallback.
                 try:
                     await asyncio.wait_for(self.preparation_lock.acquire(), self.body_timeout)
                 except TimeoutError:
                     if self.telemetry is not None:
                         self.telemetry.finish(scope.get('ds41f.diagnostic_id'))
-                    return await deny(503, 'preparation_busy')
+                    return await deny(503, 'upload_busy' if file_upload else 'preparation_busy')
             elif self.preparing:
                 return await deny(409, 'preparation_busy')
             self.preparing = owned = True

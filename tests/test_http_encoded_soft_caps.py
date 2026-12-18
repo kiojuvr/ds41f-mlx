@@ -175,6 +175,65 @@ def test_ingress_cleanup(mode):
     asyncio.run(run())
 
 
+def test_three_concurrent_uploads_wait_for_preparation_slot():
+    """DSH 0.3 uploads up to three images at once; none may get upload_busy."""
+    from ds41f_mlx.serving.mtp_public import LocalBoundary
+
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        order = []
+
+        async def app(scope, receive, send):
+            order.append(scope['path'])
+            if scope['path'] == '/v1/messages':
+                started.set()
+                await release.wait()
+            while True:
+                event = await receive()
+                if not event.get('more_body', False):
+                    break
+            await send({'type': 'http.response.start', 'status': 200,
+                        'headers': [(b'content-type', b'application/json')]})
+            await send({'type': 'http.response.body', 'body': b'{}'})
+
+        boundary = LocalBoundary(app, authority='localhost', ordinary=True, body_timeout=1)
+
+        def request(path, content_type, payload):
+            async def receive():
+                return {'type': 'http.request', 'body': payload, 'more_body': False}
+            scope = {
+                'type': 'http', 'method': 'POST', 'path': path, 'query_string': b'',
+                'headers': [(b'host', b'localhost'), (b'content-type', content_type),
+                            (b'content-length', str(len(payload)).encode())],
+            }
+            sent = []
+
+            async def send(event):
+                sent.append(event)
+
+            return scope, receive, send, sent
+
+        message = request('/v1/messages', b'application/json', b'{}')
+        upload_payload = (
+            b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n'
+            b'Content-Type: image/png\r\n\r\n' + b'x' * 32 + b'\r\n--x--\r\n')
+        uploads = [request('/v1/files', b'multipart/form-data; boundary=x', upload_payload)
+                   for _ in range(3)]
+
+        first = asyncio.create_task(boundary(*message[:3]))
+        await started.wait()
+        tasks = [asyncio.create_task(boundary(*upload[:3])) for upload in uploads]
+        await asyncio.sleep(0.01)
+        assert order == ['/v1/messages']
+        release.set()
+        await asyncio.gather(first, *tasks)
+        assert order[0] == '/v1/messages'
+        assert order[1:] == ['/v1/files'] * 3
+        assert message[3][0]['status'] == 200
+        assert all(upload[3][0]['status'] == 200 for upload in uploads)
+    asyncio.run(run())
+
+
 def test_session_delete_needs_no_json_body(http):
     client, _, prepared = http
     sid = client.post('/v1/sessions', json={'id': 'bodyless-delete'}).json()['id']

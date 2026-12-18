@@ -2,6 +2,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+import json
 import os
 from types import SimpleNamespace as NS
 
@@ -10,7 +11,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from ds41f_mlx.serving.image_files import FileError, FileLimits, ImageFiles, MAX_OCCURRENCES
+from ds41f_mlx.serving.capacity import ORDINARY_BODY_BYTES
+from ds41f_mlx.serving.image_files import (
+    FileError, FileLimits, ImageFiles, MAX_OCCURRENCES, UPLOAD_BODY_BYTES,
+)
 
 
 def png(color='red', size=(32, 32)):
@@ -107,14 +111,27 @@ def test_qualified_binary_formats_preserved(http, fmt, mime):
     assert store.snapshot(receipt['id']).data == data
 
 
-def test_small_wire_reference_can_resolve_beyond_json_wire_limit(http):
+def test_small_wire_references_can_resolve_beyond_json_wire_limit(http):
     client, _, prepared = http
     output = BytesIO()
     Image.new('RGB', (2048, 2048), 'red').save(output, format='PNG', compress_level=0)
     data = output.getvalue()
-    assert len(base64.b64encode(data)) > 16 * 1024 * 1024
+    assert 3 * len(base64.b64encode(data)) > ORDINARY_BODY_BYTES
     key = upload(client, data=data)['id']
-    response = client.post('/v1/messages', json=body([ref(key)]))
+    response = client.post('/v1/messages', json=body([ref(key)] * 3))
+    assert response.status_code == 200, response.text
+    assert list(prepared[-1].multimodal._sources.values()) == [data] * 3
+
+
+def test_inline_image_body_between_old_and_new_limit_is_admitted(http):
+    client, _, prepared = http
+    output = BytesIO()
+    Image.new('RGB', (2048, 2048), 'red').save(output, format='PNG', compress_level=0)
+    data = output.getvalue()
+    wire = json.dumps(body([inline(data)])).encode()
+    assert 16 * 1024 * 1024 < len(wire) < ORDINARY_BODY_BYTES
+    response = client.post('/v1/messages', content=wire,
+                           headers={'content-type': 'application/json'})
     assert response.status_code == 200, response.text
     assert list(prepared[-1].multimodal._sources.values()) == [data]
 
@@ -137,7 +154,7 @@ def test_bounds_and_malformed_partial(http):
     assert client.post('/v1/files', **f).status_code == 400
     assert client.post('/v1/files', content=b'--broken\r\n',
                        headers={'content-type': 'multipart/form-data; boundary=broken'}).status_code == 400
-    assert client.post('/v1/files', content=b'x' * (16 * 1024 * 1024 + 65537),
+    assert client.post('/v1/files', content=b'x' * (UPLOAD_BODY_BYTES + 1),
                        headers={'content-type': 'multipart/form-data; boundary=x'}).status_code == 413
     assert not store._files
     store.limits = FileLimits(file_bytes=len(png()) - 1)
@@ -411,8 +428,8 @@ def test_concurrent_snapshot_and_delete(http):
 
 
 @pytest.mark.parametrize('path,content_type,limit', [
-    ('/v1/messages', b'application/json', 16 * 1024 * 1024),
-    ('/v1/files', b'multipart/form-data; boundary=x', 16 * 1024 * 1024 + 65536),
+    ('/v1/messages', b'application/json', ORDINARY_BODY_BYTES),
+    ('/v1/files', b'multipart/form-data; boundary=x', UPLOAD_BODY_BYTES),
 ])
 def test_chunked_ingress_stops_at_bound_and_releases_lease(http, path, content_type, limit):
     client, store, prepared = http
@@ -520,18 +537,25 @@ def test_delete_during_http_resolution_preserves_acquired_bytes(http, monkeypatc
     assert client.post('/v1/messages', json=body([ref(key)])).status_code == 404
 
 
-def test_busy_upload_and_raw_messages_body_fence(http):
+def test_busy_upload_waits_then_times_out_and_raw_messages_body_fence(http):
     client, store, prepared = http
-    # Exercise the actual no-queue preparation/upload lease.
+    # Exercise the actual bounded preparation/upload lease.
     boundary = client.app.middleware_stack
     while not hasattr(boundary, 'preparation_lock'):
         boundary = boundary.app
     assert boundary.preparation_lock is not None
-    client.portal.call(boundary.preparation_lock.acquire)
+    previous_timeout = boundary.body_timeout
+    boundary.body_timeout = 0.05
     try:
-        assert client.post('/v1/files', **form()).status_code == 503
+        client.portal.call(boundary.preparation_lock.acquire)
+        try:
+            response = client.post('/v1/files', **form())
+            assert response.status_code == 503
+            assert response.json()['error']['code'] == 'upload_busy'
+        finally:
+            client.portal.call(boundary.preparation_lock.release)
     finally:
-        client.portal.call(boundary.preparation_lock.release)
-    assert client.post('/v1/messages', content=b' ' * (16 * 1024 * 1024 + 1),
+        boundary.body_timeout = previous_timeout
+    assert client.post('/v1/messages', content=b' ' * (ORDINARY_BODY_BYTES + 1),
                        headers={'content-type': 'application/json'}).status_code == 413
     assert not store._files and not prepared

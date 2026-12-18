@@ -96,8 +96,10 @@ def validate_ordinary_capacity(prompt, maximum, envelope):
     if prompt + maximum > envelope:
         raise ValueError(f'prompt + requested output exceeds {envelope:,} total context tokens')
 # Bounded JSON ingress headroom for ordinary long text plus generic schemas.
-# This byte/resource policy is not a token estimate; actual recipe IDs decide.
-ORDINARY_BODY_BYTES = 16 * TEXT_QUALIFIED_ENVELOPE
+# 32 MiB covers Harness 0.3's default 20 MiB base64 inline-image budget plus
+# the text/tool JSON of a qualified context. This byte/resource policy is not a
+# token estimate; actual recipe IDs decide.
+ORDINARY_BODY_BYTES = 32 * TEXT_QUALIFIED_ENVELOPE
 
 
 def context_envelope(checkpoint: Path, *, multimodal: bool = False, ordinary: bool = False):
