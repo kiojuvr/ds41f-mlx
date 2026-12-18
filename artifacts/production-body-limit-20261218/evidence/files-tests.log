@@ -1,0 +1,141 @@
+=== 2026年 12月18日 金曜日 14時12分43秒 JST files-tests ===
+.......................................................................F [ 91%]
+.......                                                                  [100%]
+=================================== FAILURES ===================================
+___________________ test_inline_harness_sized_body_mismatch ____________________
+
+http = (<starlette.testclient.TestClient object at 0x16bd70050>, <ds41f_mlx.serving.image_files.ImageFiles object at 0x16bd283d0>, [])
+
+    def test_inline_harness_sized_body_mismatch(http):
+        client, _, prepared = http
+        image = inline(sized_png(1024 * 1024))
+        wire = json.dumps(body([image] * 13)).encode()
+        represented = 13 * len(image['source']['data'])
+>       assert ORDINARY_BODY_BYTES < len(wire)
+E       assert 33554432 < 18176669
+E        +  where 18176669 = len(b'{"model": "deepseek-flash", "max_tokens": 64, "thinking": {"type": "disabled"}, "messages": [{"role": "user", "conte...h4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4wrhmPQAAAABJRU5ErkJggg=="}}, {"type": "text", "text": "describe this image"}]}]}')
+
+tests/test_http_encoded_soft_caps.py:112: AssertionError
+=============================== warnings summary ===============================
+../ds41f-1214/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Volumes/SDXC-512/ds41f-1214/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:336: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_image_files.py: 196 warnings
+tests/test_http_encoded_soft_caps.py: 100 warnings
+  /Volumes/SDXC-512/ds41f-1214/lib/python3.13/site-packages/fastapi/applications.py:4744: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:340: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:350: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:354: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_http_encoded_soft_caps.py::test_inline_harness_sized_body_mismatch
+1 failed, 78 passed, 593 warnings in 45.79s
+pytest_exit=1
+=== files-tests done 2026年 12月18日 金曜日 14時13分30秒 JST rc=1 ===
+=== 2026年 12月18日 金曜日 14時13分41秒 JST files-tests ===
+........................................................................ [ 91%]
+.......                                                                  [100%]
+=============================== warnings summary ===============================
+../ds41f-1214/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Volumes/SDXC-512/ds41f-1214/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:336: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_image_files.py: 196 warnings
+tests/test_http_encoded_soft_caps.py: 100 warnings
+  /Volumes/SDXC-512/ds41f-1214/lib/python3.13/site-packages/fastapi/applications.py:4744: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:340: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:350: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+tests/test_image_files.py: 49 warnings
+tests/test_http_encoded_soft_caps.py: 25 warnings
+  /Volumes/SDXC-512/ds41f-mlx/ds41f_mlx/serving/server.py:354: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+79 passed, 593 warnings in 45.78s
+pytest_exit=0
+=== files-tests done 2026年 12月18日 金曜日 14時14分27秒 JST rc=0 ===
