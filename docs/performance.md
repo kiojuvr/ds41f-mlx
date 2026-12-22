@@ -17,54 +17,68 @@ receipts are not rewritten.
 
 ## Current public benchmark
 
-The README's current figures use the [2026-12-17 twenty-one-overlay oMLX External
-Benchmark](../artifacts/omlx-external-benchmark-20261217-overlay21/report.md)
+The README's current figures use the [2026-12-22 twenty-five-overlay oMLX External
+Benchmark](../artifacts/omlx-external-benchmark-20261222-overlay25/report.md)
 against the Flash-1214 candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0`
-from `e59e177`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, twenty-one ordered
-oMLX 0.7.0 overlays `compressed-growth` through `dspark-holistic-boundary-opt`,
+from `aca5b51`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, twenty-five ordered
+oMLX 0.7.0 overlays `compressed-growth` through `dspark-stochastic-opt`,
 decode-only Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, identity
 `c852d13a…`): single cold requests, `code_python`, approximate 1K–200K prompt
-targets, 128 requested generation tokens, temperature 0 and reasoning none. All
-eight trials completed 128 tokens (`finish_reason=length`) with `0` cached
-tokens. External TTFT includes HTTP/delivery overhead; processing throughput is
-a TTFT-based estimate, not native prefill throughput. Generation uses the
-upstream external first-to-last-content span; MTP acceptance is not a table
-column, although the report retains the Runtime's per-request cycles and
-acceptance (**2.91–3.56 tokens/cycle**, **75.9–84.8 %** across the eight cold
+targets, 128 requested generation tokens, temperature 0 and reasoning none. Seven
+of the eight trials completed 128 tokens (`finish_reason=length`); the 64K trial
+ended naturally at 79 tokens (`finish_reason=stop`). All eight trials reported
+`0` cached tokens. External TTFT includes HTTP/delivery overhead; processing
+throughput is a TTFT-based estimate, not native prefill throughput. Generation
+uses the upstream external first-to-last-content span; MTP acceptance is not a
+table column, although the report retains the Runtime's per-request cycles and
+acceptance (**2.98–3.81 tokens/cycle**, **75.9–85.0 %** across the eight cold
 trials). Immediately after the official campaign, a post-campaign warm
-paired-prefix continuation turn on the same 200K context (**185,117 cached / 19
-new tokens**, 99.99 % hit) measured **0.503 s TTFT**, **69.5 tok/s** generation
-(3.88 tok/cycle), and **2.345 s** end-to-end. This is a candidate campaign:
+paired-prefix continuation turn on the same 200K context (**185,113 cached / 19
+new tokens**, 99.99 % hit) measured **0.509 s TTFT**, **61.9 tok/s** generation
+(3.46 tok/cycle), and **2.577 s** end-to-end. This is a candidate campaign:
 Flash-1214 has no semantic edition or conformance receipt yet, and `ds41f-1017`
 remains the promoted Production installation.
 
-Against the [2026-12-16 twenty-overlay
-campaign](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md) on
-the same Flash-1214 environment (adding `dspark-holistic-boundary-opt`; same
-client, settings, MLX build and checkpoint): cold TTFT **−1.6 to +2.7 %**
-(median **−0.3 %**, saving 0.9 s at 128K and 3.0 s at 200K), processing estimate
-**−2.6 to +1.6 %** (median **+0.3 %**), generation over the seven length-matched
-sizes **−9.6 to +29.1 %** (median **−2.0 %**, reflecting fresh-UUID MTP
-acceptance variation), and end-to-end over those sizes **−1.5 to +4.8 %**
-(median **−0.6 %**). Against the earlier [2026-12-16 sixteen-overlay
-campaign](../artifacts/omlx-external-benchmark-20261216/report.md) (all eight
-sizes length-matched at 128 tokens): cold TTFT **−1.6 to +2.2 %** (median
-**−0.8 %**), processing estimate **−2.1 to +1.6 %** (median **+0.8 %**),
-generation **−7.3 to +14.2 %** (median **+2.1 %**), and end-to-end **−2.3 to
-+3.5 %** (median **−0.8 %**). Against the
+Against the [2026-12-17 twenty-one-overlay
+campaign](../artifacts/omlx-external-benchmark-20261217-overlay21/report.md) on
+the same Flash-1214 environment (same client, settings, MLX build and
+checkpoint): cold TTFT **+0.1 to +4.2 %** (median **+2.7 %**, costing 3.2 s at
+128K and 5.2 s at 200K), processing estimate **−3.9 to −0.1 %** (median
+**−2.6 %**), generation over the seven length-matched sizes **−21.3 to +4.1 %**
+(median **−12.8 %**), and end-to-end over those sizes **+1.6 to +13.8 %**
+(median **+3.4 %**). MTP acceptance was not lower overall than in the previous
+campaign (2.98–3.81 vs. 2.91–3.56 tokens/cycle), so the generation change is not
+explained by acceptance alone; per-cycle backbone time was higher. In this
+end-to-end campaign the four added overlays (`lmhead-cert-draft-opt`,
+`csa2-cert-prune`, `moe-ue8m0-scale-pack`, `dspark-stochastic-opt`) therefore
+measured as a **regression**, not an improvement. The 64K trial is excluded from
+the length-matched generation/end-to-end ranges.
+
+Against the earlier [2026-12-16 twenty-overlay
+campaign](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md)
+(same checkpoint, MLX, client and settings; seven length-matched sizes): cold
+TTFT **+1.1 to +3.8 %** (median **+2.6 %**), processing estimate **−3.7 to
+−1.1 %** (median **−2.5 %**), generation **−28.9 to +1.9 %** (median
+**−10.7 %**), and end-to-end **+1.3 to +19.3 %** (median **+2.4 %**). Against
+the earlier [2026-12-16 sixteen-overlay
+campaign](../artifacts/omlx-external-benchmark-20261216/report.md): cold TTFT
+**+1.0 to +3.4 %** (median **+2.1 %**), processing estimate **−3.2 to −1.0 %**
+(median **−2.1 %**), generation **−27.0 to +15.8 %** (median **−11.9 %**), and
+end-to-end **+1.7 to +17.8 %** (median **+2.6 %**). Against the
 [2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md)
 (twelve overlays through `decode-moe-dedup`), cumulative cold TTFT moves
-**−15.8 to −12.5 %** (median **−14.8 %**, saving 21.8 s at 128K and 27.1 s at
-200K), processing estimate **+14.3 to +18.7 %** (median **+17.4 %**), generation
-across all eight length-matched sizes **+0.8 to +25.0 %** (median **+12.5 %**),
-and end-to-end **−15.9 to −8.1 %** (median **−13.9 %**). Against the
-[2026-12-10 Flash-1017 Production campaign](../artifacts/omlx-external-benchmark-20261210/report.md)
-(different checkpoint and Runtime source), cold TTFT moves **−15.6 to −11.3 %**
-(median **−14.4 %**), processing estimate **+12.8 to +18.5 %** (median
-**+16.9 %**), generation across all eight length-matched sizes **−0.3 to
-+28.2 %** (median **+11.0 %**), and end-to-end **−15.5 to −11.5 %** (median
-**−13.8 %**). These are single-observation comparisons, not paired A/Bs; the
-[2026-12-16 twenty-overlay
+**−13.6 to −10.1 %** (median **−12.4 %**), processing estimate **+11.2 to
++15.8 %** (median **+14.1 %**), generation **−20.6 to +10.6 %** (median
+**−2.2 %**), and end-to-end **−13.0 to +4.6 %** (median **−10.8 %**). Against
+the [2026-12-10 Flash-1017 Production
+campaign](../artifacts/omlx-external-benchmark-20261210/report.md) (different
+checkpoint and Runtime source), cold TTFT moves **−13.5 to −8.9 %** (median
+**−12.0 %**), processing estimate **+9.8 to +15.6 %** (median **+13.6 %**),
+generation **−18.5 to +14.9 %** (median **−1.1 %**), and end-to-end **−11.9 to
+−3.6 %** (median **−9.2 %**). These are single-observation comparisons, not
+paired A/Bs; the [2026-12-17 twenty-one-overlay
+campaign](../artifacts/omlx-external-benchmark-20261217-overlay21/report.md),
+the [2026-12-16 twenty-overlay
 campaign](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md),
 the [2026-12-16 sixteen-overlay
 campaign](../artifacts/omlx-external-benchmark-20261216/report.md),
@@ -78,19 +92,6 @@ remain retained as historical series. The [2026-11-30 measured
 baseline](performance-baseline-20261130/README.md) records the earlier installed
 payload at 2K–200K with 512-token generations, cold/warm/continuation requests,
 Runtime phases and MTP acceptance.
-
-The earlier [2026-10-16 ordinary MTP benchmark](public-performance.md) records the
-then-current native default on M3 Ultra / 512 GB: 8K, 32K and 256K cold prompts plus
-three consecutive **~256K retained paired-prefix continuations**, all generating
-256 tokens under ordinary stochastic defaults. Its installed-wheel identity,
-raw receipts and native timer definitions describe that earlier publication. Its
-[matched historical-gap diagnosis](public-performance.md#historical-gap-diagnosis-expected--explained)
-adds synchronized P6 execution rates and reproduces the exact historical rewrite
-on both current and reconstructed historical wheels: **43.8 vs 44.0 tok/s** with
-identical canonical tokens/acceptance work. The journal's ~25 tok/s and ~55%
-acceptance persist with greedy sampling; 40+ tok/s was not an all-workload
-historical property. Classification: **EXPECTED / EXPLAINED**, not a new release
-promotion, universal MTP/OFF speedup claim or 1M latency benchmark.
 
 ## Current disposition of recorded recommendations
 

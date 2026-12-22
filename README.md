@@ -403,50 +403,56 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 ## Measured performance
 
 On a **Mac Studio M3 Ultra (512 GB)** running the **unquantized official
-DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **~980–1,070 tok/s**
-cold prompt processing across 32K–200K contexts and **60–68 tok/s** single-request
+DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **~950–1,050 tok/s**
+cold prompt processing across 32K–200K contexts and **47–68 tok/s** single-request
 generation all the way to 200K. On a warm multi-turn continuation at **200K**
-(99.99 % paired-prefix cache hit), TTFT drops from **189.4 s to 0.503 s**
-(**69.5 tok/s** generation, **2.345 s** end-to-end).
+(99.99 % paired-prefix cache hit), TTFT drops from **194.6 s to 0.509 s**
+(**61.9 tok/s** generation, **2.577 s** end-to-end).
 
 - **Benchmark:** unmodified [jundot/omlx](https://github.com/jundot/omlx)
   external benchmark (`code_python`, single cold requests over loopback Chat
   Completions, `max_tokens=128`, `temperature=0`, `reasoning_effort=none`),
-  measured **2026-12-17**.
-- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 21 oMLX 0.7.0
-  overlays through `dspark-holistic-boundary-opt`, native GLM, paired MTP,
+  measured **2026-12-22**.
+- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 25 oMLX 0.7.0
+  overlays through `dspark-stochastic-opt`, native GLM, paired MTP,
   `MLX 0.33.0.dev20261205+f581aec`). This is a **candidate** campaign
   (`ds41f-1017` remains the promoted Production installation).
-- **Details:** [Full report, raw wire logs, MTP cycle stats, and campaign comparisons](artifacts/omlx-external-benchmark-20261217-overlay21/report.md)
+- **Details:** [Full report, raw wire logs, MTP cycle stats, and campaign comparisons](artifacts/omlx-external-benchmark-20261222-overlay25/report.md)
   · [Performance interpretation & historical series](docs/performance.md)
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,164 / 128 | 2.543 | 457.8 | 60.1 | 4.673 |
-| 4K | 4,511 / 128 | 8.383 | 538.1 | 63.4 | 10.401 |
-| 8K | 8,311 / 128 | 14.863 | 559.2 | 67.9 | 16.748 |
-| 16K | 15,913 / 128 | 17.829 | 892.5 | 65.6 | 19.780 |
-| 32K | 31,030 / 128 | 30.746 | 1009.2 | 68.3 | 32.620 |
-| 64K | 61,935 / 128 | 57.719 | 1073.0 | 66.6 | 59.643 |
-| 128K | 121,767 / 128 | 120.514 | 1010.4 | 65.3 | 122.474 |
-| 200K | 184,989 / 128 | 189.374 | 976.8 | 66.4 | 191.301 |
+| 1K | 1,161 / 128 | 2.612 | 444.4 | 47.3 | 5.316 |
+| 4K | 4,515 / 128 | 8.735 | 516.9 | 57.8 | 10.951 |
+| 8K | 8,308 / 128 | 15.258 | 544.5 | 55.5 | 17.566 |
+| 16K | 15,913 / 128 | 18.380 | 865.8 | 61.6 | 20.459 |
+| 32K | 31,030 / 128 | 30.765 | 1008.6 | 53.9 | 33.138 |
+| 64K | 61,936 / 79 | 59.196 | 1046.3 | 65.8 | 60.398 |
+| 128K | 121,763 / 128 | 123.747 | 984.0 | 68.0 | 125.630 |
+| 200K | 184,985 / 128 | 194.567 | 950.8 | 57.9 | 196.777 |
 
 **How to read these numbers:**
 
 - **Cold prompts vs. multi-turn reuse:** Every row above uses a fresh prompt
   with **0 cached tokens** (cold prefill). In multi-turn agent sessions,
   paired-prefix reuse processes only new tokens: a post-campaign follow-up turn
-  on the same 200K context (**185,117 cached / 19 new tokens**) completed in
-  **0.503 s TTFT** and **2.345 s end-to-end** at **69.5 tok/s**.
+  on the same 200K context (**185,113 cached / 19 new tokens**) completed in
+  **0.509 s TTFT** and **2.577 s end-to-end** at **61.9 tok/s**.
 - **MTP acceptance variation:** Generation throughput depends on speculative
-  MTP acceptance (**2.91–3.56 tokens/cycle**, **75.9–84.8 %** across these cold
+  MTP acceptance (**2.98–3.81 tokens/cycle**, **75.9–85.0 %** across these cold
   Python trials), so single-request speed fluctuates modestly with prompt
   predictability and rises further on repetitive tasks such as code edits.
-- **Methodology & scope:** All eight trials completed 128 tokens
-  (`finish_reason=length`, `[DONE]`). External TTFT includes HTTP/delivery
-  overhead (`Processing estimate = actual prompt tokens / TTFT`, not native
-  prefill throughput), and generation uses upstream's first-to-last-content
-  span. Single observations—not an SLA or context-ceiling guarantee.
+- **Methodology & scope:** Seven of the eight trials completed 128 tokens
+  (`finish_reason=length`); the 64K trial ended naturally at 79 tokens
+  (`finish_reason=stop`). All eight ended with `[DONE]` and `0` cached tokens.
+  External TTFT includes HTTP/delivery overhead (`Processing estimate = actual
+  prompt tokens / TTFT`, not native prefill throughput), and generation uses
+  upstream's first-to-last-content span. Single observations—not an SLA or
+  context-ceiling guarantee.
+- **Compared with the 2026-12-17 campaign:** this update measured slower: cold
+  TTFT **+0.1 to +4.2 %** (median **+2.7 %**), processing estimate **−2.6 %**
+  median, generation **−21.3 to +4.1 %** (median **−12.8 %**) over the seven
+  length-matched sizes. This is a measured regression, not a performance claim.
 
 ## Current limitations
 
