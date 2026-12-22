@@ -191,9 +191,15 @@ mx.eval(lm.head.weight)
 c2 = lm._get_cert_int8_head()
 assert c2 is not None and c2 is not c1
 
-# configure_mtp defaults draft_head_mode=None; opting into "q4" & "int8" prepares caches cleanly
+# configure_mtp eagerly pre-builds Target CertINT8 when enabled=True (eliminating
+# lazy first-request warmup build spikes) while keeping draft_head_mode=None default.
+lm.head.weight = (mx.random.normal((4096, 512)) * 0.05).astype(mx.bfloat16)
+mx.eval(lm.head.weight)
 lm.configure_mtp(True, 5)
 assert lm._omlx_dspark_draft_head_mode is None
+eager_cached = getattr(lm.head, "_ds41_cert_int8_cache", None)
+assert eager_cached is not None and eager_cached[0] is lm.head.weight and eager_cached[1] is not None
+c3 = eager_cached[1]
 lm.configure_mtp(True, 5, draft_head_mode="q4")
 assert lm._omlx_dspark_draft_head_mode == "q4"
 kind_q4, pay_q4 = lm._prepare_dspark_draft_head("q4")
@@ -201,7 +207,7 @@ assert kind_q4 == "q4" and pay_q4 is not None
 lm.configure_mtp(True, 5, draft_head_mode="int8")
 assert lm._omlx_dspark_draft_head_mode == "int8"
 kind_i8, pay_i8 = lm._prepare_dspark_draft_head("int8")
-assert kind_i8 == "int8" and pay_i8 is c2
+assert kind_i8 == "int8" and pay_i8 is c3
 
 print("PASS 3: LanguageModel CertINT8 cache invalidation & configure_mtp draft_head_mode")
 '''

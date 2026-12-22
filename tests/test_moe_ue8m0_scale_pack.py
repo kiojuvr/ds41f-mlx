@@ -20,12 +20,23 @@ def omlx_v24(tmp_path_factory):
     with tarfile.open(mtp_setup.SOURCES / "omlx-source.tar.gz") as tar:
         tar.extractall(root, filter="data")
     mtp_setup.apply_mtp_patches(root)
-    sys.path.insert(0, str(root))
-    for name in list(sys.modules):
-        if name == "omlx" or name.startswith("omlx."):
-            sys.modules.pop(name, None)
-    dm = importlib.import_module("omlx.patches.deepseek_v41.decode_moe")
-    return dm
+    saved_modules = {
+        name: sys.modules.pop(name)
+        for name in list(sys.modules)
+        if name == "omlx" or name.startswith("omlx.")
+    }
+    root_str = str(root)
+    sys.path.insert(0, root_str)
+    try:
+        dm = importlib.import_module("omlx.patches.deepseek_v41.decode_moe")
+        yield dm
+    finally:
+        if root_str in sys.path:
+            sys.path.remove(root_str)
+        for name in list(sys.modules):
+            if name == "omlx" or name.startswith("omlx."):
+                sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
 
 
 class _Proj:

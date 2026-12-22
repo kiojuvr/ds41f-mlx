@@ -1217,7 +1217,7 @@
      ):
          if enabled and not self._config.preserve_mtp:
              raise ValueError("DSpark decoding requires preserved MTP weights")
-@@ -114,7 +115,33 @@
+@@ -114,7 +115,37 @@
          self._omlx_copy_max_depth = (
              wide_copy if enabled and wide_copy > self._omlx_mtp_depth else None
          )
@@ -1226,6 +1226,10 @@
 +        self._omlx_dspark_draft_head_mode = (
 +            draft_head_mode if enabled and draft_head_mode in ("q4", "int8") else None
 +        )
++        if enabled:
++            get_cert = getattr(self, "_get_cert_int8_head", None)
++            if callable(get_cert):
++                get_cert()
 +        if self._omlx_dspark_draft_head_mode is not None:
 +            self._prepare_dspark_draft_head(self._omlx_dspark_draft_head_mode)
  

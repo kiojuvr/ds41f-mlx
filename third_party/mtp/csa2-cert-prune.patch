@@ -1,6 +1,14 @@
 --- a/omlx/patches/deepseek_v41/kernels.py
 +++ b/omlx/patches/deepseek_v41/kernels.py
-@@ -1258,8 +1258,1261 @@
+@@ -9,6 +9,7 @@
+ """
+ 
+ from functools import cache
++import os
+ 
+ import mlx.core as mx
+ 
+@@ -1258,8 +1259,1374 @@
      if pending:
          mx.eval(*pending)
      return mx.concatenate(results, 1), mx.concatenate(block_results, 1)
@@ -341,7 +349,7 @@
 +        for (; ns < 16u; ++ns) dst[ns] = -1;
 +    }
 +"""
- 
++
 +_CSA2_SCORE_SEEDS_SRC = r"""
 +    const uint tid = thread_index_in_threadgroup;
 +    const uint lane = thread_index_in_simdgroup;
@@ -359,7 +367,7 @@
 +    const uint key0 = uint(pg) * 64u;
 +    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
 +    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
- 
++
 +    threadgroup bfloat16_t ktile[128 * 64];
 +    for (uint i = tid; i < 64u * 64u; i += 128u) {
 +        const uint k_off = i >> 6;
@@ -712,7 +720,7 @@
 +        if (take) out[o++] = int(pos);
 +    }
 +"""
-+
+ 
 +_CSA2_SCALE_QBLK_SRC = r"""
 +    const uint q_idx = threadgroup_position_in_grid.x;
 +    const uint blk = simdgroup_index_in_threadgroup;
@@ -732,7 +740,7 @@
 +        q_blk[q_idx * 4u + blk] = isfinite(tot) ? v41_cert_nextafter_up(tot * 1.0005f) : INFINITY;
 +    }
 +"""
-+
+ 
 +_CSA2_SCALE_SEED_SRC = r"""
 +    const uint tid = thread_index_in_threadgroup;
 +    const uint lane = thread_index_in_simdgroup;
@@ -1010,6 +1018,102 @@
 +"""
 +
 +
++
++_CSA2_SHARED_Q4K32_SRC = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint block = threadgroup_position_in_grid.x * 32u;
++    const uint q0 = threadgroup_position_in_grid.y * 4u;
++    const uint query = q0 + sg;
++    const uint N = meta[0], start = meta[1], ratio = meta[2], L = meta[3];
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    threadgroup bfloat16_t ktile[128 * 32];
++    for (uint i = tid; i < 32u * 64u; i += 128u) {
++        const uint col = i >> 6;
++        const uint pair = i & 63u;
++        const uint d0 = pair * 2u;
++        const uint pos = block + col;
++        bfloat16_t v0 = bfloat16_t(0.0f), v1 = bfloat16_t(0.0f);
++        if (pos < N) {
++            const size_t base = size_t(pos) * 68u;
++            const uchar pk = keys[base + pair];
++            const uchar sb = keys[base + 64u + (d0 >> 5)];
++            v0 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk & 15u, sb));
++            v1 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk >> 4, sb));
++        }
++        ktile[d0 * 32u + col] = v0;
++        ktile[(d0 + 1u) * 32u + col] = v1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (query >= L) return;
++
++    const int causal_limit = int((start + query + 1u) / ratio);
++    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
++    float t4 = 0.0f, t5 = 0.0f, t6 = 0.0f, t7 = 0.0f;
++    const device QT* q_base = q + size_t(query) * 32u * 128u;
++    const device float* w_base = weights + size_t(query) * 32u;
++    for (uint h = 0u; h < 32u; h += 16u) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
++        simdgroup_matrix<float, 8, 8> c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1, b2, b3;
++        const device QT* qa0 = q_base + size_t(h + fm) * 128u + fn;
++        const device QT* qa1 = q_base + size_t(h + 8u + fm) * 128u + fn;
++        #pragma clang loop unroll(full)
++        for (uint d = 0u; d < 128u; d += 8u) {
++            a0.thread_elements()[0] = float(qa0[d]); a0.thread_elements()[1] = float(qa0[d + 1u]);
++            a1.thread_elements()[0] = float(qa1[d]); a1.thread_elements()[1] = float(qa1[d + 1u]);
++            const threadgroup bfloat16_t* kb = ktile + (d + fm) * 32u + fn;
++            b0.thread_elements()[0] = float(kb[0]);  b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]);  b1.thread_elements()[1] = float(kb[9]);
++            b2.thread_elements()[0] = float(kb[16]); b2.thread_elements()[1] = float(kb[17]);
++            b3.thread_elements()[0] = float(kb[24]); b3.thread_elements()[1] = float(kb[25]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00); simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c02, a0, b2, c02); simdgroup_multiply_accumulate(c03, a0, b3, c03);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10); simdgroup_multiply_accumulate(c11, a1, b1, c11);
++            simdgroup_multiply_accumulate(c12, a1, b2, c12); simdgroup_multiply_accumulate(c13, a1, b3, c13);
++        }
++        const float w0 = w_base[h + fm], w1 = w_base[h + 8u + fm];
++        t0 += max(c00.thread_elements()[0], 0.0f) * w0 + max(c10.thread_elements()[0], 0.0f) * w1;
++        t1 += max(c00.thread_elements()[1], 0.0f) * w0 + max(c10.thread_elements()[1], 0.0f) * w1;
++        t2 += max(c01.thread_elements()[0], 0.0f) * w0 + max(c11.thread_elements()[0], 0.0f) * w1;
++        t3 += max(c01.thread_elements()[1], 0.0f) * w0 + max(c11.thread_elements()[1], 0.0f) * w1;
++        t4 += max(c02.thread_elements()[0], 0.0f) * w0 + max(c12.thread_elements()[0], 0.0f) * w1;
++        t5 += max(c02.thread_elements()[1], 0.0f) * w0 + max(c12.thread_elements()[1], 0.0f) * w1;
++        t6 += max(c03.thread_elements()[0], 0.0f) * w0 + max(c13.thread_elements()[0], 0.0f) * w1;
++        t7 += max(c03.thread_elements()[1], 0.0f) * w0 + max(c13.thread_elements()[1], 0.0f) * w1;
++    }
++    for (uint i = 0u; i < 3u; ++i) {
++        const uint mask = i == 0u ? 2u : (i == 1u ? 4u : 16u);
++        t0 += simd_shuffle_xor(t0, mask); t1 += simd_shuffle_xor(t1, mask);
++        t2 += simd_shuffle_xor(t2, mask); t3 += simd_shuffle_xor(t3, mask);
++        t4 += simd_shuffle_xor(t4, mask); t5 += simd_shuffle_xor(t5, mask);
++        t6 += simd_shuffle_xor(t6, mask); t7 += simd_shuffle_xor(t7, mask);
++    }
++    if (fm == 0u) {
++        float vals[8] = {t0, t1, t2, t3, t4, t5, t6, t7};
++        for (uint blk = 0u; blk < 4u; ++blk) {
++            for (uint j = 0u; j < 2u; ++j) {
++                const uint pos = block + blk * 8u + fn + j;
++                if (pos < N) {
++                    scores[size_t(query) * N + pos] = (int(pos) < causal_limit) ? vals[blk * 2u + j] : -INFINITY;
++                }
++            }
++        }
++    }
++"""
++
++
++def csa2_ball_prune_enabled():
++    return os.environ.get("OMLX_CSA2_BALL_PRUNE") == "1"
++
++
++def csa2_scale_prune_enabled():
++    return os.environ.get("OMLX_CSA2_SCALE_PRUNE") == "1"
++
++
 +@cache
 +def _csa2_cert_kernel(stage):
 +    inputs, outputs, source = {
@@ -1029,6 +1133,7 @@
 +        "scale_seed": (["q", "keys", "weights", "meta"], ["seed_scores"], _CSA2_SCALE_SEED_SRC),
 +        "scale_tau": (["seed_scores", "meta"], ["tau_out"], _CSA2_SCALE_TAU_SRC),
 +        "scale_score": (["q", "keys", "weights", "q_blk", "tau_in", "meta"], ["scores"], _CSA2_SCALE_SCORE_SRC),
++        "shared_score": (["q", "keys", "weights", "meta"], ["scores"], _CSA2_SHARED_Q4K32_SRC),
 +    }[stage]
 +    return mx.fast.metal_kernel(
 +        name="deepseek_v41_csa2_cert_" + stage,
@@ -1259,21 +1364,41 @@
 +    return index_select(scores, count), mx.zeros((1, lq, 0), mx.int32)
 +
 +
++def _shared_decode_index_topk(q, keys, weights, start, ratio, count):
++    """4-query shared packed FP4 decode scoring + 3-pass Metal radix index_select."""
++    n_keys = keys.shape[1]
++    lq = q.shape[1]
++    w_f32 = weights.astype(mx.float32)
++    scores = _csa2_cert_kernel("shared_score")(
++        inputs=[q, keys, w_f32, mx.array([n_keys, start, ratio, lq], mx.uint32)],
++        template=[("QT", q.dtype)],
++        grid=(((n_keys + 31) // 32) * 128, (lq + 3) // 4, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(1, lq, n_keys)],
++        output_dtypes=[mx.float32],
++    )[0]
++    return index_select(scores, count), mx.zeros((1, lq, 0), mx.int32)
++
++
  def packed_index_topk(
      q,
      keys,
-@@ -1274,6 +2527,7 @@
+@@ -1274,6 +2641,9 @@
      query_chunk_size=None,
      force_latest=True,
      return_scores=False,
 +    certs=None,
++    allow_ball_prune=None,
++    allow_scale_prune=None,
  ):
      """Stream exact source top-k and optional block maxima with bounded scratch.
  
-@@ -1307,6 +2561,33 @@
+@@ -1307,6 +2677,40 @@
      if block_count:
          block_count = min(block_count, (width + block_size - 1) // block_size)
          chunk_size = max(block_size, chunk_size // block_size * block_size)
++    use_ball = csa2_ball_prune_enabled() if allow_ball_prune is None else bool(allow_ball_prune)
++    use_scale = csa2_scale_prune_enabled() if allow_scale_prune is None else bool(allow_scale_prune)
 +    can_cert_gpu = (
 +        mx.default_device() == mx.gpu
 +        and not return_scores
@@ -1281,24 +1406,29 @@
 +        and q.shape[2] == 32
 +        and q.shape[3] == 128
 +        and 1 <= count <= 1024
-+        and visible >= 8192
++        and visible >= 4096
 +    )
 +    if can_cert_gpu:
-+        if q.shape[1] > 16 and (visible + 63) // 64 <= 4096:
++        if use_ball and q.shape[1] > 16 and visible >= 8192 and (visible + 63) // 64 <= 4096:
 +            return _certified_ball_index_topk(
 +                q, keys[:, :visible], weights, start, ratio, count, certs=certs
 +            )
 +        if q.shape[1] <= 16:
 +            if (
-+                certs is not None
++                use_ball
++                and certs is not None
 +                and visible >= 49152
 +                and (visible + 63) // 64 <= 4096
 +            ):
 +                return _certified_ball_index_topk(
 +                    q, keys[:, :visible], weights, start, ratio, count, certs=certs
 +                )
-+            if (start + 1) // ratio >= 2048:
++            if use_scale and visible >= 8192 and (start + 1) // ratio >= 2048:
 +                return _certified_scale_index_topk(
++                    q, keys[:, :visible], weights, start, ratio, count
++                )
++            if q.shape[1] * visible <= 16777216:
++                return _shared_decode_index_topk(
 +                    q, keys[:, :visible], weights, start, ratio, count
 +                )
      if (
@@ -1374,26 +1504,28 @@
              if result.cache[0] is None and result.left_padding is None:
 --- a/omlx/patches/deepseek_v41/language.py
 +++ b/omlx/patches/deepseek_v41/language.py
-@@ -43,6 +43,7 @@
+@@ -42,7 +42,9 @@
+     index_select,
      packed_index_scores,
      packed_index_topk,
++    csa2_ball_prune_enabled,
      packed_sparse_attention,
 +    update_index_certs,
  )
  from .mtp import DSparkMixin
  from .quantization import QuantizedProjection, pack_activation, quantize_activation
-@@ -315,6 +316,10 @@
+@@ -315,6 +317,10 @@
                  )
                  previous = growth.append(cache, 3, previous, key, kv_start // ratio)
              shared["index_k"] = cache[3] = previous
-+            if layer != c.candidate_source_layer:
++            if layer != c.candidate_source_layer and csa2_ball_prune_enabled():
 +                shared["index_certs"] = update_index_certs(cache, previous)
 +            else:
 +                shared["index_certs"] = None
          key = shared["index_k"]
          q = self.wq_b(qr).reshape(1, x.shape[1], c.index_n_heads, c.index_head_dim)
          q = rope(q, range(start, end), c, True, quantize="fp4")
-@@ -347,6 +352,11 @@
+@@ -347,6 +353,11 @@
                      c.candidate_topk_blocks if layer == c.candidate_source_layer else 0
                  ),
                  block_size=c.candidate_block_size,
@@ -1407,12 +1539,13 @@
                  shared["candidates"] = blocks
 --- a/omlx/patches/deepseek_v41/decode_fused.py
 +++ b/omlx/patches/deepseek_v41/decode_fused.py
-@@ -20,7 +20,12 @@
+@@ -20,7 +20,13 @@
  from . import decode_moe as DM
  from . import growth
  from .gemv import mxfp8_gemv_each
 -from .kernels import index_select, packed_index_scores, packed_index_topk
 +from .kernels import (
++    csa2_ball_prune_enabled,
 +    index_select,
 +    packed_index_scores,
 +    packed_index_topk,
@@ -1421,18 +1554,18 @@
  from .quantization import QuantizedProjection, pack_activation, quantize_activation
  
  
-@@ -405,6 +410,10 @@
+@@ -405,6 +411,10 @@
              key = pack_activation(rope(idx.k_norm(_rows(idx.wk, latent)), pos, c, True), bits=4)
              previous = growth.append(cache, 3, previous, key, start // ratio)
          shared["block_index_k"] = cache[3] = previous
-+        if layer != c.candidate_source_layer:
++        if layer != c.candidate_source_layer and csa2_ball_prune_enabled():
 +            shared["block_index_certs"] = update_index_certs(cache, previous)
 +        else:
 +            shared["block_index_certs"] = None
      key = shared["block_index_k"]
      q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
      q = rope(q, range(start, end), c, True, quantize="fp4")
-@@ -416,6 +425,11 @@
+@@ -416,6 +426,11 @@
              q, key, weights, start, ratio, c.index_topk,
              block_count=c.candidate_topk_blocks if layer == c.candidate_source_layer else 0,
              block_size=c.candidate_block_size,

@@ -1876,7 +1876,7 @@
      ):
          if enabled and not self._config.preserve_mtp:
              raise ValueError("DSpark decoding requires preserved MTP weights")
-@@ -128,6 +134,18 @@
+@@ -132,6 +138,18 @@
              from . import decode_moe
  
              decode_moe.pack_moe_ue8m0_scales(self)
@@ -1895,7 +1895,7 @@
  
      def _prepare_dspark_draft_head(self, mode):
          from . import head
-@@ -149,6 +167,16 @@
+@@ -153,6 +171,16 @@
          return None
  
      def make_mtp_depth_controller(self, depth):

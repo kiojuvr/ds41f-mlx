@@ -2,12 +2,12 @@
   "schema": "ds41f.mtp-overlay.v1",
   "label": "csa2-cert-prune",
   "base": "lmhead-cert-draft-opt",
-  "scope": "Higham-certified 0-ULP CSA2 indexer pruning: Split-NoPE/RoPE 64-key page centroid ball pruner for Prefill (2.67x-12.32x speedup at 16K-131K keys) and cached long-context Decode (1.85x-2.07x at 64K-131K keys), plus zero-storage block-32 UE8M0 scale-only certified Decode pruner (1.12x-2.42x at 8K-131K keys with 4-query shared key reuse) and incremental growth-safe page certificate cache on DeepseekV41Cache.",
-  "patch_sha256": "1cb3df774275595da2bf5808cdbe904d8ddeeafe18c20b5d450a1dbc3a8a76ab",
+  "scope": "4-query shared packed FP4 decode indexer scoring + 3-pass Metal radix index_select for long-context decode (L<=16, visible>=4096; zero extra storage, 0-ULP exact, 3x fewer key DRAM reads during MTP verify), plus opt-in Higham-certified 0-ULP Split-NoPE/RoPE 64-key page ball pruner (OMLX_CSA2_BALL_PRUNE=1 / allow_ball_prune=True) and zero-storage scale-only pruner (OMLX_CSA2_SCALE_PRUNE=1 / allow_scale_prune=True) with incremental growth-safe certificate cache on DeepseekV41Cache.",
+  "patch_sha256": "4136121eb6cf983f9b4cddc2dc65bbd298bdcbb1d9dd5cbdd21425e27693a4ab",
   "files": {
     "omlx/patches/deepseek_v41/kernels.py": {
       "before": "3c814dd0a3865387d5613453d49dec962518d8340f55d11f1be16be213848d26",
-      "after": "603f648e5eb53940f82efa72f293f9c2da9ea881e13692b56f2f89d469222d3a"
+      "after": "f2433ebe3cd0871682e641e7a5a34a7e10112e23a17a37c4801fc1fbf299eb5c"
     },
     "omlx/patches/deepseek_v41/growth.py": {
       "before": "31bedac8a1886b5f65a9f209a673a77a55beb316abc81d91c870b2d94dd736e4",
@@ -19,17 +19,18 @@
     },
     "omlx/patches/deepseek_v41/language.py": {
       "before": "da0b94bf41fd907c762e200502e0ff32462ab938b270f61316d5ad670a8d0870",
-      "after": "66f03aee63c72d34c90b8ffd014b6d76bca990ddf339487748dc6999521f844c"
+      "after": "e95dc9458ad62f3cefcf0495cb5c1dad038e0dd9d8a5fb184ba8d6cb5cb019e6"
     },
     "omlx/patches/deepseek_v41/decode_fused.py": {
       "before": "95781bccb4d9a187278c4c7e3df930d8c6842c0cf8a7b294ed99437575d88b5e",
-      "after": "3dedf857004b0f2ddfbe9dd14c757904957715ba5755337b2550e6938d2cc383"
+      "after": "cb4da0c4e52dd54ff870814ec29b9ce04865d5456d67625a61a00c93a15c148c"
     }
   },
   "retained": [
     "0/512 exact top-K diffs across prefill, decode, causal boundaries, partial tail pages, signed weights, ties, and non-finite inputs",
     "Layer 20 candidate_source_layer (block_count > 0) always runs unpruned exhaustive scoring so top-2048 candidate blocks stay 0-bit identical",
     "Unmodified 7-slot DeepseekV41Cache checkpoint format; incremental page certificates live strictly in _ds41_buffers and auto-trim on growth.truncate/rollback",
-    "Exact 0/4096 UE8M0xFP4 bit-identity verified against ldexp across all 256 scale bytes x 16 E2M1 codes"
+    "Exact 0/4096 UE8M0xFP4 bit-identity verified against ldexp across all 256 scale bytes x 16 E2M1 codes",
+    "Ball and scale pruners plus update_index_certs are opt-in (default OFF) so real Flash-1214 prefill TTFT incurs 0% overhead"
   ]
 }

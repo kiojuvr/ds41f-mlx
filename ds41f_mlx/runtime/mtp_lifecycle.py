@@ -45,12 +45,15 @@ DSPARK_CONFIDENCE_COST_CURVE: tuple[float, ...] | None = (
 )
 DSPARK_SUFFIX_GRAFT: bool = True
 DSPARK_MARKOV_TREE: bool = True
-# DSpark drafter LM head compression mode ("q4" = 4-bit affine gs=64 MMA8/MMA16, ~2.38x faster;
-# "int8" = zero-extra-RAM shared Target CertINT8 weights; None = unmodified BF16). Target
-# verification guarantees TVD=0 lossless output distribution and 0-bit identical greedy tokens.
-DSPARK_DRAFT_HEAD_MODE: str | None = "q4"
-# Lossless 0-bit stride-8 1-bit/2-bit UE8M0 routed MoE scale repacking in decode_moe.
-DSPARK_PACK_MOE_SCALES: bool = True
+# DSpark drafter LM head compression mode ("int8" = zero-extra-RAM shared Target CertINT8
+# weights, preserves full Flash-1214 acceptance rate and eliminates Q4 +0.37 GiB overhead;
+# "q4" = opt-in 4-bit affine gs=64 MMA8/MMA16; None = unmodified BF16). Target verification
+# guarantees TVD=0 lossless output distribution and 0-bit identical greedy tokens.
+DSPARK_DRAFT_HEAD_MODE: str | None = "int8"
+# Opt-in lossless 0-bit stride-8 1-bit/2-bit UE8M0 routed MoE scale repacking in decode_moe.
+# Disabled by default: real Flash-1214 has 103/120 routed MoE projections needing HAS_RAW=True
+# (+7.05 GiB permanent GPU RAM, higher register pressure at cnt>=2, and 12 lazy shader variants).
+DSPARK_PACK_MOE_SCALES: bool = False
 # Lossless TVD=0 T>0 stochastic speculation controls (0 impact on greedy T=0):
 #   - Shared-Gumbel Philox4x32-10 verification + Top-16 exact-Gumbel draft switch
 #   - DualConf causal cutoff (0 < T <= 0.70)

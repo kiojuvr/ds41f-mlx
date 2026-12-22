@@ -22,30 +22,37 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _load_patched_omlx(tmp_path: Path):
+@pytest.fixture(scope="module")
+def omlx_v25(tmp_path_factory):
+    root = tmp_path_factory.mktemp("omlx_v25")
     with tarfile.open(SOURCES / 'omlx-source.tar.gz') as archive:
-        archive.extractall(tmp_path, filter='data')
+        archive.extractall(root, filter='data')
     for label in OVERLAYS:
         subprocess.run(
             ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(SOURCES / f'{label}.patch')],
-            cwd=tmp_path,
+            cwd=root,
             check=True,
             capture_output=True,
         )
-    root = str(tmp_path)
-    # Purge any cached omlx.* modules so we strictly load the freshly patched tree.
-    for mod_name in list(sys.modules):
-        if mod_name == 'omlx' or mod_name.startswith('omlx.'):
-            sys.modules.pop(mod_name, None)
-    sys.path.insert(0, root)
+    root_str = str(root)
+    saved_modules = {
+        mod_name: sys.modules.pop(mod_name)
+        for mod_name in list(sys.modules)
+        if mod_name == 'omlx' or mod_name.startswith('omlx.')
+    }
+    sys.path.insert(0, root_str)
     try:
         stoch = importlib.import_module('omlx.patches.mlx_lm_mtp.stochastic_spec')
         cc = importlib.import_module('omlx.patches.mlx_lm_mtp.context_copy')
         mtp = importlib.import_module('omlx.patches.deepseek_v41.mtp')
-        return stoch, cc, mtp
+        yield stoch, cc, mtp
     finally:
-        if root in sys.path:
-            sys.path.remove(root)
+        if root_str in sys.path:
+            sys.path.remove(root_str)
+        for mod_name in list(sys.modules):
+            if mod_name == 'omlx' or mod_name.startswith('omlx.'):
+                sys.modules.pop(mod_name, None)
+        sys.modules.update(saved_modules)
 
 
 def test_overlay_25_receipt_and_chain(tmp_path):
@@ -79,9 +86,9 @@ def test_overlay_25_receipt_and_chain(tmp_path):
                 assert _sha256(tmp_path / rel) == entry['after'], rel
 
 
-def test_philox4x32_10_metal_vs_host_and_domains(tmp_path):
+def test_philox4x32_10_metal_vs_host_and_domains(omlx_v25):
     mx = pytest.importorskip('mlx.core')
-    stoch, _, _ = _load_patched_omlx(tmp_path)
+    stoch, _, _ = omlx_v25
 
     # Strictly disjoint domain salts
     assert len({
@@ -112,9 +119,9 @@ def test_philox4x32_10_metal_vs_host_and_domains(tmp_path):
     assert not np.allclose(gpu_np[:32], np.asarray(gpu_res))
 
 
-def test_shared_gumbel_pointwise_identity_tvd_zero_and_top16_switch(tmp_path):
+def test_shared_gumbel_pointwise_identity_tvd_zero_and_top16_switch(omlx_v25):
     mx = pytest.importorskip('mlx.core')
-    stoch, _, _ = _load_patched_omlx(tmp_path)
+    stoch, _, _ = omlx_v25
 
     # 1. Statistical TVD = 0.0 test: empirical distribution matches softmax(logits / T)
     raw = np.array([2.1, 1.7, 1.3, 0.9, 0.5, 0.1, -0.3, -0.8], dtype=np.float32)
@@ -236,9 +243,9 @@ def test_shared_gumbel_pointwise_identity_tvd_zero_and_top16_switch(tmp_path):
     assert abs(float(gpu_p1.item()) - ref_p1) < 1.0e-5
 
 
-def test_separation_guard_and_pld_sampler_gate(tmp_path):
+def test_separation_guard_and_pld_sampler_gate(omlx_v25):
     mx = pytest.importorskip('mlx.core')
-    stoch, _, _ = _load_patched_omlx(tmp_path)
+    stoch, _, _ = omlx_v25
 
     # Hard separation guard: Top-8/16 switch MUST be disabled outside Shared-Gumbel
     assert stoch.can_use_gumbel_top8_switch('gumbel', 0.6, True) is True
@@ -269,8 +276,8 @@ def test_separation_guard_and_pld_sampler_gate(tmp_path):
     assert stoch.is_pld_sampler_eligible(shared_gumbel=True, stochastic_pld=True, temp=0.7, top_p=1.0, top_k=0, min_p=0.05) is False
 
 
-def test_prompt_lookup_4gram_ring_invariants(tmp_path):
-    _, cc, _ = _load_patched_omlx(tmp_path)
+def test_prompt_lookup_4gram_ring_invariants(omlx_v25):
+    _, cc, _ = omlx_v25
     PLD = cc.PromptLookup4Gram
 
     # 1. Longest match + latest tie-break + anchor query-only
@@ -329,9 +336,9 @@ def test_prompt_lookup_4gram_ring_invariants(tmp_path):
     assert pld_wrap.resident_bytes() == PLD.W * 4 + PLD.W * 4 + PLD.H * 4
 
 
-def test_kaplan_meier_controller_and_dual_conf(tmp_path):
+def test_kaplan_meier_controller_and_dual_conf(omlx_v25):
     mx = pytest.importorskip('mlx.core')
-    stoch, _, mtp = _load_patched_omlx(tmp_path)
+    stoch, _, mtp = omlx_v25
 
     # 1. Right-censored Kaplan-Meier: full accepts leave risk set at k > proposed!
     win = stoch.CensoredSurvivalWindow()

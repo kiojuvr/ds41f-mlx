@@ -3,7 +3,7 @@
   "label": "lmhead-cert-draft-opt",
   "base": "dspark-holistic-boundary-opt",
   "scope": "Target Per-Row Symmetric INT8 Certified LM Head (0-bit exact greedy argmax for nq=1..16, Cauchy-Schwarz + Higham FP32 MMA bound with exact BF16 MMA survivor rescore and zero-host-sync overflow fallback, ~1.63x faster at [129280, 5120]) plus opt-in DSpark drafter LM head compression (4-bit affine gs=64 BF16->FP32 MMA8/MMA16 ~2.38x faster, or zero-extra-RAM shared Per-Row INT8 ~1.68x faster; TVD=0 under target verification).",
-  "patch_sha256": "3e5cfec60f85b22254b63ffdd0538f9323287a786e328c362e79cabe5a132eb4",
+  "patch_sha256": "218db725e667f305af7165e34a64757221f66388f1534dc2705bead93440064a",
   "files": {
     "omlx/patches/deepseek_v41/head.py": {
       "before": "cdc3943fe60e574d6b4127a1835f7fe92c3ffb8e0464f3da62fb82f4b011b4a6",
@@ -19,7 +19,7 @@
     },
     "omlx/patches/deepseek_v41/mtp.py": {
       "before": "4b296f483cadafbe6dfd302aa2812928683e2704294ba5fa0bb3079e507450b6",
-      "after": "20f4ed24022f48092814129b827a991dd46f3c4de310754ba95f985e8aa279a3"
+      "after": "3c858d30132fa18f41f7245d704013ff656e5b8b2f783078dc6d7bc5d0a50df3"
     }
   },
   "retained": [

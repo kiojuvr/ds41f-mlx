@@ -6,6 +6,8 @@ import pytest
 
 from ds41f_mlx.runtime.mtp_lifecycle import (
     CanonicalTransportHistory,
+    DSPARK_DRAFT_HEAD_MODE,
+    DSPARK_PACK_MOE_SCALES,
     DSparkCommittedContext,
     MTPLifecycleError,
     canonical_quiesce_native_singleton,
@@ -172,3 +174,8 @@ def test_dspark_context_validates_offsets():
     assert ctx.stage_count == 3
     with pytest.raises(MTPLifecycleError):
         DSparkCommittedContext.from_native([FakeRing(7), FakeRing(8)], frontier=7, target_layer_ids=[37, 38])
+
+
+def test_dspark_lifecycle_defaults_avoid_flash_1214_regressions():
+    assert DSPARK_DRAFT_HEAD_MODE == "int8"
+    assert DSPARK_PACK_MOE_SCALES is False

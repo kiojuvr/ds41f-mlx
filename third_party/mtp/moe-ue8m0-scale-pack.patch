@@ -606,8 +606,8 @@
      ):
          if enabled and not self._config.preserve_mtp:
              raise ValueError("DSpark decoding requires preserved MTP weights")
-@@ -122,6 +123,11 @@
-         )
+@@ -126,6 +127,11 @@
+                 get_cert()
          if self._omlx_dspark_draft_head_mode is not None:
              self._prepare_dspark_draft_head(self._omlx_dspark_draft_head_mode)
 +        self._omlx_pack_moe_scales = bool(enabled and pack_moe_scales)
