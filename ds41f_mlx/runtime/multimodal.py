@@ -4,11 +4,13 @@ Only inline encoded images are accepted: no implicit filesystem/network access.
 Committed images are identified by encoded-byte digest + expanded span, never
 re-encoded on continuation/restore. Their executable representation is the KV.
 """
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
 import base64
 import re
+from threading import RLock
 import warnings
 from time import perf_counter
 from typing import Any
@@ -120,7 +122,14 @@ class MultimodalInput:
                 if data is None or sha256(data).hexdigest() != span.digest:
                     raise ValueError('new image source unavailable or changed')
 
-    def encode_new(self, model: Any, frontier: int = 0, *, span_encoder=None) -> 'ImageEmbeddings':
+    def encode_new(
+        self,
+        model: Any,
+        frontier: int = 0,
+        *,
+        span_encoder=None,
+        feature_cache: 'VisionFeatureCache | None' = None,
+    ) -> 'ImageEmbeddings':
         """Consume request sources once, preparing only spans beyond the frontier."""
         # The caller owns the admitted paired/idle frontier. Never turn a
         # partially covered image into a cache hit or an implicit replay.
@@ -141,8 +150,12 @@ class MultimodalInput:
                 try:
                     if data is None or sha256(data).hexdigest() != span.digest:
                         raise ValueError('new image source unavailable or changed')
-                    encoder = model.encode_image_span if span_encoder is None else span_encoder
-                    value = _encode_span(data, span, self._config, encoder)
+                    value = None if feature_cache is None else feature_cache.get(span)
+                    if value is None:
+                        encoder = model.encode_image_span if span_encoder is None else span_encoder
+                        value = _encode_span(data, span, self._config, encoder)
+                        if feature_cache is not None:
+                            feature_cache.put(span, value)
                     rows.append((span.start, value))
                 finally:
                     data = value = None
@@ -151,7 +164,14 @@ class MultimodalInput:
             self.release_sources()
             rows.clear()
 
-    def encode_stream(self, model: Any, frontier: int = 0, *, span_encoder=None) -> 'StreamingImageEmbeddings':
+    def encode_stream(
+        self,
+        model: Any,
+        frontier: int = 0,
+        *,
+        span_encoder=None,
+        feature_cache: 'VisionFeatureCache | None' = None,
+    ) -> 'StreamingImageEmbeddings':
         """Consume fresh sources lazily, one complete image at a time.
 
         A suffix-segment consumer merges the rows it needs and releases them after
@@ -164,7 +184,9 @@ class MultimodalInput:
             from ds41f_mlx.runtime.resource_admission import resources_for
             resources_for(model.language_model).validate_binding(model.language_model)
         encoder = model.encode_image_span if span_encoder is None else span_encoder
-        return StreamingImageEmbeddings(self, frontier, self._config, encoder)
+        return StreamingImageEmbeddings(
+            self, frontier, self._config, encoder, feature_cache=feature_cache
+        )
 
 
 def _encode_span(data: bytes, span: ImageSpan, config: Any, encoder) -> Any:
@@ -206,6 +228,73 @@ class ImageEmbeddings:
         return h
 
 
+class VisionFeatureCache:
+    """Bounded content-addressed LRU cache for evaluated Vision encoder features.
+
+    Keyed strictly by ``(span.digest, span.grid, span.kinds)`` (SHA-256 of immutable
+    encoded image bytes + admitted geometry). Avoids re-decoding and re-running the
+    Vision encoder on edited/resumed prompts that reuse identical images.
+    """
+
+    def __init__(self, *, max_entries: int = 32, max_bytes: int = 256 * 1024 * 1024):
+        if max_entries <= 0 or max_bytes <= 0:
+            raise ValueError('VisionFeatureCache limits must be positive')
+        self.max_entries = int(max_entries)
+        self.max_bytes = int(max_bytes)
+        self._lock = RLock()
+        self._entries: OrderedDict[tuple[str, tuple[int, int], tuple[int, ...]], tuple[Any, int]] = OrderedDict()
+        self._bytes = 0
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def _key(span: ImageSpan) -> tuple[str, tuple[int, int], tuple[int, ...]]:
+        return (span.digest, tuple(span.grid), tuple(span.kinds))
+
+    def get(self, span: ImageSpan) -> Any | None:
+        key = self._key(span)
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                self.misses += 1
+                return None
+            self._entries.move_to_end(key)
+            self.hits += 1
+            return item[0]
+
+    def put(self, span: ImageSpan, value: Any) -> bool:
+        nbytes = int(getattr(value, 'nbytes', 0))
+        if nbytes <= 0 or nbytes > self.max_bytes:
+            return False
+        key = self._key(span)
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._bytes -= old[1]
+            while self._entries and (
+                len(self._entries) >= self.max_entries or self._bytes + nbytes > self.max_bytes
+            ):
+                _, (_, ev_bytes) = self._entries.popitem(last=False)
+                self._bytes -= ev_bytes
+            self._entries[key] = (value, nbytes)
+            self._bytes += nbytes
+            return True
+
+    @property
+    def current_bytes(self) -> int:
+        with self._lock:
+            return self._bytes
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+
 class StreamingImageEmbeddings:
     """Fresh image rows encoded per consumed suffix segment, never in bulk.
 
@@ -218,15 +307,25 @@ class StreamingImageEmbeddings:
     admit or reject a request.
     """
 
-    def __init__(self, inp: 'MultimodalInput', frontier: int, config: Any, encoder: Any):
+    def __init__(
+        self,
+        inp: 'MultimodalInput',
+        frontier: int,
+        config: Any,
+        encoder: Any,
+        *,
+        feature_cache: VisionFeatureCache | None = None,
+    ):
         self._spans = inp.spans
         self._sources = inp._sources
         self._config = config
         self._encoder = encoder
+        self._feature_cache = feature_cache
         self.image_token_id = getattr(config, 'image_token_id', None)
         self._rows: dict[int, Any] = {}
         self._encoded: set[int] = set()
         self.encoded = 0
+        self.cache_hits = 0
         self.seconds = 0.0
         self.live_rows = 0
         self.live_bytes = 0
@@ -238,12 +337,20 @@ class StreamingImageEmbeddings:
         data = self._sources.pop(span.start, None)
         if data is None or sha256(data).hexdigest() != span.digest:
             raise ValueError('new image source unavailable or changed')
-        try:
-            start = perf_counter()
-            value = _encode_span(data, span, self._config, self._encoder)
-            self.seconds += perf_counter() - start
-        finally:
+        cached = None if self._feature_cache is None else self._feature_cache.get(span)
+        if cached is not None:
+            value = cached
+            self.cache_hits += 1
             data = None
+        else:
+            try:
+                start = perf_counter()
+                value = _encode_span(data, span, self._config, self._encoder)
+                self.seconds += perf_counter() - start
+            finally:
+                data = None
+            if self._feature_cache is not None:
+                self._feature_cache.put(span, value)
         self._rows[span.start] = value
         self._encoded.add(span.start)
         self.encoded += 1

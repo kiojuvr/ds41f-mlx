@@ -253,9 +253,17 @@ class ProductionScheduler(Scheduler):
             if error is None:
                 if rec.owner is not None:
                     self.backend._settle(rec, trace)
-                if 'quiescence' not in trace or rec.owner is not None:
+                if cancelled and rec.owner is None and 'quiescence' not in trace:
+                    # Cancel-park: if an immutable validated prompt checkpoint was already
+                    # captured before cancellation, park it so retries / edited prompts
+                    # reuse the completed prefill work via exact hit or Prefix Resume.
+                    from .prefix_resume import cancel_park_checkpoint
+                    if cancel_park_checkpoint(self.checkpoints, request):
+                        publication = True
+                        trace['cancel_parked'] = True
+                elif 'quiescence' not in trace or rec.owner is not None:
                     raise RuntimeError('publication without canonical settlement')
-                if not rec.poisoned:
+                elif not rec.poisoned:
                     # Both payloads are immutable before their hashes become
                     # discoverable. A prompt capture is never an active alias.
                     # At the envelope ceiling no admitted future prompt can
@@ -563,6 +571,8 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         self._pump_task = None
         self._retirement_task = None
         self.serving_traces = self.session_traces
+        from ds41f_mlx.runtime.multimodal import VisionFeatureCache
+        self.vision_feature_cache = VisionFeatureCache()
         from .production_sessions import ProductionSessions
         self.production_sessions = ProductionSessions(self)
         self.sessions = self.production_sessions.records
@@ -577,6 +587,8 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
             self.decode_pipeline.install()
 
     def close(self):
+        if getattr(self, 'vision_feature_cache', None) is not None:
+            self.vision_feature_cache.clear()
         if self.decode_pipeline is not None and self.decode_pipeline.installed:
             self.decode_pipeline.uninstall()
         super().close()
@@ -594,9 +606,10 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
             return model.get_input_embeddings(ids, pixel_values=patches,
                 image_grids=[(height, width)], image_spans=[(0, len(kinds))],
                 image_types=[list(kinds)]).inputs_embeds[0]
+        feat_cache = getattr(self, 'vision_feature_cache', None)
         if getattr(self, 'vision_embedding_mode', 'eager') == 'chunked':
-            return multimodal.encode_stream(model, frontier, span_encoder=encode_span)
-        return multimodal.encode_new(model, frontier, span_encoder=encode_span)
+            return multimodal.encode_stream(model, frontier, span_encoder=encode_span, feature_cache=feat_cache)
+        return multimodal.encode_new(model, frontier, span_encoder=encode_span, feature_cache=feat_cache)
 
     def _prefill_tap_start(self, ids, frontier, rings):
         from ds41f_mlx.prefill_fp8_mlx.p6_append import P6_FINAL_TAIL_THRESHOLD
