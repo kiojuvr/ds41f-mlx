@@ -1,0 +1,22 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "moe-ue8m0-scale-pack",
+  "base": "csa2-cert-prune",
+  "scope": "Lossless 0-bit stride-8 1-bit/2-bit register-packed UE8M0 scale compression for routed MXFP4 MoE experts in decode_moe (_fused_decode_moe_nb_dedup): preloads all row scale deltas once per 4-lane group before the k-loop (0 scale loads in inner k-loop, 2.25x-5.0x smaller scale footprint, +1.2%..+5.4% cold-DRAM MoE speedup at NB=4..12 on M3 Ultra, 0-bit identical across all NB=1..16 with exact raw fallback for span>3 or scale==0 rows).",
+  "patch_sha256": "6941cbad0efc8c809bc9812c4a96f2ffc74e9bcfe4834fe07c80e2e38123c85c",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_moe.py": {
+      "before": "a56c67702a4036323825d1c8cae2610f58309fae56d511917d8a3607a6f22357",
+      "after": "c60099066ec40a84fc3944bff44a8f299e05add4870ad8110d4ba28297ab9fa8"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "20f4ed24022f48092814129b827a991dd46f3c4de310754ba95f985e8aa279a3",
+      "after": "7111d67cae6469cc8e356cbe8de0c4d206c01e251d848d548a775f4964e9c4b0"
+    }
+  },
+  "retained": [
+    "100% 0-bit identical routed MoE outputs across NB=1..16, 1-bit/2-bit/mixed scales, scale==0 subnormals, and span>3 raw fallback rows",
+    "Unmodified official proj.scales kept intact for prefill mx.gather_qmm; packed scales validated via source_ref identity",
+    "Opt-in via configure_mtp(..., pack_moe_scales=...) (default False) and mtp_lifecycle.DSPARK_PACK_MOE_SCALES"
+  ]
+}

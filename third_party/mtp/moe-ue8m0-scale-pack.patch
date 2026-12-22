@@ -1,0 +1,620 @@
+--- a/omlx/patches/deepseek_v41/decode_moe.py
++++ b/omlx/patches/deepseek_v41/decode_moe.py
+@@ -346,8 +346,117 @@
+                 a += wv[0] * x0.x; a += wv[1] * x0.y; a += wv[2] * x0.z; a += wv[3] * x0.w;
+                 a += wv[4] * x1.x; a += wv[5] * x1.y; a += wv[6] * x1.z; a += wv[7] * x1.w;
+                 acc[r][t] += (a * 16384.0f) * sc;
++            }
++        }
++    }
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        #pragma unroll
++        for (int t = 0; t < C; ++t) acc[r][t] = simd_sum(acc[r][t]);
++    }
++}
++// Stride-8 register-packed 1-bit / 2-bit UE8M0 variant of fp4_r4_nw1_c (0-bit identical!).
++// Every 4 lanes share one scale group (lg = lane >> 2 in 0..7); all K/256 scale deltas for
++// a row are preloaded into registers once before the k-loop (0 scale loads inside k-loop,
++// 0 branches when !HAS_RAW, exact raw fallback when HAS_RAW && row_flag).
++template <int K, int C, int BITS, bool HAS_RAW, typename W, typename P, typename S, typename X>
++inline void fp4_r4_nw1_c_s8(
++    W w, P ps, S s_raw, uint row0, X x, uint XS,
++    const thread int (&tok)[C], uint lane,
++    thread float (&acc)[4][C]
++) {
++    constexpr uint G = uint(K / 32);
++    constexpr uint STEPS = G / 8u;
++    static_assert(K % 256 == 0 && STEPS <= 23u && (BITS == 1 || BITS == 2),
++                  "Invalid stride-8 packed scale geometry");
++    const uint lg = lane >> 2;
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        #pragma unroll
++        for (int t = 0; t < C; ++t) acc[r][t] = 0.0f;
++    }
++    if constexpr (BITS == 1) {
++        uint s_bits[4], base_e[4];
++        bool is_raw[4];
++        #pragma unroll
++        for (int r = 0; r < 4; ++r) {
++            const uint pw = ps[size_t(row0 + uint(r)) * 8u + lg];
++            base_e[r] = pw >> 24;
++            is_raw[r] = HAS_RAW && ((pw & (1u << 23)) != 0u);
++            s_bits[r] = pw;
++        }
++        for (uint k = lane * 8u; k < uint(K); k += 256u) {
++            #pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const uint rr = row0 + uint(r);
++                const uint p = w[size_t(rr) * (K / 8) + (k >> 3)];
++                float sc;
++                if (HAS_RAW && is_raw[r]) {
++                    sc = e8m0(s_raw[size_t(rr) * G + (k >> 5)]);
++                } else {
++                    sc = as_type<float>((base_e[r] + (s_bits[r] & 1u)) << 23);
++                    s_bits[r] >>= 1;
++                }
++                float wv[8];
++                fp4_decode8(p, wv);
++                #pragma unroll
++                for (int t = 0; t < C; ++t) {
++                    const device float* xt = x + size_t(tok[t]) * XS + k;
++                    const float4 x0 = *reinterpret_cast<const device float4*>(xt);
++                    const float4 x1 = *reinterpret_cast<const device float4*>(xt + 4);
++                    float a = 0.0f;
++                    a += wv[0] * x0.x; a += wv[1] * x0.y; a += wv[2] * x0.z; a += wv[3] * x0.w;
++                    a += wv[4] * x1.x; a += wv[5] * x1.y; a += wv[6] * x1.z; a += wv[7] * x1.w;
++                    acc[r][t] += (a * 16384.0f) * sc;
++                }
++            }
++        }
++    } else {
++        ulong s_bits[4];
++        uint base_e[4];
++        bool is_raw[4];
++        #pragma unroll
++        for (int r = 0; r < 4; ++r) {
++            const uint rr = row0 + uint(r);
++            if constexpr (STEPS <= 11u) {
++                const uint pw = ps[size_t(rr) * 8u + lg];
++                base_e[r] = pw >> 24;
++                is_raw[r] = HAS_RAW && ((pw & (1u << 23)) != 0u);
++                s_bits[r] = ulong(pw);
++            } else {
++                const uint lo = ps[size_t(rr) * 16u + lg * 2u + 0u];
++                const uint hi = ps[size_t(rr) * 16u + lg * 2u + 1u];
++                base_e[r] = hi >> 24;
++                is_raw[r] = HAS_RAW && ((hi & (1u << 23)) != 0u);
++                s_bits[r] = ulong(lo) | (ulong(hi & 0x007FFFFFu) << 32);
+             }
+         }
++        for (uint k = lane * 8u; k < uint(K); k += 256u) {
++            #pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const uint rr = row0 + uint(r);
++                const uint p = w[size_t(rr) * (K / 8) + (k >> 3)];
++                float sc;
++                if (HAS_RAW && is_raw[r]) {
++                    sc = e8m0(s_raw[size_t(rr) * G + (k >> 5)]);
++                } else {
++                    sc = as_type<float>((base_e[r] + uint(s_bits[r] & 3ull)) << 23);
++                    s_bits[r] >>= 2;
++                }
++                float wv[8];
++                fp4_decode8(p, wv);
++                #pragma unroll
++                for (int t = 0; t < C; ++t) {
++                    const device float* xt = x + size_t(tok[t]) * XS + k;
++                    const float4 x0 = *reinterpret_cast<const device float4*>(xt);
++                    const float4 x1 = *reinterpret_cast<const device float4*>(xt + 4);
++                    float a = 0.0f;
++                    a += wv[0] * x0.x; a += wv[1] * x0.y; a += wv[2] * x0.z; a += wv[3] * x0.w;
++                    a += wv[4] * x1.x; a += wv[5] * x1.y; a += wv[6] * x1.z; a += wv[7] * x1.w;
++                    acc[r][t] += (a * 16384.0f) * sc;
++                }
++            }
++        }
+     }
+     #pragma unroll
+     for (int r = 0; r < 4; ++r) {
+@@ -1502,9 +1611,414 @@
+         source=_DOWN_DEDUP_ROUTED_C3_TMPL.replace("{RB_EXPR}", rb_e).replace("{G_EXPR}", g_e),
+         header=_HEADER)
+     return up_r, down_r
++
+ 
++_ANALYZE_UE8M0_SRC = r"""
++    // 256 threads = 8 simdgroups = 8 rows per TG -> counts rows exceeding 1-bit / 2-bit span.
++    const uint row = threadgroup_position_in_grid.x * 8u + simdgroup_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint total_rows = meta[0];
++    if (row >= total_rows) return;
++    constexpr uint G = uint(K / 32);
++    const device uchar* srow = scales + size_t(row) * G;
++    uint mn = 255u, mxv = 0u;
++    for (uint g = lane; g < G; g += 32u) {
++        const uint v = uint(srow[g]);
++        mn = min(mn, v);
++        mxv = max(mxv, v);
++    }
++    mn = simd_min(mn);
++    mxv = simd_max(mxv);
++    if (lane == 0u) {
++        const uint span = mxv - mn;
++        if (mn == 0u || span > 1u) {
++            atomic_fetch_add_explicit((device atomic_uint*)&counts[0], 1u, memory_order_relaxed);
++        }
++        if (mn == 0u || span > 3u) {
++            atomic_fetch_add_explicit((device atomic_uint*)&counts[1], 1u, memory_order_relaxed);
++        }
++    }
++"""
+ 
++_PACK_S8_SRC = r"""
++    // 256 threads = 8 simdgroups = 8 rows per TG -> packs stride-8 1-bit or 2-bit UE8M0 scales.
++    const uint row = threadgroup_position_in_grid.x * 8u + simdgroup_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint total_rows = meta[0];
++    if (row >= total_rows) return;
++    constexpr uint G = uint(K / 32);
++    constexpr uint STEPS = G / 8u;
++    const device uchar* srow = scales + size_t(row) * G;
++    uint mn = 255u, mxv = 0u;
++    for (uint g = lane; g < G; g += 32u) {
++        const uint v = uint(srow[g]);
++        mn = min(mn, v);
++        mxv = max(mxv, v);
++    }
++    mn = simd_min(mn);
++    mxv = simd_max(mxv);
++    const bool ok = (mn >= 1u) && ((mxv - mn) <= (BITS == 1 ? 1u : 3u));
++    if (lane < 8u) {
++        if constexpr (BITS == 1) {
++            uint w = (mn << 24) | (ok ? 0u : (1u << 23));
++            if (ok) {
++                for (uint st = 0u; st < STEPS; ++st) {
++                    const uint d = uint(srow[st * 8u + lane]) - mn;
++                    w |= (d & 1u) << st;
++                }
++            }
++            packed[size_t(row) * 8u + lane] = w;
++        } else if constexpr (STEPS <= 11u) {
++            uint w = (mn << 24) | (ok ? 0u : (1u << 23));
++            if (ok) {
++                for (uint st = 0u; st < STEPS; ++st) {
++                    const uint d = uint(srow[st * 8u + lane]) - mn;
++                    w |= (d & 3u) << (2u * st);
++                }
++            }
++            packed[size_t(row) * 8u + lane] = w;
++        } else {
++            uint lo = 0u;
++            uint hi = (mn << 24) | (ok ? 0u : (1u << 23));
++            if (ok) {
++                for (uint st = 0u; st < 16u && st < STEPS; ++st) {
++                    const uint d = uint(srow[st * 8u + lane]) - mn;
++                    lo |= (d & 3u) << (2u * st);
++                }
++                for (uint st = 16u; st < STEPS; ++st) {
++                    const uint d = uint(srow[st * 8u + lane]) - mn;
++                    hi |= (d & 3u) << (2u * (st - 16u));
++                }
++            }
++            packed[size_t(row) * 16u + lane * 2u + 0u] = lo;
++            packed[size_t(row) * 16u + lane * 2u + 1u] = hi;
++        }
++    }
++"""
++
++_UP_DEDUP_ROUTED_C3_S8_TMPL = r"""
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint rb = {RB_EXPR};
++    const int g = int({G_EXPR});
++    if (g == 0) {
++        const int nb = nbp[0];
++        for (int b = int(sg); b < nb; b += 8) {
++            float gate = float(g_raw[size_t(b) * INTER + rb * 32u + lane]);
++            float up = float(u_raw[size_t(b) * INTER + rb * 32u + lane]);
++            if (limit[0] > 0.0f) { up = clamp(up, -limit[0], limit[0]); gate = min(gate, limit[0]); }
++            const float v = float(bfloat16_t(gate / (1.0f + metal::precise::exp(-gate)) * up));
++            const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++            hqs[size_t(b) * INTER + rb * 32u + lane] = act_quant_value(v, s);
++        }
++    }
++    if (g >= grp_meta[0]) return;
++    threadgroup float tg_g[32][3], hblock[3][32];
++    const uint e = uint(grp_meta[1 + g * 5 + 0]);
++    const int cnt = grp_meta[1 + g * 5 + 1];
++    const uint row0 = rb * 32u + sg * 4u;
++    const size_t bw = size_t(e) * INTER * (DIM / 8), bs = size_t(e) * INTER * (DIM / 32);
++    constexpr uint PSTRIDE1 = (BITS1 == 1 || (DIM / 256) <= 11) ? 8u : 16u;
++    constexpr uint PSTRIDE3 = (BITS3 == 1 || (DIM / 256) <= 11) ? 8u : 16u;
++    const size_t bp1 = size_t(e) * INTER * PSTRIDE1;
++    const size_t bp3 = size_t(e) * INTER * PSTRIDE3;
++    switch (cnt) {
++    case 1: {
++        int sfs[1], tok[1];
++        sfs[0] = grp_meta[1 + g * 5 + 2]; tok[0] = sfs[0] / TOPK;
++        const float rw0 = out_w[sfs[0]];
++        float acc_g[4][1], acc_u[4][1];
++        fp4_r4_nw1_c_s8<DIM, 1, BITS1, HAS_RAW1>(w1 + bw, ps1 + bp1, s1p + (HAS_RAW1 ? bs : 0u), row0, xq, uint(DIM), tok, lane, acc_g);
++        fp4_r4_nw1_c_s8<DIM, 1, BITS3, HAS_RAW3>(w3 + bw, ps3 + bp3, s3p + (HAS_RAW3 ? bs : 0u), row0, xq, uint(DIM), tok, lane, acc_u);
++        if (lane < 4u) {
++            float gate = float(bfloat16_t(acc_g[lane][0])), up = float(bfloat16_t(acc_u[lane][0]));
++            if (limit[0] > 0.0f) { up = clamp(up, -limit[0], limit[0]); gate = min(gate, limit[0]); }
++            hblock[0][sg * 4u + lane] = float(bfloat16_t(rw0 * (gate / (1.0f + metal::precise::exp(-gate)) * up)));
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (sg == 0u) {
++            const float v = hblock[0][lane];
++            const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++            hq[size_t(sfs[0]) * INTER + rb * 32u + lane] = act_quant_value(v, s);
++        }
++        break;
++    }
++    case 2: {
++        int sfs[2], tok[2]; float rws[2];
++        #pragma unroll
++        for (int t = 0; t < 2; ++t) { sfs[t] = grp_meta[1 + g * 5 + 2 + t]; tok[t] = sfs[t] / TOPK; rws[t] = out_w[sfs[t]]; }
++        {
++            float acc[4][2];
++            fp4_r4_nw1_c_s8<DIM, 2, BITS1, HAS_RAW1>(w1 + bw, ps1 + bp1, s1p + (HAS_RAW1 ? bs : 0u), row0, xq, uint(DIM), tok, lane, acc);
++            if (lane < 4u) { tg_g[sg * 4u + lane][0] = acc[lane][0]; tg_g[sg * 4u + lane][1] = acc[lane][1]; }
++        }
++        {
++            float acc[4][2];
++            fp4_r4_nw1_c_s8<DIM, 2, BITS3, HAS_RAW3>(w3 + bw, ps3 + bp3, s3p + (HAS_RAW3 ? bs : 0u), row0, xq, uint(DIM), tok, lane, acc);
++            if (lane < 4u) {
++                #pragma unroll
++                for (int t = 0; t < 2; ++t) {
++                    float gate = float(bfloat16_t(tg_g[sg * 4u + lane][t])), up = float(bfloat16_t(acc[lane][t]));
++                    if (limit[0] > 0.0f) { up = clamp(up, -limit[0], limit[0]); gate = min(gate, limit[0]); }
++                    hblock[t][sg * 4u + lane] = float(bfloat16_t(rws[t] * (gate / (1.0f + metal::precise::exp(-gate)) * up)));
++                }
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (sg < 2u) {
++            const float v = hblock[sg][lane];
++            const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++            hq[size_t(sfs[sg]) * INTER + rb * 32u + lane] = act_quant_value(v, s);
++        }
++        break;
++    }
++    case 3: {
++        int sfs[3], tok[3]; float rws[3];
++        #pragma unroll
++        for (int t = 0; t < 3; ++t) { sfs[t] = grp_meta[1 + g * 5 + 2 + t]; tok[t] = sfs[t] / TOPK; rws[t] = out_w[sfs[t]]; }
++        {
++            float acc[4][3];
++            fp4_r4_nw1_c_s8<DIM, 3, BITS1, HAS_RAW1>(w1 + bw, ps1 + bp1, s1p + (HAS_RAW1 ? bs : 0u), row0, xq, uint(DIM), tok, lane, acc);
++            if (lane < 4u) {
++                #pragma unroll
++                for (int t = 0; t < 3; ++t) tg_g[sg * 4u + lane][t] = acc[lane][t];
++            }
++        }
++        {
++            float acc[4][3];
++            fp4_r4_nw1_c_s8<DIM, 3, BITS3, HAS_RAW3>(w3 + bw, ps3 + bp3, s3p + (HAS_RAW3 ? bs : 0u), row0, xq, uint(DIM), tok, lane, acc);
++            if (lane < 4u) {
++                #pragma unroll
++                for (int t = 0; t < 3; ++t) {
++                    float gate = float(bfloat16_t(tg_g[sg * 4u + lane][t])), up = float(bfloat16_t(acc[lane][t]));
++                    if (limit[0] > 0.0f) { up = clamp(up, -limit[0], limit[0]); gate = min(gate, limit[0]); }
++                    hblock[t][sg * 4u + lane] = float(bfloat16_t(rws[t] * (gate / (1.0f + metal::precise::exp(-gate)) * up)));
++                }
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (sg < 3u) {
++            const float v = hblock[sg][lane];
++            const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++            hq[size_t(sfs[sg]) * INTER + rb * 32u + lane] = act_quant_value(v, s);
++        }
++        break;
++    }
++    }
++"""
++
++_DOWN_DEDUP_ROUTED_C3_S8_TMPL = r"""
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint rb = {RB_EXPR};
++    const int g = int({G_EXPR});
++    if (g >= grp_meta[0]) return;
++    const uint e = uint(grp_meta[1 + g * 5 + 0]);
++    const int cnt = grp_meta[1 + g * 5 + 1];
++    const uint row0 = rb * 16u + sg * 4u;
++    const size_t bw = size_t(e) * DIM * (INTER / 8), bs = size_t(e) * DIM * (INTER / 32);
++    constexpr uint PSTRIDE2 = (BITS2 == 1 || (INTER / 256) <= 11) ? 8u : 16u;
++    const size_t bp2 = size_t(e) * DIM * PSTRIDE2;
++    switch (cnt) {
++    case 1: {
++        int sfs[1]; sfs[0] = grp_meta[1 + g * 5 + 2];
++        float acc[4][1];
++        fp4_r4_nw1_c_s8<INTER, 1, BITS2, HAS_RAW2>(w2 + bw, ps2 + bp2, s2p + (HAS_RAW2 ? bs : 0u), row0, hq, uint(INTER), sfs, lane, acc);
++        if (lane < 4u) routed_out[size_t(sfs[0]) * DIM + row0 + lane] = bfloat16_t(acc[lane][0]);
++        break;
++    }
++    case 2: {
++        int sfs[2]; sfs[0] = grp_meta[1 + g * 5 + 2]; sfs[1] = grp_meta[1 + g * 5 + 3];
++        float acc[4][2];
++        fp4_r4_nw1_c_s8<INTER, 2, BITS2, HAS_RAW2>(w2 + bw, ps2 + bp2, s2p + (HAS_RAW2 ? bs : 0u), row0, hq, uint(INTER), sfs, lane, acc);
++        if (lane < 4u) {
++            routed_out[size_t(sfs[0]) * DIM + row0 + lane] = bfloat16_t(acc[lane][0]);
++            routed_out[size_t(sfs[1]) * DIM + row0 + lane] = bfloat16_t(acc[lane][1]);
++        }
++        break;
++    }
++    case 3: {
++        int sfs[3]; sfs[0] = grp_meta[1 + g * 5 + 2]; sfs[1] = grp_meta[1 + g * 5 + 3]; sfs[2] = grp_meta[1 + g * 5 + 4];
++        float acc[4][3];
++        fp4_r4_nw1_c_s8<INTER, 3, BITS2, HAS_RAW2>(w2 + bw, ps2 + bp2, s2p + (HAS_RAW2 ? bs : 0u), row0, hq, uint(INTER), sfs, lane, acc);
++        if (lane < 4u) {
++            routed_out[size_t(sfs[0]) * DIM + row0 + lane] = bfloat16_t(acc[lane][0]);
++            routed_out[size_t(sfs[1]) * DIM + row0 + lane] = bfloat16_t(acc[lane][1]);
++            routed_out[size_t(sfs[2]) * DIM + row0 + lane] = bfloat16_t(acc[lane][2]);
++        }
++        break;
++    }
++    }
++"""
++
++
+ @cache
++def _analyze_ue8m0_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_analyze_ue8m0_scales",
++        input_names=["scales", "meta"],
++        output_names=["counts"],
++        source=_ANALYZE_UE8M0_SRC,
++    )
++
++
++@cache
++def _pack_ue8m0_kernel():
++    return mx.fast.metal_kernel(
++        name="v41_pack_ue8m0_s8",
++        input_names=["scales", "meta"],
++        output_names=["packed"],
++        source=_PACK_S8_SRC,
++    )
++
++
++@cache
++def _kernels_dedup_routed_s8_up(group_major):
++    rb_e = "threadgroup_position_in_grid.y" if group_major else "threadgroup_position_in_grid.x"
++    g_e = "threadgroup_position_in_grid.x" if group_major else "threadgroup_position_in_grid.y"
++    tag = "xy" if group_major else "rb"
++    return mx.fast.metal_kernel(
++        name=f"v41_decode_moe_up_dedup_routed_c3_s8_{tag}",
++        input_names=["limit", "xq", "w1", "ps1", "s1p", "w3", "ps3", "s3p",
++                     "grp_meta", "out_w", "g_raw", "u_raw", "nbp"],
++        output_names=["hq", "hqs"],
++        source=_UP_DEDUP_ROUTED_C3_S8_TMPL.replace("{RB_EXPR}", rb_e).replace("{G_EXPR}", g_e),
++        header=_HEADER,
++    )
++
++
++@cache
++def _kernels_dedup_routed_s8_down(group_major):
++    rb_e = "threadgroup_position_in_grid.y" if group_major else "threadgroup_position_in_grid.x"
++    g_e = "threadgroup_position_in_grid.x" if group_major else "threadgroup_position_in_grid.y"
++    tag = "xy" if group_major else "rb"
++    return mx.fast.metal_kernel(
++        name=f"v41_decode_moe_down_dedup_routed_c3_s8_{tag}",
++        input_names=["hq", "w2", "ps2", "s2p", "grp_meta"],
++        output_names=["routed_out"],
++        source=_DOWN_DEDUP_ROUTED_C3_S8_TMPL.replace("{RB_EXPR}", rb_e).replace("{G_EXPR}", g_e),
++        header=_HEADER,
++    )
++
++
++@cache
++def _dummy_u8():
++    a = mx.zeros((8,), mx.uint8)
++    mx.eval(a)
++    return a
++
++
++class PackedUE8M0Scales:
++    """Lossless 0-bit stride-8 1-bit / 2-bit UE8M0 scale representation for MXFP4 MoE."""
++
++    __slots__ = ("source_ref", "data", "bits", "has_raw", "raw_rows", "total_rows", "k_dim")
++
++    def __init__(self, source_ref, data, bits, has_raw, raw_rows, total_rows, k_dim):
++        self.source_ref = source_ref
++        self.data = data
++        self.bits = bits
++        self.has_raw = has_raw
++        self.raw_rows = raw_rows
++        self.total_rows = total_rows
++        self.k_dim = k_dim
++
++
++def pack_ue8m0_scales(scales, k_dim, *, force=False):
++    """Build stride-8 1-bit (32 B/row) or 2-bit (64 B/row for K=5120, 32 B/row for K=2304)
++    register-packed UE8M0 scales on GPU from unmodified ``scales`` [E, rows, K/32] uint8."""
++    if (
++        mx.default_device() != mx.gpu
++        or scales is None
++        or scales.dtype != mx.uint8
++        or scales.ndim != 3
++        or k_dim % 256 != 0
++    ):
++        return None
++    g_dim = k_dim // 32
++    steps = g_dim // 8
++    if scales.shape[-1] != g_dim or steps > 23:
++        return None
++    e_cnt, rows, _ = scales.shape
++    total_rows = e_cnt * rows
++    if total_rows <= 0:
++        return None
++    meta = mx.array([total_rows], mx.uint32)
++    grid_x = ((total_rows + 7) // 8) * 256
++    counts = _analyze_ue8m0_kernel()(
++        inputs=[scales, meta],
++        template=[("K", k_dim)],
++        grid=(grid_x, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(2,)],
++        output_dtypes=[mx.uint32],
++        init_value=0,
++    )[0]
++    mx.eval(counts)
++    gt1 = int(counts[0].item())
++    gt3 = int(counts[1].item())
++    if gt1 == 0:
++        bits, has_raw, raw_rows = 1, False, 0
++    elif gt3 == 0:
++        bits, has_raw, raw_rows = 2, False, 0
++    elif force or gt3 * 20 <= total_rows:
++        bits, has_raw, raw_rows = 2, True, gt3
++    else:
++        return None
++    words_per_row = 8 if (bits == 1 or steps <= 11) else 16
++    packed = _pack_ue8m0_kernel()(
++        inputs=[scales, meta],
++        template=[("K", k_dim), ("BITS", bits)],
++        grid=(grid_x, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(e_cnt, rows, words_per_row)],
++        output_dtypes=[mx.uint32],
++    )[0]
++    mx.eval(packed)
++    return PackedUE8M0Scales(scales, packed, bits, has_raw, raw_rows, total_rows, k_dim)
++
++
++def _get_packed_s8(proj):
++    cached = getattr(proj, "_ds41_s8_scales", None)
++    if cached is not None and cached.source_ref is getattr(proj, "scales", None):
++        return cached
++    return None
++
++
++def pack_moe_ue8m0_scales(target, *, force=False):
++    """Pack routed MXFP4 expert UE8M0 scales in memory on a MoE module or LanguageModel.
++
++    Never mutates ``proj.scales``; stores ``_ds41_s8_scales`` validated by identity against
++    ``proj.scales``. Returns count of packed projections.
++    """
++    packed_count = 0
++    moes = []
++    if hasattr(target, "experts"):
++        moes.append(target)
++    else:
++        for layer in getattr(target, "layers", ()):
++            if layer is None:
++                continue
++            ffn = getattr(layer, "ffn", None)
++            if ffn is not None and hasattr(ffn, "experts"):
++                moes.append(ffn)
++    for moe in moes:
++        experts = getattr(moe, "experts", None)
++        if experts is None:
++            continue
++        for name in ("w1", "w3", "w2"):
++            proj = getattr(experts, name, None)
++            if weight_format(proj) != MXFP4:
++                continue
++            if _get_packed_s8(proj) is not None:
++                packed_count += 1
++                continue
++            k_dim = proj.scales.shape[-1] * 32
++            res = pack_ue8m0_scales(proj.scales, k_dim, force=force)
++            if res is not None:
++                object.__setattr__(proj, "_ds41_s8_scales", res)
++                packed_count += 1
++    return packed_count
++
++
++@cache
+ def _kernels_dedup_shared(wide):
+     route_up_s = mx.fast.metal_kernel(
+         name="v41_decode_moe_route_up_s_dedup_mma16" if wide else "v41_decode_moe_route_up_s_dedup_mma",
+@@ -1528,6 +2042,7 @@
+     max_g = nb * topk
+     group_major = max_g >= 30
+     route_up_s, down_s = _kernels_dedup_shared(nb > 8)
++    ps1, ps3, ps2 = _get_packed_s8(e.w1), _get_packed_s8(e.w3), _get_packed_s8(e.w2)
+     up_r, down_r = _kernels_dedup_routed(group_major)
+     g_raw, u_raw, idx, w, grp_meta = route_up_s(
+         inputs=[scores, moe.gate.bias, _const((config.route_scale,)), xq,
+@@ -1536,19 +2051,41 @@
+         grid=((1 + 2 * (inter // 8)) * 128, 1, 1), threadgroup=(128, 1, 1),
+         output_shapes=[(nb * inter,), (nb * inter,), (max_g,), (max_g,), (1 + max_g * 5,)],
+         output_dtypes=[mx.bfloat16, mx.bfloat16, mx.int32, mx.float32, mx.int32])
+-    hq, hqs = up_r(
+-        inputs=[_const((config.swiglu_limit,)), xq, e.w1.weight, e.w1.scales, e.w3.weight, e.w3.scales,
+-                grp_meta, w, g_raw, u_raw, nbp],
+-        template=[("TOPK", topk), ("DIM", dim), ("INTER", inter)],
+-        grid=(max_g * 256, inter // 32, 1) if group_major else ((inter // 32) * 256, max_g, 1),
+-        threadgroup=(256, 1, 1),
+-        output_shapes=[(max_g * inter,), (nb * inter,)], output_dtypes=[mx.float32, mx.float32])
+-    routed_out = down_r(
+-        inputs=[hq, e.w2.weight, e.w2.scales, grp_meta],
+-        template=[("DIM", dim), ("INTER", inter)],
+-        grid=(max_g * 128, dim // 16, 1) if group_major else ((dim // 16) * 128, max_g, 1),
+-        threadgroup=(128, 1, 1),
+-        output_shapes=[(max_g * dim,)], output_dtypes=[mx.bfloat16])[0]
++    if ps1 is not None and ps3 is not None and ps1.k_dim == dim and ps3.k_dim == dim:
++        hq, hqs = _kernels_dedup_routed_s8_up(group_major)(
++            inputs=[_const((config.swiglu_limit,)), xq,
++                    e.w1.weight, ps1.data, e.w1.scales if ps1.has_raw else _dummy_u8(),
++                    e.w3.weight, ps3.data, e.w3.scales if ps3.has_raw else _dummy_u8(),
++                    grp_meta, w, g_raw, u_raw, nbp],
++            template=[("TOPK", topk), ("DIM", dim), ("INTER", inter),
++                      ("BITS1", ps1.bits), ("HAS_RAW1", ps1.has_raw),
++                      ("BITS3", ps3.bits), ("HAS_RAW3", ps3.has_raw)],
++            grid=(max_g * 256, inter // 32, 1) if group_major else ((inter // 32) * 256, max_g, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(max_g * inter,), (nb * inter,)], output_dtypes=[mx.float32, mx.float32])
++    else:
++        hq, hqs = up_r(
++            inputs=[_const((config.swiglu_limit,)), xq, e.w1.weight, e.w1.scales, e.w3.weight, e.w3.scales,
++                    grp_meta, w, g_raw, u_raw, nbp],
++            template=[("TOPK", topk), ("DIM", dim), ("INTER", inter)],
++            grid=(max_g * 256, inter // 32, 1) if group_major else ((inter // 32) * 256, max_g, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(max_g * inter,), (nb * inter,)], output_dtypes=[mx.float32, mx.float32])
++    if ps2 is not None and ps2.k_dim == inter:
++        routed_out = _kernels_dedup_routed_s8_down(group_major)(
++            inputs=[hq, e.w2.weight, ps2.data, e.w2.scales if ps2.has_raw else _dummy_u8(), grp_meta],
++            template=[("DIM", dim), ("INTER", inter),
++                      ("BITS2", ps2.bits), ("HAS_RAW2", ps2.has_raw)],
++            grid=(max_g * 128, dim // 16, 1) if group_major else ((dim // 16) * 128, max_g, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(max_g * dim,)], output_dtypes=[mx.bfloat16])[0]
++    else:
++        routed_out = down_r(
++            inputs=[hq, e.w2.weight, e.w2.scales, grp_meta],
++            template=[("DIM", dim), ("INTER", inter)],
++            grid=(max_g * 128, dim // 16, 1) if group_major else ((dim // 16) * 128, max_g, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(max_g * dim,)], output_dtypes=[mx.bfloat16])[0]
+     out = down_s(
+         inputs=[hqs, routed_out, s.w2.weight, s.w2.scales, nbp],
+         template=[("DIM", dim), ("INTER", inter), ("TOPK", topk)],
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -67,6 +67,7 @@
+         markov_tree=False,
+         tree_cost_curve=None,
+         draft_head_mode=None,
++        pack_moe_scales=False,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -122,6 +123,11 @@
+         )
+         if self._omlx_dspark_draft_head_mode is not None:
+             self._prepare_dspark_draft_head(self._omlx_dspark_draft_head_mode)
++        self._omlx_pack_moe_scales = bool(enabled and pack_moe_scales)
++        if self._omlx_pack_moe_scales:
++            from . import decode_moe
++
++            decode_moe.pack_moe_ue8m0_scales(self)
+ 
+     def _prepare_dspark_draft_head(self, mode):
+         from . import head

@@ -1,0 +1,1253 @@
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -418,11 +418,27 @@
+     return k8, p2
+ 
+ 
+-def project_argmax(x, weight):
+-    """Fused greedy argmax(project_logits(x, weight), axis=-1) -> int32 (0-bit identical)."""
++def project_argmax(x, weight, *, cert=None):
++    """Fused greedy argmax(project_logits(x, weight), axis=-1) -> int32 (0-bit identical).
++
++    When ``cert`` (from :func:`build_cert_int8_head`) is supplied and ``1 <= nq <= 16``,
++    uses Per-Row Symmetric INT8 Cauchy-Schwarz + Higham certified screening followed by
++    exact BF16 MMA survivor rescoring (~1.63x faster at [129280, 5120], 0-bit identical).
++    """
+     rows, width = weight.shape
+     nq = x.size // width
+     if (
++        cert is not None
++        and weight.dtype == mx.bfloat16
++        and x.shape[-1] == width
++        and 1 <= nq <= 16
++        and width % 64 == 0
++        and width >= 256
++        and rows >= 4096
++        and mx.default_device() != mx.cpu
++    ):
++        return cert_project_argmax(x, weight, cert)
++    if (
+         weight.dtype != mx.bfloat16
+         or x.shape[-1] != width
+         or not 1 <= nq <= 8
+@@ -448,14 +464,1068 @@
+     return p2(
+         inputs=[pv, pi],
+         template=[("NTG", ntg)],
++        grid=(256, nq, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[x.shape[:-1]],
++        output_dtypes=[mx.int32],
++    )[0]
++
++
++# =============================================================================
++# Per-Row Symmetric INT8 Certified Target LM Head (0-ULP bit-exact for nq=1..16)
++# + 4-bit Affine (gs=64) / Per-Row INT8 DSpark Drafter LM Head (TVD=0)
++# =============================================================================
++
++_CERT_INT8_HEADER = _BF16_MMA_HEADER + r"""
++inline float4 unpack_i8_4(uint raw) {
++    return float4(
++        float(int8_t(raw & 0xffu)),
++        float(int8_t((raw >> 8) & 0xffu)),
++        float(int8_t((raw >> 16) & 0xffu)),
++        float(int8_t((raw >> 24) & 0xffu))
++    );
++}
++
++inline void neumaier_add(thread float &sum, thread float &comp, float val) {
++    float t = sum + val;
++    if (fabs(sum) >= fabs(val)) comp += (sum - t) + val;
++    else comp += (val - t) + sum;
++    sum = t;
++}
++"""
++
++_CERT_INT8_BUILD_SRC = r"""
++    const uint row = threadgroup_position_in_grid.x;
++    if (row >= uint(N)) return;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const device bfloat16_t* wr = w + size_t(row) * K;
++    device int8_t* dst = w_i8 + size_t(row) * K;
++
++    threadgroup float sm_max[8];
++    threadgroup float sm_wn2[8];
++    threadgroup float sm_res2[8];
++    threadgroup float sm_scale;
++    threadgroup float sm_norm_mul;
++
++    float amax = 0.0f;
++    for (uint k = tid; k < uint(K); k += 256u) {
++        amax = fmax(amax, fabs(float(wr[k])));
++    }
++    amax = simd_max(amax);
++    if (lane == 0u) sm_max[sg] = amax;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u) {
++        float m = (lane < 8u) ? sm_max[lane] : 0.0f;
++        m = simd_max(m);
++        if (lane == 0u) {
++            const float sc = fmax(m, 1e-30f) / 127.0f;
++            sm_scale = sc;
++            sm_norm_mul = (m > 0.0f && m < 1e-15f) ? 1152921504606846976.0f : 1.0f;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const float sc = sm_scale;
++    const float inv_sc = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
++    const float nm = sm_norm_mul;
++    float wn2 = 0.0f, wn2_c = 0.0f;
++    float res2 = 0.0f, res2_c = 0.0f;
++    for (uint k = tid; k < uint(K); k += 256u) {
++        const float orig = float(wr[k]);
++        const float qf = clamp(rint(orig * inv_sc), -127.0f, 127.0f);
++        const int8_t qi = int8_t(int(qf));
++        dst[k] = qi;
++        const float deq = float(qi) * sc;
++        const float diff = (orig - deq) * nm;
++        const float on = orig * nm;
++        neumaier_add(wn2, wn2_c, on * on);
++        neumaier_add(res2, res2_c, diff * diff);
++    }
++    wn2 = simd_sum(wn2 + wn2_c);
++    res2 = simd_sum(res2 + res2_c);
++    if (lane == 0u) { sm_wn2[sg] = wn2; sm_res2[sg] = res2; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u) {
++        float tw = (lane < 8u) ? sm_wn2[lane] : 0.0f;
++        float tr = (lane < 8u) ? sm_res2[lane] : 0.0f;
++        tw = simd_sum(tw);
++        tr = simd_sum(tr);
++        if (lane == 0u) {
++            const float w_norm = sqrt(fmax(tw, 0.0f)) / nm;
++            const float res_norm = sqrt(fmax(tr, 0.0f)) / nm;
++            const float bnd = (res_norm * 1.005f + 2.0e-3f * w_norm) * 1.002f + 1e-30f;
++            row_scale[row] = sc;
++            row_bound[row] = isfinite(bnd) ? bnd : INFINITY;
++        }
++    }
++"""
++
++_CERT_XNORM_SRC = r"""
++    const uint q = threadgroup_position_in_grid.x;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const device float* xq = x + size_t(q) * K;
++    threadgroup float sm[8];
++    float s = 0.0f, c = 0.0f;
++    bool ok = true;
++    for (uint k = tid; k < uint(K); k += 256u) {
++        const float v = xq[k];
++        if (!isfinite(v)) ok = false;
++        neumaier_add(s, c, v * v);
++    }
++    s = simd_sum(s + c);
++    bool sg_ok = simd_all(ok);
++    if (lane == 0u) sm[sg] = sg_ok ? s : INFINITY;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u) {
++        float tv = (lane < 8u) ? sm[lane] : 0.0f;
++        tv = simd_sum(tv);
++        if (lane == 0u) {
++            x_norm[q] = isfinite(tv) ? (sqrt(fmax(tv, 0.0f)) * 1.0005f + 1e-30f) : INFINITY;
++        }
++    }
++"""
++
++_CERT_INT8_P1_BF16MMA8_SRC = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint tg_id = threadgroup_position_in_grid.x;
++    const uint r0 = tg_id * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++    const device int8_t* wrow = w_i8 + size_t(row_idx) * K;
++    const bool v0 = int(fn) < nb, v1 = int(fn + 1u) < nb;
++    const device bfloat16_t* x0 = x_bf + size_t(v0 ? fn : 0u) * K;
++    const device bfloat16_t* x1 = x_bf + size_t(v1 ? fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc;
++    simdgroup_matrix<bfloat16_t, 8, 8> a, b;
++    acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint2 wb = *reinterpret_cast<const device uint2*>(wrow + base + 4u * fn);
++        const bfloat16_t w0[4] = {
++            bfloat16_t(int8_t(wb.x & 0xffu)), bfloat16_t(int8_t((wb.x >> 8) & 0xffu)),
++            bfloat16_t(int8_t((wb.x >> 16) & 0xffu)), bfloat16_t(int8_t((wb.x >> 24) & 0xffu))
++        };
++        const bfloat16_t w1[4] = {
++            bfloat16_t(int8_t(wb.y & 0xffu)), bfloat16_t(int8_t((wb.y >> 8) & 0xffu)),
++            bfloat16_t(int8_t((wb.y >> 16) & 0xffu)), bfloat16_t(int8_t((wb.y >> 24) & 0xffu))
++        };
++        const uint2 raw_xa = v0 ? *reinterpret_cast<const device uint2*>(x0 + base + 4u * fm) : uint2(0u);
++        const uint2 raw_xb = v1 ? *reinterpret_cast<const device uint2*>(x1 + base + 4u * fm) : uint2(0u);
++        const bfloat16_t xa[4] = {
++            as_type<bfloat16_t>(ushort(raw_xa.x & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xa.x >> 16)),
++            as_type<bfloat16_t>(ushort(raw_xa.y & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xa.y >> 16))
++        };
++        const bfloat16_t xb[4] = {
++            as_type<bfloat16_t>(ushort(raw_xb.x & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xb.x >> 16)),
++            as_type<bfloat16_t>(ushort(raw_xb.y & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xb.y >> 16))
++        };
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = w0[j];
++            a.thread_elements()[1] = w1[j];
++            b.thread_elements()[0] = xa[j];
++            b.thread_elements()[1] = xb[j];
++            simdgroup_multiply_accumulate(acc, a, b, acc);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u) {
++        float bv0 = -INFINITY, bv1 = -INFINITY;
++        int bi0 = 0x7fffffff, bi1 = 0x7fffffff;
++        if (r_valid) {
++            const int cur_i = int(row_idx);
++            const float sc = row_scale[cur_i];
++            const float rb = row_bound[cur_i];
++            if (v0) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++                const float cv = s * sc;
++                coarse_ub[size_t(fn) * N + row_idx] = cv + x_norm[fn] * rb;
++                bv0 = cv; bi0 = cur_i;
++            }
++            if (v1) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++                const float cv = s * sc;
++                coarse_ub[size_t(fn + 1u) * N + row_idx] = cv + x_norm[fn + 1u] * rb;
++                bv1 = cv; bi1 = cur_i;
++            }
++        }
++        _v41_reduce_fm8(bv0, bi0);
++        _v41_reduce_fm8(bv1, bi1);
++        if (fm == 0u) {
++            if (v0) { part_val[size_t(fn) * uint(NTG) + tg_id] = bv0; part_idx[size_t(fn) * uint(NTG) + tg_id] = bi0; }
++            if (v1) { part_val[size_t(fn + 1u) * uint(NTG) + tg_id] = bv1; part_idx[size_t(fn + 1u) * uint(NTG) + tg_id] = bi1; }
++        }
++    }
++"""
++
++_CERT_INT8_P1_FP32MMA8_SRC = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint tg_id = threadgroup_position_in_grid.x;
++    const uint r0 = tg_id * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++    const device int8_t* wrow = w_i8 + size_t(row_idx) * K;
++    const bool v0 = int(fn) < nb, v1 = int(fn + 1u) < nb;
++    const device float* x0 = x + size_t(v0 ? fn : 0u) * K;
++    const device float* x1 = x + size_t(v1 ? fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc, a, b;
++    acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint2 wb = *reinterpret_cast<const device uint2*>(wrow + base + 4u * fn);
++        const float4 w0 = unpack_i8_4(wb.x);
++        const float4 w1 = unpack_i8_4(wb.y);
++        const float4 xa = select(float4(0.0f), *reinterpret_cast<const device float4*>(x0 + base + 4u * fm), v0);
++        const float4 xb = select(float4(0.0f), *reinterpret_cast<const device float4*>(x1 + base + 4u * fm), v1);
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = w0[j];
++            a.thread_elements()[1] = w1[j];
++            b.thread_elements()[0] = xa[j];
++            b.thread_elements()[1] = xb[j];
++            simdgroup_multiply_accumulate(acc, a, b, acc);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u) {
++        float bv0 = -INFINITY, bv1 = -INFINITY;
++        int bi0 = 0x7fffffff, bi1 = 0x7fffffff;
++        if (r_valid) {
++            const int cur_i = int(row_idx);
++            const float sc = row_scale[cur_i];
++            const float rb = row_bound[cur_i];
++            if (v0) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++                const float cv = s * sc;
++                coarse_ub[size_t(fn) * N + row_idx] = cv + x_norm[fn] * rb;
++                bv0 = cv; bi0 = cur_i;
++            }
++            if (v1) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++                const float cv = s * sc;
++                coarse_ub[size_t(fn + 1u) * N + row_idx] = cv + x_norm[fn + 1u] * rb;
++                bv1 = cv; bi1 = cur_i;
++            }
++        }
++        _v41_reduce_fm8(bv0, bi0);
++        _v41_reduce_fm8(bv1, bi1);
++        if (fm == 0u) {
++            if (v0) { part_val[size_t(fn) * uint(NTG) + tg_id] = bv0; part_idx[size_t(fn) * uint(NTG) + tg_id] = bi0; }
++            if (v1) { part_val[size_t(fn + 1u) * uint(NTG) + tg_id] = bv1; part_idx[size_t(fn + 1u) * uint(NTG) + tg_id] = bi1; }
++        }
++    }
++"""
++
++_CERT_INT8_P1_BF16MMA16_SRC = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint tg_id = threadgroup_position_in_grid.x;
++    const uint r0 = tg_id * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++    const device int8_t* wrow = w_i8 + size_t(row_idx) * K;
++    const device bfloat16_t* x0a = x_bf + size_t(fn) * K;
++    const device bfloat16_t* x0b = x_bf + size_t(fn + 1u) * K;
++    const bool v10 = int(8u + fn) < nb, v11 = int(8u + fn + 1u) < nb;
++    const device bfloat16_t* x1a = x_bf + size_t(v10 ? 8u + fn : 0u) * K;
++    const device bfloat16_t* x1b = x_bf + size_t(v11 ? 8u + fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc0, acc1;
++    simdgroup_matrix<bfloat16_t, 8, 8> a, b0, b1;
++    acc0.thread_elements()[0] = 0.0f; acc0.thread_elements()[1] = 0.0f;
++    acc1.thread_elements()[0] = 0.0f; acc1.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint2 wb = *reinterpret_cast<const device uint2*>(wrow + base + 4u * fn);
++        const bfloat16_t w0[4] = {
++            bfloat16_t(int8_t(wb.x & 0xffu)), bfloat16_t(int8_t((wb.x >> 8) & 0xffu)),
++            bfloat16_t(int8_t((wb.x >> 16) & 0xffu)), bfloat16_t(int8_t((wb.x >> 24) & 0xffu))
++        };
++        const bfloat16_t w1[4] = {
++            bfloat16_t(int8_t(wb.y & 0xffu)), bfloat16_t(int8_t((wb.y >> 8) & 0xffu)),
++            bfloat16_t(int8_t((wb.y >> 16) & 0xffu)), bfloat16_t(int8_t((wb.y >> 24) & 0xffu))
++        };
++        const uint2 r0a = *reinterpret_cast<const device uint2*>(x0a + base + 4u * fm);
++        const uint2 r0b = *reinterpret_cast<const device uint2*>(x0b + base + 4u * fm);
++        const uint2 r1a = v10 ? *reinterpret_cast<const device uint2*>(x1a + base + 4u * fm) : uint2(0u);
++        const uint2 r1b = v11 ? *reinterpret_cast<const device uint2*>(x1b + base + 4u * fm) : uint2(0u);
++        const bfloat16_t xa0[4] = {as_type<bfloat16_t>(ushort(r0a.x & 0xffffu)), as_type<bfloat16_t>(ushort(r0a.x >> 16)), as_type<bfloat16_t>(ushort(r0a.y & 0xffffu)), as_type<bfloat16_t>(ushort(r0a.y >> 16))};
++        const bfloat16_t xb0[4] = {as_type<bfloat16_t>(ushort(r0b.x & 0xffffu)), as_type<bfloat16_t>(ushort(r0b.x >> 16)), as_type<bfloat16_t>(ushort(r0b.y & 0xffffu)), as_type<bfloat16_t>(ushort(r0b.y >> 16))};
++        const bfloat16_t xa1[4] = {as_type<bfloat16_t>(ushort(r1a.x & 0xffffu)), as_type<bfloat16_t>(ushort(r1a.x >> 16)), as_type<bfloat16_t>(ushort(r1a.y & 0xffffu)), as_type<bfloat16_t>(ushort(r1a.y >> 16))};
++        const bfloat16_t xb1[4] = {as_type<bfloat16_t>(ushort(r1b.x & 0xffffu)), as_type<bfloat16_t>(ushort(r1b.x >> 16)), as_type<bfloat16_t>(ushort(r1b.y & 0xffffu)), as_type<bfloat16_t>(ushort(r1b.y >> 16))};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = w0[j]; a.thread_elements()[1] = w1[j];
++            b0.thread_elements()[0] = xa0[j]; b0.thread_elements()[1] = xb0[j];
++            b1.thread_elements()[0] = xa1[j]; b1.thread_elements()[1] = xb1[j];
++            simdgroup_multiply_accumulate(acc0, a, b0, acc0);
++            simdgroup_multiply_accumulate(acc1, a, b1, acc1);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc0.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc0.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u) {
++        float bv0 = -INFINITY, bv1 = -INFINITY;
++        int bi0 = 0x7fffffff, bi1 = 0x7fffffff;
++        if (r_valid) {
++            const int cur_i = int(row_idx);
++            const float sc = row_scale[cur_i];
++            const float rb = row_bound[cur_i];
++            float s0 = 0.0f, s1 = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) {
++                s0 += red[q * 64u + fm * 8u + fn];
++                s1 += red[q * 64u + fm * 8u + fn + 1u];
++            }
++            const float c0 = s0 * sc, c1 = s1 * sc;
++            coarse_ub[size_t(fn) * N + row_idx] = c0 + x_norm[fn] * rb;
++            coarse_ub[size_t(fn + 1u) * N + row_idx] = c1 + x_norm[fn + 1u] * rb;
++            bv0 = c0; bi0 = cur_i; bv1 = c1; bi1 = cur_i;
++        }
++        _v41_reduce_fm8(bv0, bi0);
++        _v41_reduce_fm8(bv1, bi1);
++        if (fm == 0u) {
++            part_val[size_t(fn) * uint(NTG) + tg_id] = bv0; part_idx[size_t(fn) * uint(NTG) + tg_id] = bi0;
++            part_val[size_t(fn + 1u) * uint(NTG) + tg_id] = bv1; part_idx[size_t(fn + 1u) * uint(NTG) + tg_id] = bi1;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    red[ks * 64u + fm * 8u + fn] = acc1.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc1.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u) {
++        float bv0 = -INFINITY, bv1 = -INFINITY;
++        int bi0 = 0x7fffffff, bi1 = 0x7fffffff;
++        if (r_valid) {
++            const int cur_i = int(row_idx);
++            const float sc = row_scale[cur_i];
++            const float rb = row_bound[cur_i];
++            if (v10) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++                const float cv = s * sc;
++                coarse_ub[size_t(8u + fn) * N + row_idx] = cv + x_norm[8u + fn] * rb;
++                bv0 = cv; bi0 = cur_i;
++            }
++            if (v11) {
++                float s = 0.0f;
++                for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++                const float cv = s * sc;
++                coarse_ub[size_t(8u + fn + 1u) * N + row_idx] = cv + x_norm[8u + fn + 1u] * rb;
++                bv1 = cv; bi1 = cur_i;
++            }
++        }
++        _v41_reduce_fm8(bv0, bi0);
++        _v41_reduce_fm8(bv1, bi1);
++        if (fm == 0u) {
++            if (v10) { part_val[size_t(8u + fn) * uint(NTG) + tg_id] = bv0; part_idx[size_t(8u + fn) * uint(NTG) + tg_id] = bi0; }
++            if (v11) { part_val[size_t(8u + fn + 1u) * uint(NTG) + tg_id] = bv1; part_idx[size_t(8u + fn + 1u) * uint(NTG) + tg_id] = bi1; }
++        }
++    }
++"""
++
++_CERT_SEED_RESCORE_SRC = r"""
++    const uint q = threadgroup_position_in_grid.y;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    threadgroup float sg_val[8];
++    threadgroup int sg_idx[8];
++    threadgroup int sm_seed;
++    threadgroup float red[KS * 64];
++
++    const size_t base = size_t(q) * uint(NTG);
++    float v = -INFINITY;
++    int ix = 0x7fffffff;
++    for (uint i = tid; i < uint(NTG); i += 256u) {
++        const float cv = part_val[base + i];
++        const int ci = part_idx[base + i];
++        if (cv > v || (cv == v && ci < ix)) { v = cv; ix = ci; }
++    }
++    for (uint off = 16u; off > 0u; off >>= 1) {
++        const float ov = simd_shuffle_xor(v, off);
++        const int oi = simd_shuffle_xor(ix, off);
++        if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
++    }
++    if (lane == 0u) { sg_val[sg] = v; sg_idx[sg] = ix; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u) {
++        float tv = (lane < 8u) ? sg_val[lane] : -INFINITY;
++        int ti = (lane < 8u) ? sg_idx[lane] : 0x7fffffff;
++        for (uint off = 4u; off > 0u; off >>= 1) {
++            const float ov = simd_shuffle_xor(tv, off);
++            const int oi = simd_shuffle_xor(ti, off);
++            if (ov > tv || (ov == tv && oi < ti)) { tv = ov; ti = oi; }
++        }
++        if (lane == 0u) sm_seed = (ti < N && ti >= 0) ? ti : 0;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (sg < uint(KS)) {
++        const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++        const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++        const device bfloat16_t* wrow = w_bf16 + size_t(sm_seed) * K;
++        const device float* xq = x + size_t(q) * K;
++        simdgroup_matrix<float, 8, 8> acc, a, b;
++        acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++        constexpr uint BLOCKS = K / 32;
++        constexpr uint BPS = BLOCKS / KS;
++        for (uint blk = sg * BPS; blk < (sg + 1u) * BPS; ++blk) {
++            const uint kbase = blk * 32u;
++            const uint4 wb = *reinterpret_cast<const device uint4*>(wrow + kbase + 4u * fn);
++            const float4 w0 = unpack_bf16_4(wb.xy);
++            const float4 w1 = unpack_bf16_4(wb.zw);
++            const float4 xa = *reinterpret_cast<const device float4*>(xq + kbase + 4u * fm);
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                a.thread_elements()[0] = w0[j];
++                a.thread_elements()[1] = w1[j];
++                b.thread_elements()[0] = xa[j];
++                b.thread_elements()[1] = xa[j];
++                simdgroup_multiply_accumulate(acc, a, b, acc);
++            }
++        }
++        red[sg * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) {
++        float exact = 0.0f;
++        for (uint k = 0u; k < uint(KS); ++k) exact += red[k * 64u + 0u];
++        seed_val[q] = (isfinite(x_norm[q]) && isfinite(exact)) ? exact : -INFINITY;
++        seed_idx[q] = sm_seed;
++    }
++"""
++
++_CERT_FILTER_SRC = r"""
++    const uint q = threadgroup_position_in_grid.y;
++    const uint gid = thread_position_in_grid.x;
++    const float thr = seed_val[q];
++    if (!isfinite(thr)) {
++        if (gid == 0u) {
++            atomic_store_explicit(
++                reinterpret_cast<device atomic_uint*>(surv_cnt + q),
++                uint(MAX_SURV + 1),
++                memory_order_relaxed);
++        }
++        return;
++    }
++    const size_t base = size_t(q) * N;
++    const uint r0 = gid * 4u;
++    if (r0 >= uint(N)) return;
++    uint hits[4];
++    uint nh = 0u;
++    for (uint j = 0u; j < 4u; ++j) {
++        const uint r = r0 + j;
++        if (r < uint(N)) {
++            const float ub = coarse_ub[base + r];
++            if (!(ub < thr)) hits[nh++] = r;
++        }
++    }
++    if (nh > 0u) {
++        const uint pos = atomic_fetch_add_explicit(
++            reinterpret_cast<device atomic_uint*>(surv_cnt + q), nh, memory_order_relaxed);
++        for (uint j = 0u; j < nh; ++j) {
++            if (pos + j < uint(MAX_SURV)) {
++                surv_ids[size_t(q) * uint(MAX_SURV) + pos + j] = int(hits[j]);
++            }
++        }
++    }
++"""
++
++_CERT_RESCORE_P1_SRC = r"""
++    const uint g = threadgroup_position_in_grid.x;
++    const uint q = threadgroup_position_in_grid.y;
++    const uint lane = thread_index_in_simdgroup;
++    const uint ks = simdgroup_index_in_threadgroup;
++    const uint cnt = surv_cnt[q];
++    const bool overflow = (cnt > uint(MAX_SURV));
++    const uint total = overflow ? uint(N) : cnt;
++
++    if (g >= total) {
++        if (ks == 0u && lane == 0u) {
++            res_val[size_t(q) * uint(G_RESCORE) + g] = -INFINITY;
++            res_idx[size_t(q) * uint(G_RESCORE) + g] = 0x7fffffff;
++        }
++        return;
++    }
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const device float* xq = x + size_t(q) * K;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    threadgroup float red[KS];
++
++    float bv = -INFINITY;
++    int bi = 0x7fffffff;
++
++    for (uint s = g; s < total; s += uint(G_RESCORE)) {
++        const int row_idx = overflow ? int(s) : surv_ids[size_t(q) * uint(MAX_SURV) + s];
++        const device bfloat16_t* wrow = w_bf16 + size_t(row_idx) * K;
++        simdgroup_matrix<float, 8, 8> acc, a, b;
++        acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++        for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++            const uint kbase = blk * 32u;
++            const uint4 wb = *reinterpret_cast<const device uint4*>(wrow + kbase + 4u * fn);
++            const float4 w0 = unpack_bf16_4(wb.xy);
++            const float4 w1 = unpack_bf16_4(wb.zw);
++            const float4 xa = *reinterpret_cast<const device float4*>(xq + kbase + 4u * fm);
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                a.thread_elements()[0] = w0[j];
++                a.thread_elements()[1] = w1[j];
++                b.thread_elements()[0] = xa[j];
++                b.thread_elements()[1] = xa[j];
++                simdgroup_multiply_accumulate(acc, a, b, acc);
++            }
++        }
++        if (fm == 0u && fn == 0u) red[ks] = acc.thread_elements()[0];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (ks == 0u && lane == 0u) {
++            float exact = 0.0f;
++            for (uint k = 0u; k < uint(KS); ++k) exact += red[k];
++            if (exact > bv || (exact == bv && row_idx < bi)) {
++                bv = exact;
++                bi = row_idx;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (ks == 0u && lane == 0u) {
++        res_val[size_t(q) * uint(G_RESCORE) + g] = bv;
++        res_idx[size_t(q) * uint(G_RESCORE) + g] = bi;
++    }
++"""
++
++_CERT_RESCORE_P2_SRC = r"""
++    const uint q = threadgroup_position_in_grid.y;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint tid = thread_index_in_threadgroup;
++    threadgroup float sg_v[2];
++    threadgroup int sg_i[2];
++    float v = (tid < uint(G_RESCORE)) ? res_val[size_t(q) * uint(G_RESCORE) + tid] : -INFINITY;
++    int ix = (tid < uint(G_RESCORE)) ? res_idx[size_t(q) * uint(G_RESCORE) + tid] : 0x7fffffff;
++    for (uint off = 16u; off > 0u; off >>= 1) {
++        const float ov = simd_shuffle_xor(v, off);
++        const int oi = simd_shuffle_xor(ix, off);
++        if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
++    }
++    if (lane == 0u) { sg_v[sg] = v; sg_i[sg] = ix; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) {
++        float tv = sg_v[0]; int ti = sg_i[0];
++        if (sg_v[1] > tv || (sg_v[1] == tv && sg_i[1] < ti)) { tv = sg_v[1]; ti = sg_i[1]; }
++        out_tok[q] = ti;
++    }
++"""
++
++# 4-bit affine (group_size=64) BF16->FP32 MMA drafter LM head (372 MB at [129280, 5120], ~2.38x faster)
++_Q4_DRAFT_MMA8_SRC = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++
++    const device uint* wrow = w_q4 + size_t(row_idx) * (K / 8);
++    const device bfloat16_t* sc_row = scales + size_t(row_idx) * (K / 64);
++    const device bfloat16_t* bi_row = biases + size_t(row_idx) * (K / 64);
++    const bool v0 = int(fn) < nb, v1 = int(fn + 1u) < nb;
++    const device bfloat16_t* x0 = x_bf + size_t(v0 ? fn : 0u) * K;
++    const device bfloat16_t* x1 = x_bf + size_t(v1 ? fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc;
++    simdgroup_matrix<bfloat16_t, 8, 8> a, b;
++    acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    const uint w_off = fn >> 1;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint g = blk >> 1;
++        const uint pk = wrow[blk * 4u + w_off];
++        const float sc = float(sc_row[g]);
++        const float bi = float(bi_row[g]);
++        const float4 w0 = float4(pk & 15u, (pk >> 4) & 15u, (pk >> 8) & 15u, (pk >> 12) & 15u) * sc + bi;
++        const float4 w1 = float4((pk >> 16) & 15u, (pk >> 20) & 15u, (pk >> 24) & 15u, (pk >> 28) & 15u) * sc + bi;
++        const uint2 raw_xa = v0 ? *reinterpret_cast<const device uint2*>(x0 + base + 4u * fm) : uint2(0u);
++        const uint2 raw_xb = v1 ? *reinterpret_cast<const device uint2*>(x1 + base + 4u * fm) : uint2(0u);
++        const bfloat16_t xa[4] = {as_type<bfloat16_t>(ushort(raw_xa.x & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xa.x >> 16)), as_type<bfloat16_t>(ushort(raw_xa.y & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xa.y >> 16))};
++        const bfloat16_t xb[4] = {as_type<bfloat16_t>(ushort(raw_xb.x & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xb.x >> 16)), as_type<bfloat16_t>(ushort(raw_xb.y & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xb.y >> 16))};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = bfloat16_t(w0[j]);
++            a.thread_elements()[1] = bfloat16_t(w1[j]);
++            b.thread_elements()[0] = xa[j];
++            b.thread_elements()[1] = xb[j];
++            simdgroup_multiply_accumulate(acc, a, b, acc);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        if (v0) {
++            float s = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++            y[size_t(fn) * N + row_idx] = s;
++        }
++        if (v1) {
++            float s = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++            y[size_t(fn + 1u) * N + row_idx] = s;
++        }
++    }
++"""
++
++_Q4_DRAFT_MMA16_SRC = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++
++    const device uint* wrow = w_q4 + size_t(row_idx) * (K / 8);
++    const device bfloat16_t* sc_row = scales + size_t(row_idx) * (K / 64);
++    const device bfloat16_t* bi_row = biases + size_t(row_idx) * (K / 64);
++    const device bfloat16_t* x0a = x_bf + size_t(fn) * K;
++    const device bfloat16_t* x0b = x_bf + size_t(fn + 1u) * K;
++    const bool v10 = int(8u + fn) < nb, v11 = int(8u + fn + 1u) < nb;
++    const device bfloat16_t* x1a = x_bf + size_t(v10 ? 8u + fn : 0u) * K;
++    const device bfloat16_t* x1b = x_bf + size_t(v11 ? 8u + fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc0, acc1;
++    simdgroup_matrix<bfloat16_t, 8, 8> a, b0, b1;
++    acc0.thread_elements()[0] = 0.0f; acc0.thread_elements()[1] = 0.0f;
++    acc1.thread_elements()[0] = 0.0f; acc1.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    const uint w_off = fn >> 1;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint g = blk >> 1;
++        const uint pk = wrow[blk * 4u + w_off];
++        const float sc = float(sc_row[g]);
++        const float bi = float(bi_row[g]);
++        const float4 w0 = float4(pk & 15u, (pk >> 4) & 15u, (pk >> 8) & 15u, (pk >> 12) & 15u) * sc + bi;
++        const float4 w1 = float4((pk >> 16) & 15u, (pk >> 20) & 15u, (pk >> 24) & 15u, (pk >> 28) & 15u) * sc + bi;
++        const uint2 r0a = *reinterpret_cast<const device uint2*>(x0a + base + 4u * fm);
++        const uint2 r0b = *reinterpret_cast<const device uint2*>(x0b + base + 4u * fm);
++        const uint2 r1a = v10 ? *reinterpret_cast<const device uint2*>(x1a + base + 4u * fm) : uint2(0u);
++        const uint2 r1b = v11 ? *reinterpret_cast<const device uint2*>(x1b + base + 4u * fm) : uint2(0u);
++        const bfloat16_t xa0[4] = {as_type<bfloat16_t>(ushort(r0a.x & 0xffffu)), as_type<bfloat16_t>(ushort(r0a.x >> 16)), as_type<bfloat16_t>(ushort(r0a.y & 0xffffu)), as_type<bfloat16_t>(ushort(r0a.y >> 16))};
++        const bfloat16_t xb0[4] = {as_type<bfloat16_t>(ushort(r0b.x & 0xffffu)), as_type<bfloat16_t>(ushort(r0b.x >> 16)), as_type<bfloat16_t>(ushort(r0b.y & 0xffffu)), as_type<bfloat16_t>(ushort(r0b.y >> 16))};
++        const bfloat16_t xa1[4] = {as_type<bfloat16_t>(ushort(r1a.x & 0xffffu)), as_type<bfloat16_t>(ushort(r1a.x >> 16)), as_type<bfloat16_t>(ushort(r1a.y & 0xffffu)), as_type<bfloat16_t>(ushort(r1a.y >> 16))};
++        const bfloat16_t xb1[4] = {as_type<bfloat16_t>(ushort(r1b.x & 0xffffu)), as_type<bfloat16_t>(ushort(r1b.x >> 16)), as_type<bfloat16_t>(ushort(r1b.y & 0xffffu)), as_type<bfloat16_t>(ushort(r1b.y >> 16))};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = bfloat16_t(w0[j]); a.thread_elements()[1] = bfloat16_t(w1[j]);
++            b0.thread_elements()[0] = xa0[j]; b0.thread_elements()[1] = xb0[j];
++            b1.thread_elements()[0] = xa1[j]; b1.thread_elements()[1] = xb1[j];
++            simdgroup_multiply_accumulate(acc0, a, b0, acc0);
++            simdgroup_multiply_accumulate(acc1, a, b1, acc1);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc0.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc0.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        float s0 = 0.0f, s1 = 0.0f;
++        for (uint q = 0u; q < uint(KS); ++q) {
++            s0 += red[q * 64u + fm * 8u + fn];
++            s1 += red[q * 64u + fm * 8u + fn + 1u];
++        }
++        y[size_t(fn) * N + row_idx] = s0;
++        y[size_t(fn + 1u) * N + row_idx] = s1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    red[ks * 64u + fm * 8u + fn] = acc1.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc1.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        if (v10) {
++            float s = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++            y[size_t(8u + fn) * N + row_idx] = s;
++        }
++        if (v11) {
++            float s = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++            y[size_t(8u + fn + 1u) * N + row_idx] = s;
++        }
++    }
++"""
++
++_INT8_DRAFT_MMA8_SRC = r"""
++    const uint lane = thread_index_in_simdgroup, ks = simdgroup_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    if (r0 >= uint(N)) return;
++    const int nb = nbp[0];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    const bool r_valid = (r0 + fm) < uint(N);
++    const uint row_idx = r_valid ? (r0 + fm) : 0u;
++    const device int8_t* wrow = w_i8 + size_t(row_idx) * K;
++    const bool v0 = int(fn) < nb, v1 = int(fn + 1u) < nb;
++    const device bfloat16_t* x0 = x_bf + size_t(v0 ? fn : 0u) * K;
++    const device bfloat16_t* x1 = x_bf + size_t(v1 ? fn + 1u : 0u) * K;
++
++    simdgroup_matrix<float, 8, 8> acc;
++    simdgroup_matrix<bfloat16_t, 8, 8> a, b;
++    acc.thread_elements()[0] = 0.0f; acc.thread_elements()[1] = 0.0f;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / KS;
++    for (uint blk = ks * BPS; blk < (ks + 1u) * BPS; ++blk) {
++        const uint base = blk * 32u;
++        const uint2 wb = *reinterpret_cast<const device uint2*>(wrow + base + 4u * fn);
++        const bfloat16_t w0[4] = {bfloat16_t(int8_t(wb.x & 0xffu)), bfloat16_t(int8_t((wb.x >> 8) & 0xffu)), bfloat16_t(int8_t((wb.x >> 16) & 0xffu)), bfloat16_t(int8_t((wb.x >> 24) & 0xffu))};
++        const bfloat16_t w1[4] = {bfloat16_t(int8_t(wb.y & 0xffu)), bfloat16_t(int8_t((wb.y >> 8) & 0xffu)), bfloat16_t(int8_t((wb.y >> 16) & 0xffu)), bfloat16_t(int8_t((wb.y >> 24) & 0xffu))};
++        const uint2 raw_xa = v0 ? *reinterpret_cast<const device uint2*>(x0 + base + 4u * fm) : uint2(0u);
++        const uint2 raw_xb = v1 ? *reinterpret_cast<const device uint2*>(x1 + base + 4u * fm) : uint2(0u);
++        const bfloat16_t xa[4] = {as_type<bfloat16_t>(ushort(raw_xa.x & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xa.x >> 16)), as_type<bfloat16_t>(ushort(raw_xa.y & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xa.y >> 16))};
++        const bfloat16_t xb[4] = {as_type<bfloat16_t>(ushort(raw_xb.x & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xb.x >> 16)), as_type<bfloat16_t>(ushort(raw_xb.y & 0xffffu)), as_type<bfloat16_t>(ushort(raw_xb.y >> 16))};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            a.thread_elements()[0] = w0[j]; a.thread_elements()[1] = w1[j];
++            b.thread_elements()[0] = xa[j]; b.thread_elements()[1] = xb[j];
++            simdgroup_multiply_accumulate(acc, a, b, acc);
++        }
++    }
++    threadgroup float red[KS * 64];
++    red[ks * 64u + fm * 8u + fn] = acc.thread_elements()[0];
++    red[ks * 64u + fm * 8u + fn + 1u] = acc.thread_elements()[1];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (ks == 0u && r_valid) {
++        const float sc = row_scale[row_idx];
++        if (v0) {
++            float s = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn];
++            y[size_t(fn) * N + row_idx] = s * sc;
++        }
++        if (v1) {
++            float s = 0.0f;
++            for (uint q = 0u; q < uint(KS); ++q) s += red[q * 64u + fm * 8u + fn + 1u];
++            y[size_t(fn + 1u) * N + row_idx] = s * sc;
++        }
++    }
++"""
++
++
++@cache
++def _cert_int8_kernels():
++    k_build = mx.fast.metal_kernel(
++        name="v41_cert_int8_build",
++        input_names=["w"],
++        output_names=["w_i8", "row_scale", "row_bound"],
++        source=_CERT_INT8_BUILD_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_xnorm = mx.fast.metal_kernel(
++        name="v41_cert_int8_xnorm",
++        input_names=["x"],
++        output_names=["x_norm"],
++        source=_CERT_XNORM_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_p1_bf8 = mx.fast.metal_kernel(
++        name="v41_cert_int8_p1_bf16mma8",
++        input_names=["x_bf", "x_norm", "w_i8", "row_scale", "row_bound", "nbp"],
++        output_names=["coarse_ub", "part_val", "part_idx"],
++        source=_CERT_INT8_P1_BF16MMA8_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_p1_fp8 = mx.fast.metal_kernel(
++        name="v41_cert_int8_p1_fp32mma8",
++        input_names=["x", "x_norm", "w_i8", "row_scale", "row_bound", "nbp"],
++        output_names=["coarse_ub", "part_val", "part_idx"],
++        source=_CERT_INT8_P1_FP32MMA8_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_p1_bf16 = mx.fast.metal_kernel(
++        name="v41_cert_int8_p1_bf16mma16",
++        input_names=["x_bf", "x_norm", "w_i8", "row_scale", "row_bound", "nbp"],
++        output_names=["coarse_ub", "part_val", "part_idx"],
++        source=_CERT_INT8_P1_BF16MMA16_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_seed = mx.fast.metal_kernel(
++        name="v41_cert_int8_seed_rescore",
++        input_names=["x", "x_norm", "w_bf16", "part_val", "part_idx"],
++        output_names=["seed_val", "seed_idx"],
++        source=_CERT_SEED_RESCORE_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_flt = mx.fast.metal_kernel(
++        name="v41_cert_int8_filter",
++        input_names=["coarse_ub", "seed_val"],
++        output_names=["surv_ids", "surv_cnt"],
++        source=_CERT_FILTER_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_rp1 = mx.fast.metal_kernel(
++        name="v41_cert_int8_rescore_p1",
++        input_names=["x", "w_bf16", "surv_ids", "surv_cnt"],
++        output_names=["res_val", "res_idx"],
++        source=_CERT_RESCORE_P1_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    k_rp2 = mx.fast.metal_kernel(
++        name="v41_cert_int8_rescore_p2",
++        input_names=["res_val", "res_idx"],
++        output_names=["out_tok"],
++        source=_CERT_RESCORE_P2_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    return k_build, k_xnorm, k_p1_bf8, k_p1_fp8, k_p1_bf16, k_seed, k_flt, k_rp1, k_rp2
++
++
++@cache
++def _draft_head_kernels():
++    q4_8 = mx.fast.metal_kernel(
++        name="v41_draft_q4_head_mma8",
++        input_names=["x_bf", "w_q4", "scales", "biases", "nbp"],
++        output_names=["y"],
++        source=_Q4_DRAFT_MMA8_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    q4_16 = mx.fast.metal_kernel(
++        name="v41_draft_q4_head_mma16",
++        input_names=["x_bf", "w_q4", "scales", "biases", "nbp"],
++        output_names=["y"],
++        source=_Q4_DRAFT_MMA16_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    i8_8 = mx.fast.metal_kernel(
++        name="v41_draft_i8_head_mma8",
++        input_names=["x_bf", "w_i8", "row_scale", "nbp"],
++        output_names=["y"],
++        source=_INT8_DRAFT_MMA8_SRC,
++        header=_CERT_INT8_HEADER,
++    )
++    return q4_8, q4_16, i8_8
++
++
++def build_cert_int8_head(weight):
++    """Build per-row symmetric INT8 + Cauchy-Schwarz/Higham certificate from BF16 weight."""
++    rows, width = weight.shape
++    if (
++        weight.dtype != mx.bfloat16
++        or rows < 4096
++        or width < 256
++        or width % 64 != 0
++        or mx.default_device() == mx.cpu
++    ):
++        return None
++    k_build = _cert_int8_kernels()[0]
++    w_i8, r_sc, r_bnd = k_build(
++        inputs=[weight],
++        template=[("N", rows), ("K", width)],
++        grid=(rows * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(rows, width), (rows,), (rows,)],
++        output_dtypes=[mx.int8, mx.float32, mx.float32],
++    )
++    mx.eval(w_i8, r_sc, r_bnd)
++    return (w_i8, r_sc, r_bnd)
++
++
++def cert_project_argmax(x, weight, cert):
++    """Certified 0-ULP bit-exact greedy argmax over BF16 LM head for 1 <= nq <= 16."""
++    w_i8, r_sc, r_bnd = cert
++    rows, width = weight.shape
++    nq = x.size // width
++    if nq > 8 and x.dtype != mx.bfloat16:
++        # Keep exact FP32 inputs lossless without BF16 rounding slack by chunking <=8.
++        x_flat = x.reshape(nq, width)
++        first = cert_project_argmax(x_flat[:8], weight, cert)
++        second = cert_project_argmax(x_flat[8:], weight, cert)
++        return mx.concatenate([first, second], axis=0).reshape(x.shape[:-1])
++    x_fp32 = x.astype(mx.float32).reshape(nq, width)
++    _, k_xnorm, k_p1_bf8, k_p1_fp8, k_p1_bf16, k_seed, k_flt, k_rp1, k_rp2 = _cert_int8_kernels()
++    ks = 2
++    ntg = (rows + 7) // 8
++    max_surv = 256
++    g_rescore = 64
++
++    (x_norm,) = k_xnorm(
++        inputs=[x_fp32],
++        template=[("K", width)],
++        grid=(nq * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(nq,)],
++        output_dtypes=[mx.float32],
++    )
++    if x.dtype == mx.bfloat16:
++        p1_kern = k_p1_bf16 if nq > 8 else k_p1_bf8
++        coarse_ub, pv, pi = p1_kern(
++            inputs=[x.reshape(nq, width), x_norm, w_i8, r_sc, r_bnd, _nbp_const(nq)],
++            template=[("N", rows), ("K", width), ("KS", ks), ("NTG", ntg)],
++            grid=(ntg * ks * 32, 1, 1),
++            threadgroup=(ks * 32, 1, 1),
++            output_shapes=[(nq, rows), (nq, ntg), (nq, ntg)],
++            output_dtypes=[mx.float32, mx.float32, mx.int32],
++        )
++    else:
++        coarse_ub, pv, pi = k_p1_fp8(
++            inputs=[x_fp32, x_norm, w_i8, r_sc, r_bnd, _nbp_const(nq)],
++            template=[("N", rows), ("K", width), ("KS", ks), ("NTG", ntg)],
++            grid=(ntg * ks * 32, 1, 1),
++            threadgroup=(ks * 32, 1, 1),
++            output_shapes=[(nq, rows), (nq, ntg), (nq, ntg)],
++            output_dtypes=[mx.float32, mx.float32, mx.int32],
++        )
++    seed_val, _ = k_seed(
++        inputs=[x_fp32, x_norm, weight, pv, pi],
++        template=[("N", rows), ("K", width), ("KS", ks), ("NTG", ntg)],
+         grid=(256, nq, 1),
+         threadgroup=(256, 1, 1),
++        output_shapes=[(nq,), (nq,)],
++        output_dtypes=[mx.float32, mx.int32],
++    )
++    n4 = (rows + 3) // 4
++    ntg_f = (n4 + 255) // 256
++    surv_ids, surv_cnt = k_flt(
++        inputs=[coarse_ub, seed_val],
++        template=[("N", rows), ("MAX_SURV", max_surv)],
++        grid=(ntg_f * 256, nq, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(nq, max_surv), (nq,)],
++        output_dtypes=[mx.int32, mx.uint32],
++        init_value=0,
++    )
++    rv, ri = k_rp1(
++        inputs=[x_fp32, weight, surv_ids, surv_cnt],
++        template=[("N", rows), ("K", width), ("KS", ks), ("MAX_SURV", max_surv), ("G_RESCORE", g_rescore)],
++        grid=(g_rescore * ks * 32, nq, 1),
++        threadgroup=(ks * 32, 1, 1),
++        output_shapes=[(nq, g_rescore), (nq, g_rescore)],
++        output_dtypes=[mx.float32, mx.int32],
++    )
++    return k_rp2(
++        inputs=[rv, ri],
++        template=[("G_RESCORE", g_rescore)],
++        grid=(64, nq, 1),
++        threadgroup=(64, 1, 1),
+         output_shapes=[x.shape[:-1]],
+         output_dtypes=[mx.int32],
+     )[0]
+ 
+ 
++def build_draft_q4_head(weight, *, group_size=64):
++    """Build 4-bit affine drafter copy of BF16 LM head (DSpark proposal only; TVD=0)."""
++    rows, width = weight.shape
++    if (
++        weight.dtype != mx.bfloat16
++        or rows < 4096
++        or width < 256
++        or width % group_size != 0
++        or group_size != 64
++        or mx.default_device() == mx.cpu
++    ):
++        return None
++    w_q4, scales, biases = mx.quantize(weight, group_size=group_size, bits=4, mode="affine")
++    mx.eval(w_q4, scales, biases)
++    return (w_q4, scales, biases)
++
++
++def draft_project_logits(x, weight, *, draft_q4=None, cert_int8=None):
++    """Bandwidth-reduced drafter LM head projection for DSpark proposal_forward (TVD=0)."""
++    rows, width = weight.shape
++    nq = x.size // width
++    if (
++        weight.dtype != mx.bfloat16
++        or x.shape[-1] != width
++        or nq < 1
++        or width % 64 != 0
++        or width < 256
++        or rows < 4096
++        or mx.default_device() == mx.cpu
++    ):
++        return project_logits(x, weight)
++    q4_8, q4_16, i8_8 = _draft_head_kernels()
++    ks = 2
++    ntg = (rows + 7) // 8
++    x_bf = x.astype(mx.bfloat16).reshape(nq, width)
++    if draft_q4 is not None:
++        w_q4, scales, biases = draft_q4
++        if nq <= 16:
++            kern = q4_16 if nq > 8 else q4_8
++            return kern(
++                inputs=[x_bf, w_q4, scales, biases, _nbp_const(nq)],
++                template=[("N", rows), ("K", width), ("KS", ks)],
++                grid=(ntg * ks * 32, 1, 1),
++                threadgroup=(ks * 32, 1, 1),
++                output_shapes=[(*x.shape[:-1], rows)],
++                output_dtypes=[mx.float32],
++            )[0]
++        chunks = [
++            draft_project_logits(x_bf[i : i + 16], weight, draft_q4=draft_q4)
++            for i in range(0, nq, 16)
++        ]
++        return mx.concatenate(chunks, axis=0).reshape(*x.shape[:-1], rows)
++    if cert_int8 is not None:
++        w_i8, r_sc, _ = cert_int8
++        if nq <= 8:
++            return i8_8(
++                inputs=[x_bf, w_i8, r_sc, _nbp_const(nq)],
++                template=[("N", rows), ("K", width), ("KS", ks)],
++                grid=(ntg * ks * 32, 1, 1),
++                threadgroup=(ks * 32, 1, 1),
++                output_shapes=[(*x.shape[:-1], rows)],
++                output_dtypes=[mx.float32],
++            )[0]
++        chunks = [
++            draft_project_logits(x_bf[i : i + 8], weight, cert_int8=cert_int8)
++            for i in range(0, nq, 8)
++        ]
++        return mx.concatenate(chunks, axis=0).reshape(*x.shape[:-1], rows)
++    return project_logits(x, weight)
+ 
++
++
+ # Narrow-K (MarkovHead, K=256) vectorized projection: 128-bit uint4 BF16 loads
+ # (8 weights/load), shared-memory input cache xs[K], optional fused bias add,
+ # and a two-pass fused argmax variant for greedy DSpark draft steps.
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -16,6 +16,7 @@
+ from . import decode_layer as DL
+ from . import decode_moe as DM
+ from .head import (
++    draft_project_logits,
+     markov_argmax,
+     markov_argmax_from_token,
+     markov_project_from_token,
+@@ -947,7 +948,18 @@
+             h, pre = stage(h, pre, item)
+     final = model.mtp[-1]
+     h = hc_pre(h, pre)
+-    logits = project_logits(final.norm(h), model.head.weight)
++    x_head = final.norm(h)
++    draft_mode = getattr(model, "_omlx_dspark_draft_head_mode", None)
++    if draft_mode in ("q4", "int8") and hasattr(model, "_prepare_dspark_draft_head"):
++        kind, payload = model._prepare_dspark_draft_head(draft_mode) or (None, None)
++        if kind == "q4" and payload is not None:
++            logits = draft_project_logits(x_head, model.head.weight, draft_q4=payload)
++        elif kind == "int8" and payload is not None:
++            logits = draft_project_logits(x_head, model.head.weight, cert_int8=payload)
++        else:
++            logits = project_logits(x_head, model.head.weight)
++    else:
++        logits = project_logits(x_head, model.head.weight)
+     # Kick GPU execution of the 3 DSpark stages + LM head immediately while CPU builds
+     # the 5x Markov + ConfidenceHead graph.
+     mx.async_eval(logits, h)
+@@ -1338,7 +1350,18 @@
+             )
+     final = model.mtp[-1]
+     h_out = hc_pre(h, pre)  # (1, b_cnt * width, dim)
+-    logits_all = project_logits(final.norm(h_out), model.head.weight)  # ONE 1GB head read!
++    x_head = final.norm(h_out)
++    draft_mode = getattr(model, "_omlx_dspark_draft_head_mode", None)
++    if draft_mode in ("q4", "int8") and hasattr(model, "_prepare_dspark_draft_head"):
++        kind, payload = model._prepare_dspark_draft_head(draft_mode) or (None, None)
++        if kind == "q4" and payload is not None:
++            logits_all = draft_project_logits(x_head, model.head.weight, draft_q4=payload)
++        elif kind == "int8" and payload is not None:
++            logits_all = draft_project_logits(x_head, model.head.weight, cert_int8=payload)
++        else:
++            logits_all = project_logits(x_head, model.head.weight)
++    else:
++        logits_all = project_logits(x_head, model.head.weight)  # ONE 1GB head read!
+     mx.async_eval(logits_all, h_out)
+     lg_list = [logits_all[:, b * width : (b + 1) * width] for b in range(b_cnt)]
+     h_list = [h_out[:, b * width : (b + 1) * width] for b in range(b_cnt)]
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -31,7 +31,7 @@
+     decode_pooled_kv_bf16,
+     prefill_two_stage_attention_fused,
+ )
+-from .head import project_argmax, project_logits
++from .head import build_cert_int8_head, project_argmax, project_logits
+ from .hyper_connection import (
+     fused_hc_post,
+     fused_hc_pre_norm,
+@@ -1079,6 +1079,18 @@
+ 
+         self.configure_mtp(config.preserve_mtp and is_mtp_active(), get_mtp_depth())
+         self._omlx_mtp_depth_fixed = is_mtp_depth_fixed()
++
++    def _get_cert_int8_head(self):
++        head_mod = getattr(self, "head", None)
++        if head_mod is None or not hasattr(head_mod, "weight"):
++            return None
++        w = head_mod.weight
++        cached = getattr(head_mod, "_ds41_cert_int8_cache", None)
++        if cached is not None and cached[0] is w:
++            return cached[1]
++        cert = build_cert_int8_head(w)
++        object.__setattr__(head_mod, "_ds41_cert_int8_cache", (w, cert))
++        return cert
+ 
+     def make_dspark_cache(self):
+         from .dspark import make_cache
+@@ -1307,7 +1319,13 @@
+                 and begin == 0
+                 and end == input_ids.shape[1]
+             ):
+-                results.append(project_argmax(self.norm(hc_pre(h, pre)), self.head.weight))
++                results.append(
++                    project_argmax(
++                        self.norm(hc_pre(h, pre)),
++                        self.head.weight,
++                        cert=self._get_cert_int8_head(),
++                    )
++                )
+             else:
+                 logits = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
+                 # The scheduler discards this tail-only result. Ordinary forward
+@@ -1485,7 +1503,11 @@
+                 item.advance(r_b)
+ 
+         if return_argmax_only:
+-            out_all = project_argmax(self.norm(hc_pre(h, pre)), self.head.weight)
++            out_all = project_argmax(
++                self.norm(hc_pre(h, pre)),
++                self.head.weight,
++                cert=self._get_cert_int8_head(),
++            )
+         else:
+             out_all = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
+         logits_list = []
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -66,6 +66,7 @@
+         suffix_graft=False,
+         markov_tree=False,
+         tree_cost_curve=None,
++        draft_head_mode=None,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -114,7 +115,33 @@
+         self._omlx_copy_max_depth = (
+             wide_copy if enabled and wide_copy > self._omlx_mtp_depth else None
+         )
++        if draft_head_mode is not None and draft_head_mode not in ("bf16", "q4", "int8"):
++            raise ValueError(f"Unsupported draft_head_mode: {draft_head_mode!r}")
++        self._omlx_dspark_draft_head_mode = (
++            draft_head_mode if enabled and draft_head_mode in ("q4", "int8") else None
++        )
++        if self._omlx_dspark_draft_head_mode is not None:
++            self._prepare_dspark_draft_head(self._omlx_dspark_draft_head_mode)
+ 
++    def _prepare_dspark_draft_head(self, mode):
++        from . import head
++        head_mod = getattr(self, "head", None)
++        if head_mod is None or not hasattr(head_mod, "weight"):
++            return None
++        w = head_mod.weight
++        if mode == "q4":
++            cached = getattr(head_mod, "_ds41_draft_q4_cache", None)
++            if cached is not None and cached[0] is w:
++                return ("q4", cached[1])
++            q4 = head.build_draft_q4_head(w)
++            object.__setattr__(head_mod, "_ds41_draft_q4_cache", (w, q4))
++            return ("q4", q4)
++        if mode == "int8":
++            get_cert = getattr(self, "_get_cert_int8_head", None)
++            cert = get_cert() if callable(get_cert) else head.build_cert_int8_head(w)
++            return ("int8", cert)
++        return None
++
+     def make_mtp_depth_controller(self, depth):
+         if (
+             getattr(self, "_omlx_dspark_confidence_cost_curve", None) is not None

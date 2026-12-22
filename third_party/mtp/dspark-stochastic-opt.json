@@ -1,0 +1,35 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "dspark-stochastic-opt",
+  "base": "moe-ue8m0-scale-pack",
+  "scope": "Opt-in lossless T>0 stochastic speculation (Philox4x32-10 Shared-Gumbel + Top-16 draft switcher with separation guard, 4-gram ring PLD, right-censored Kaplan-Meier K=5..8 controller, DualConf cutoff)",
+  "patch_sha256": "38c26f13c10a1798f340b09d63c250d8341181ac22eae257a878cfa8427699ae",
+  "files": {
+    "omlx/patches/mlx_lm_mtp/stochastic_spec.py": {
+      "before": null,
+      "after": "d8e7ebe09915bf27473b9dec0a57b556d7a00e4c39e53531bad20f764604d1c5"
+    },
+    "omlx/patches/mlx_lm_mtp/context_copy.py": {
+      "before": "53bcdbb424a07acb4a2f0b49f8b8b71c42b69bc4cb25d3942fea858c7c7f8afe",
+      "after": "12eafb688768864032a3752926cbee46be43287c213ca0b62bf2cd646f19eb21"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "f0adb0cdb4d81e507d2735546d23f53691a051c963b24cd92789ccd9c9b30586",
+      "after": "ce224c87118b571e8b6fcb15b89c1b3c728b2facf68904ee987770ad1a77e038"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "62f304b5f06dcb14aca2d81fe8a7f6f977bcb3f820e53c661d2d1e58a373bf26",
+      "after": "e20b628e631d8ac4fab8dd82a53c40146e783b47d2800cc02b4c2c3cd853aa05"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "7111d67cae6469cc8e356cbe8de0c4d206c01e251d848d548a775f4964e9c4b0",
+      "after": "d4a67329d2864ca977a89791e9535eaba3df97153ce84c3d39c263881376b713"
+    }
+  },
+  "retained": [
+    "Deterministic greedy T=0 and default Leviathan/Chen T>0 remain 0-bit unchanged when opt-in flags are False",
+    "Shared-Gumbel verification is pointwise 0-ULP identical to non-speculative Shared-Gumbel sampling (TVD=0.0)",
+    "Top-16 Gumbel draft switch and stochastic PLD are strictly guarded off under Leviathan/Chen verification",
+    "Kaplan-Meier depth controller uses frozen static cost curves with zero live wall-clock feedback"
+  ]
+}

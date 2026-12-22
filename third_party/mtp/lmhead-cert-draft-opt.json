@@ -1,0 +1,31 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "lmhead-cert-draft-opt",
+  "base": "dspark-holistic-boundary-opt",
+  "scope": "Target Per-Row Symmetric INT8 Certified LM Head (0-bit exact greedy argmax for nq=1..16, Cauchy-Schwarz + Higham FP32 MMA bound with exact BF16 MMA survivor rescore and zero-host-sync overflow fallback, ~1.63x faster at [129280, 5120]) plus opt-in DSpark drafter LM head compression (4-bit affine gs=64 BF16->FP32 MMA8/MMA16 ~2.38x faster, or zero-extra-RAM shared Per-Row INT8 ~1.68x faster; TVD=0 under target verification).",
+  "patch_sha256": "3e5cfec60f85b22254b63ffdd0538f9323287a786e328c362e79cabe5a132eb4",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "cdc3943fe60e574d6b4127a1835f7fe92c3ffb8e0464f3da62fb82f4b011b4a6",
+      "after": "d71de0f62bd0f6836623c8ba203ba7ad0b3cd82fe038b2b854c2713fb0f7032b"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "e3b8f798f8cbae7b8445c8de8040c9e1b480527b2acd9980e0ecb10891cf60a7",
+      "after": "62f304b5f06dcb14aca2d81fe8a7f6f977bcb3f820e53c661d2d1e58a373bf26"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "6f7a930d6ee80b4d811034b1abb6f34ff0b3c81247c23fff2c21c0f353257aaf",
+      "after": "da0b94bf41fd907c762e200502e0ff32462ab938b270f61316d5ad670a8d0870"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "4b296f483cadafbe6dfd302aa2812928683e2704294ba5fa0bb3079e507450b6",
+      "after": "20f4ed24022f48092814129b827a991dd46f3c4de310754ba95f985e8aa279a3"
+    }
+  },
+  "retained": [
+    "100% 0-bit identical target greedy argmax vs mx.argmax(project_logits(x, weight)) across nq=1..16, ties, zeros, and non-finite inputs",
+    "Unmodified official BF16 lm_head.weight; INT8 certificate and Q4 drafter weights built on-memory at runtime",
+    "project_logits() contract and stochastic sampling paths untouched",
+    "draft_head_mode defaults to None in configure_mtp() so existing exact-drafter tests remain 0-bit unchanged; production opts in via mtp_lifecycle.DSPARK_DRAFT_HEAD_MODE"
+  ]
+}

@@ -45,6 +45,22 @@ DSPARK_CONFIDENCE_COST_CURVE: tuple[float, ...] | None = (
 )
 DSPARK_SUFFIX_GRAFT: bool = True
 DSPARK_MARKOV_TREE: bool = True
+# DSpark drafter LM head compression mode ("q4" = 4-bit affine gs=64 MMA8/MMA16, ~2.38x faster;
+# "int8" = zero-extra-RAM shared Target CertINT8 weights; None = unmodified BF16). Target
+# verification guarantees TVD=0 lossless output distribution and 0-bit identical greedy tokens.
+DSPARK_DRAFT_HEAD_MODE: str | None = "q4"
+# Lossless 0-bit stride-8 1-bit/2-bit UE8M0 routed MoE scale repacking in decode_moe.
+DSPARK_PACK_MOE_SCALES: bool = True
+# Lossless TVD=0 T>0 stochastic speculation controls (0 impact on greedy T=0):
+#   - Shared-Gumbel Philox4x32-10 verification + Top-16 exact-Gumbel draft switch
+#   - DualConf causal cutoff (0 < T <= 0.70)
+#   - 4-gram ring PLD with neural bypass (Shared-Gumbel top_p in {0, 1}, top_k == 0)
+#   - Right-censored Kaplan-Meier K=5..8 adaptive depth controller (opt-in)
+DSPARK_SHARED_GUMBEL: bool = True
+DSPARK_SHARED_GUMBEL_TOP16: bool = True
+DSPARK_ADAPTIVE_KM_DEPTH: bool = False
+DSPARK_DUAL_CONF_CUTOFF: bool = True
+DSPARK_STOCHASTIC_PLD: bool = True
 # Measured post-Overlay-#16 M3 Ultra Flash-1214 live verify cycle cost curve T(R) in ms
 # for R = 1..8 verify rows (direct verify backbone_ms(R) + 5.8 ms fixed live overhead).
 DSPARK_TREE_COST_CURVE: tuple[float, ...] = (
@@ -650,6 +666,13 @@ class OMLXMTPGenerationSession:
                     suffix_graft=DSPARK_SUFFIX_GRAFT,
                     markov_tree=DSPARK_MARKOV_TREE,
                     tree_cost_curve=DSPARK_TREE_COST_CURVE,
+                    draft_head_mode=DSPARK_DRAFT_HEAD_MODE,
+                    pack_moe_scales=DSPARK_PACK_MOE_SCALES,
+                    shared_gumbel=DSPARK_SHARED_GUMBEL,
+                    shared_gumbel_top16_switch=DSPARK_SHARED_GUMBEL_TOP16,
+                    adaptive_km_depth=DSPARK_ADAPTIVE_KM_DEPTH,
+                    dual_conf_cutoff=DSPARK_DUAL_CONF_CUTOFF,
+                    stochastic_pld=DSPARK_STOCHASTIC_PLD,
                 )
             except TypeError:
                 try:
@@ -660,6 +683,10 @@ class OMLXMTPGenerationSession:
                         confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
                         confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
                         suffix_graft=DSPARK_SUFFIX_GRAFT,
+                        markov_tree=DSPARK_MARKOV_TREE,
+                        tree_cost_curve=DSPARK_TREE_COST_CURVE,
+                        draft_head_mode=DSPARK_DRAFT_HEAD_MODE,
+                        pack_moe_scales=DSPARK_PACK_MOE_SCALES,
                     )
                 except TypeError:
                     try:
@@ -669,6 +696,10 @@ class OMLXMTPGenerationSession:
                             confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
                             confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
                             confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                            suffix_graft=DSPARK_SUFFIX_GRAFT,
+                            markov_tree=DSPARK_MARKOV_TREE,
+                            tree_cost_curve=DSPARK_TREE_COST_CURVE,
+                            draft_head_mode=DSPARK_DRAFT_HEAD_MODE,
                         )
                     except TypeError:
                         try:
@@ -677,9 +708,40 @@ class OMLXMTPGenerationSession:
                                 depth,
                                 confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
                                 confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                                confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                                suffix_graft=DSPARK_SUFFIX_GRAFT,
+                                markov_tree=DSPARK_MARKOV_TREE,
+                                tree_cost_curve=DSPARK_TREE_COST_CURVE,
                             )
                         except TypeError:
-                            self.language_model.configure_mtp(True, depth)
+                            try:
+                                self.language_model.configure_mtp(
+                                    True,
+                                    depth,
+                                    confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                                    confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                                    confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                                    suffix_graft=DSPARK_SUFFIX_GRAFT,
+                                )
+                            except TypeError:
+                                try:
+                                    self.language_model.configure_mtp(
+                                        True,
+                                        depth,
+                                        confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                                        confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                                        confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+                                    )
+                                except TypeError:
+                                    try:
+                                        self.language_model.configure_mtp(
+                                            True,
+                                            depth,
+                                            confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
+                                            confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
+                                        )
+                                    except TypeError:
+                                        self.language_model.configure_mtp(True, depth)
         self.sampler = self.sampler or (lambda logits: self.mx.argmax(logits, axis=-1))
         ids = np.asarray(self.initial_token_ids, dtype=np.int64).reshape(1, -1)
         self.prefix_tokens = [int(x) for x in ids[0].tolist()]

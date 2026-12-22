@@ -1,0 +1,1914 @@
+--- /dev/null
++++ b/omlx/patches/mlx_lm_mtp/stochastic_spec.py
+@@ -0,0 +1,1143 @@
++# SPDX-License-Identifier: Apache-2.0
++"""Lossless T > 0 stochastic speculation optimizations for DeepSeek-V4.1 DSpark.
++
++Implements four strictly lossless (TVD = 0.0 / pointwise deterministic) modules:
++  1. Philox4x32-10 Shared-Gumbel coupled verification (Metal GPU + CPU fallback)
++     and conditional Exact-Gumbel Top-16 draft switcher with a strict separation
++     guard keeping it disabled under Leviathan/Chen acceptance verification.
++  2. Dual-Confidence (`DualConf`) causal prefix cutoff for 0 < T <= 0.70.
++  3. Right-censored Kaplan-Meier adaptive depth controller (K = 5..8) driven
++     strictly by static hardware cost curves (never live wall-clock timing).
++  4. Shared-Gumbel / greedy sampler eligibility gate for 4-gram ring PLD.
++"""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from functools import cache
++import math
++from typing import Callable, Optional, Sequence, Tuple
++
++import mlx.core as mx
++import numpy as np
++
++# Strictly disjoint Philox4x32-10 domain salts (matching ds41-fast v0.12.0).
++DOMAIN_DS41 = 0x44533431            # "DS41" (Shared-Gumbel target + draft switch)
++DOMAIN_VERIFY_UNIFORM = 0x42565531  # "BVU1" (Leviathan/Block accept uniforms)
++DOMAIN_VERIFY_RESIDUAL = 0x42565231 # "BVR1" (Leviathan/Block residual Gumbel)
++DOMAIN_VERIFY_BONUS = 0x42564231    # "BVB1" (Leviathan/Block bonus Gumbel)
++
++# ---------------------------------------------------------------------------
++# 1. Exact Philox4x32-10 PRNG & Gumbel(0, 1) (Host + Metal GPU)
++# ---------------------------------------------------------------------------
++
++
++def philox4x32_10_u52(
++    seed: int,
++    pos: int,
++    token_id: int,
++    domain: int = DOMAIN_DS41,
++) -> int:
++    """Exact 52-bit Philox4x32-10 integer in [0, 2^52 - 1]."""
++    k0 = int(seed) & 0xFFFFFFFF
++    k1 = (int(seed) >> 32) & 0xFFFFFFFF
++    c0 = int(token_id) & 0xFFFFFFFF
++    c1 = int(pos) & 0xFFFFFFFF
++    c2 = (int(pos) >> 32) & 0xFFFFFFFF
++    c3 = int(domain) & 0xFFFFFFFF
++    for _ in range(10):
++        p0 = 0xD2511F53 * c0
++        p1 = 0xCD9E8D57 * c2
++        hi0 = (p0 >> 32) & 0xFFFFFFFF
++        lo0 = p0 & 0xFFFFFFFF
++        hi1 = (p1 >> 32) & 0xFFFFFFFF
++        lo1 = p1 & 0xFFFFFFFF
++        c0 = (hi1 ^ c1 ^ k0) & 0xFFFFFFFF
++        c1 = lo1
++        c2 = (hi0 ^ c3 ^ k1) & 0xFFFFFFFF
++        c3 = lo0
++        k0 = (k0 + 0x9E3779B9) & 0xFFFFFFFF
++        k1 = (k1 + 0xBB67AE85) & 0xFFFFFFFF
++    return ((c0 << 20) ^ (c1 & 0xFFFFF)) & ((1 << 52) - 1)
++
++
++def philox_gumbel_f64_host(
++    seed: int,
++    pos: int,
++    token_id: int,
++    domain: int = DOMAIN_DS41,
++) -> float:
++    """Exact IEEE-754 FP64 Gumbel(0, 1) = -log(-log((bits52 + 0.5) * 2^-52))."""
++    bits52 = philox4x32_10_u52(seed, pos, token_id, domain)
++    u = (bits52 + 0.5) / 4503599627370496.0
++    return -math.log(-math.log(u))
++
++
++def philox_gumbel_f32_host(
++    seed: int,
++    pos: int,
++    token_id: int,
++    domain: int = DOMAIN_DS41,
++) -> float:
++    """Tail-accurate FP32 Gumbel(0, 1) matching the Metal GPU formula."""
++    bits52 = philox4x32_10_u52(seed, pos, token_id, domain)
++    hi32 = (bits52 >> 20) & 0xFFFFFFFF
++    lo20 = bits52 & 0xFFFFF
++    if (hi32 & 0x80000000) == 0:
++        u = np.float32(
++            np.float32(hi32) * np.float32(2.3283064365386963e-10)
++            + (np.float32(lo20) + np.float32(0.5)) * np.float32(2.220446049250313e-16)
++        )
++        e_val = -np.log(u)
++    else:
++        chi = (~hi32) & 0xFFFFFFFF
++        clo = (~lo20) & 0xFFFFF
++        x = np.float32(
++            np.float32(chi) * np.float32(2.3283064365386963e-10)
++            + (np.float32(clo) + np.float32(0.5)) * np.float32(2.220446049250313e-16)
++        )
++        if float(x) < 1.0e-3:
++            e_val = np.float32(
++                x
++                * (
++                    np.float32(1.0)
++                    + x
++                    * (
++                        np.float32(0.5)
++                        + x * (np.float32(0.3333333432674408) + x * np.float32(0.25))
++                    )
++                )
++            )
++        else:
++            e_val = -np.log(np.float32(1.0) - x)
++    return float(-np.log(e_val))
++
++
++def _philox_gumbel_f32_np(
++    token_ids: np.ndarray,
++    seed: int,
++    pos: int,
++    domain: int = DOMAIN_DS41,
++) -> np.ndarray:
++    """Vectorized NumPy Philox4x32-10 Gumbel(0, 1) for CPU fallback."""
++    c0 = np.asarray(token_ids, dtype=np.uint32).copy()
++    c1 = np.full_like(c0, np.uint32(int(pos) & 0xFFFFFFFF))
++    c2 = np.full_like(c0, np.uint32((int(pos) >> 32) & 0xFFFFFFFF))
++    c3 = np.full_like(c0, np.uint32(int(domain) & 0xFFFFFFFF))
++    k0 = np.uint32(int(seed) & 0xFFFFFFFF)
++    k1 = np.uint32((int(seed) >> 32) & 0xFFFFFFFF)
++    m0 = np.uint64(0xD2511F53)
++    m1 = np.uint64(0xCD9E8D57)
++    inc0 = np.uint32(0x9E3779B9)
++    inc1 = np.uint32(0xBB67AE85)
++    for _ in range(10):
++        p0 = m0 * c0.astype(np.uint64)
++        p1 = m1 * c2.astype(np.uint64)
++        hi0 = (p0 >> np.uint64(32)).astype(np.uint32)
++        lo0 = p0.astype(np.uint32)
++        hi1 = (p1 >> np.uint64(32)).astype(np.uint32)
++        lo1 = p1.astype(np.uint32)
++        c0 = hi1 ^ c1 ^ k0
++        c1 = lo1
++        c2 = hi0 ^ c3 ^ k1
++        c3 = lo0
++        k0 = np.uint32(int(k0) + int(inc0))
++        k1 = np.uint32(int(k1) + int(inc1))
++    hi32 = c0
++    lo20 = c1 & np.uint32(0xFFFFF)
++    lo_mask = (hi32 & np.uint32(0x80000000)) == np.uint32(0)
++    u_lo = hi32.astype(np.float32) * np.float32(2.3283064365386963e-10) + (
++        lo20.astype(np.float32) + np.float32(0.5)
++    ) * np.float32(2.220446049250313e-16)
++    chi = (~hi32).astype(np.uint32)
++    clo = ((~lo20) & np.uint32(0xFFFFF)).astype(np.uint32)
++    x_hi = chi.astype(np.float32) * np.float32(2.3283064365386963e-10) + (
++        clo.astype(np.float32) + np.float32(0.5)
++    ) * np.float32(2.220446049250313e-16)
++    e_taylor = x_hi * (
++        np.float32(1.0)
++        + x_hi * (np.float32(0.5) + x_hi * (np.float32(0.3333333432674408) + x_hi * np.float32(0.25)))
++    )
++    e_hi = np.where(x_hi < np.float32(1.0e-3), e_taylor, -np.log(np.maximum(np.float32(1.0) - x_hi, np.float32(1.0e-30))))
++    e_lo = -np.log(np.maximum(u_lo, np.float32(1.0e-38)))
++    e_val = np.where(lo_mask, e_lo, e_hi).astype(np.float32)
++    return (-np.log(np.maximum(e_val, np.float32(1.0e-38)))).astype(np.float32)
++
++
++_PHILOX_METAL_HDR = r"""
++inline float philox_gumbel_f32(uint token_id, uint pos_lo, uint pos_hi, uint domain, uint k0, uint k1) {
++    uint c0 = token_id;
++    uint c1 = pos_lo;
++    uint c2 = pos_hi;
++    uint c3 = domain;
++    #pragma unroll
++    for (int r = 0; r < 10; ++r) {
++        const uint hi0 = mulhi(0xD2511F53u, c0);
++        const uint lo0 = 0xD2511F53u * c0;
++        const uint hi1 = mulhi(0xCD9E8D57u, c2);
++        const uint lo1 = 0xCD9E8D57u * c2;
++        c0 = hi1 ^ c1 ^ k0;
++        c1 = lo1;
++        c2 = hi0 ^ c3 ^ k1;
++        c3 = lo0;
++        k0 += 0x9E3779B9u;
++        k1 += 0xBB67AE85u;
++    }
++    const uint hi32 = c0;
++    const uint lo20 = c1 & 0xFFFFFu;
++    float e_val;
++    if ((hi32 & 0x80000000u) == 0u) {
++        const float u = fma(float(hi32), 2.3283064365386963e-10f, (float(lo20) + 0.5f) * 2.220446049250313e-16f);
++        e_val = -metal::precise::log(u);
++    } else {
++        const uint chi = ~hi32;
++        const uint clo = (~lo20) & 0xFFFFFu;
++        const float x = fma(float(chi), 2.3283064365386963e-10f, (float(clo) + 0.5f) * 2.220446049250313e-16f);
++        if (x < 1.0e-3f) {
++            e_val = x * (1.0f + x * (0.5f + x * (0.3333333432674408f + x * 0.25f)));
++        } else {
++            e_val = -metal::precise::log(1.0f - x);
++        }
++    }
++    return -metal::precise::log(e_val);
++}
++
++inline bool cand_better_f32(float va, uint ida, float vb, uint idb) {
++    if (va != vb) return va > vb;
++    return ida < idb;
++}
++"""
++
++
++@cache
++def _stoch_kernel(kind: str):
++    if kind == "eval_gumbel":
++        return mx.fast.metal_kernel(
++            name="ds41_eval_philox_gumbel_f32",
++            input_names=["ids", "params"],
++            output_names=["out"],
++            header=_PHILOX_METAL_HDR,
++            source=r"""
++            const uint i = thread_position_in_grid.x;
++            const uint n = params[5];
++            if (i >= n) return;
++            out[i] = philox_gumbel_f32(ids[i], params[2], params[3], params[4], params[0], params[1]);
++            """,
++        )
++    if kind == "sg_argmax_p1":
++        return mx.fast.metal_kernel(
++            name="ds41_shared_gumbel_argmax_p1",
++            input_names=["scaled", "params"],
++            output_names=["part_val", "part_id"],
++            header=_PHILOX_METAL_HDR,
++            source=r"""
++            constexpr uint TG = 256u;
++            const uint split = threadgroup_position_in_grid.x;
++            const uint row = threadgroup_position_in_grid.y;
++            const uint tid = thread_index_in_threadgroup;
++            const uint lane = thread_index_in_simdgroup;
++            const uint sg = simdgroup_index_in_threadgroup;
++            const uint k0 = params[0];
++            const uint k1 = params[1];
++            const uint pos_lo0 = params[2];
++            const uint pos_hi0 = params[3];
++            const uint domain = params[4];
++            const uint V = params[5];
++            const uint S = params[6];
++            const uint pos_lo = pos_lo0 + row;
++            const uint pos_hi = pos_hi0 + ((pos_lo < pos_lo0) ? 1u : 0u);
++
++            const uint chunk = (V + S - 1u) / S;
++            const uint start = split * chunk;
++            const uint end = min(start + chunk, V);
++            const size_t row_off = size_t(row) * size_t(V);
++
++            float best_v = -INFINITY;
++            uint best_id = 0xFFFFFFFFu;
++            for (uint v = start + tid; v < end; v += TG) {
++                const float lv = scaled[row_off + v];
++                if (lv > -INFINITY) {
++                    const float sc = lv + philox_gumbel_f32(v, pos_lo, pos_hi, domain, k0, k1);
++                    if (best_id == 0xFFFFFFFFu || cand_better_f32(sc, v, best_v, best_id)) {
++                        best_v = sc;
++                        best_id = v;
++                    }
++                }
++            }
++
++            #pragma unroll
++            for (uint off = 16u; off > 0u; off >>= 1u) {
++                const float ov = simd_shuffle_down(best_v, off);
++                const uint oid = simd_shuffle_down(best_id, off);
++                if (oid != 0xFFFFFFFFu && (best_id == 0xFFFFFFFFu || cand_better_f32(ov, oid, best_v, best_id))) {
++                    best_v = ov;
++                    best_id = oid;
++                }
++            }
++            threadgroup float sh_v[8];
++            threadgroup uint sh_id[8];
++            if (lane == 0u) {
++                sh_v[sg] = best_v;
++                sh_id[sg] = best_id;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (tid == 0u) {
++                float fv = sh_v[0];
++                uint fid = sh_id[0];
++                for (uint s = 1u; s < 8u; ++s) {
++                    const float ov = sh_v[s];
++                    const uint oid = sh_id[s];
++                    if (oid != 0xFFFFFFFFu && (fid == 0xFFFFFFFFu || cand_better_f32(ov, oid, fv, fid))) {
++                        fv = ov;
++                        fid = oid;
++                    }
++                }
++                const uint out_idx = row * S + split;
++                part_val[out_idx] = fv;
++                part_id[out_idx] = fid;
++            }
++            """,
++        )
++    if kind == "sg_argmax_p2":
++        return mx.fast.metal_kernel(
++            name="ds41_shared_gumbel_argmax_p2",
++            input_names=["part_val", "part_id", "params"],
++            output_names=["out_id"],
++            header=_PHILOX_METAL_HDR,
++            source=r"""
++            const uint row = threadgroup_position_in_grid.x;
++            const uint tid = thread_index_in_threadgroup;
++            const uint S = params[6];
++            const uint base = row * S;
++            float bv = (tid < S) ? part_val[base + tid] : -INFINITY;
++            uint bid = (tid < S) ? part_id[base + tid] : 0xFFFFFFFFu;
++            #pragma unroll
++            for (uint off = 16u; off > 0u; off >>= 1u) {
++                const float ov = simd_shuffle_down(bv, off);
++                const uint oid = simd_shuffle_down(bid, off);
++                if (oid != 0xFFFFFFFFu && (bid == 0xFFFFFFFFu || cand_better_f32(ov, oid, bv, bid))) {
++                    bv = ov;
++                    bid = oid;
++                }
++            }
++            if (tid == 0u) {
++                out_id[row] = (bid == 0xFFFFFFFFu) ? 0 : int(bid);
++            }
++            """,
++        )
++    if kind == "top16_p1":
++        # Block-cyclic coalesced scan across S=32 splits; each split extracts its exact
++        # top-16 candidates (16 register/TG reductions, 0 extra DRAM reads) plus online LSE.
++        return mx.fast.metal_kernel(
++            name="ds41_gumbel_top16_p1",
++            input_names=["logits", "params"],
++            output_names=["part_v", "part_id", "part_m", "part_s"],
++            header=_PHILOX_METAL_HDR,
++            source=r"""
++            constexpr uint TG = 256u;
++            constexpr uint K_OUT = 16u;
++            const uint split = threadgroup_position_in_grid.x;
++            const uint tid = thread_index_in_threadgroup;
++            const uint lane = thread_index_in_simdgroup;
++            const uint sg = simdgroup_index_in_threadgroup;
++            const uint V = params[5];
++            const uint S = params[6];
++
++            float v1 = -INFINITY, v2 = -INFINITY;
++            uint id1 = 0xFFFFFFFFu, id2 = 0xFFFFFFFFu;
++            float rm = -INFINITY, rs = 0.0f;
++            for (uint blk = split; blk * TG < V; blk += S) {
++                const uint i = blk * TG + tid;
++                if (i < V) {
++                    const float v = logits[i];
++                    if (isfinite(v)) {
++                        if (id1 == 0xFFFFFFFFu || cand_better_f32(v, i, v1, id1)) {
++                            v2 = v1; id2 = id1;
++                            v1 = v; id1 = i;
++                        } else if (id2 == 0xFFFFFFFFu || cand_better_f32(v, i, v2, id2)) {
++                            v2 = v; id2 = i;
++                        }
++                        if (v > rm) {
++                            rs = (rm > -INFINITY) ? (rs * exp(rm - v) + 1.0f) : 1.0f;
++                            rm = v;
++                        } else {
++                            rs += exp(v - rm);
++                        }
++                    }
++                }
++            }
++
++            float sg_m = simd_max(rm);
++            float sg_s = simd_sum((rm > -INFINITY) ? (rs * exp(rm - sg_m)) : 0.0f);
++            threadgroup float sh_v[8];
++            threadgroup uint sh_id[8];
++            threadgroup float sh_m[8];
++            threadgroup float sh_s[8];
++            threadgroup uint sh_win;
++            if (lane == 0u) {
++                sh_m[sg] = sg_m;
++                sh_s[sg] = sg_s;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (tid == 0u) {
++                float fm = sh_m[0];
++                for (uint s = 1u; s < 8u; ++s) fm = max(fm, sh_m[s]);
++                float fs = 0.0f;
++                for (uint s = 0u; s < 8u; ++s) {
++                    if (sh_m[s] > -INFINITY) fs += sh_s[s] * exp(sh_m[s] - fm);
++                }
++                part_m[split] = fm;
++                part_s[split] = fs;
++            }
++
++            float cur_v = v1;
++            uint cur_id = id1;
++            bool used1 = false;
++            for (uint k = 0u; k < K_OUT; ++k) {
++                float rv = cur_v;
++                uint rid = cur_id;
++                #pragma unroll
++                for (uint off = 16u; off > 0u; off >>= 1u) {
++                    const float ov = simd_shuffle_down(rv, off);
++                    const uint oid = simd_shuffle_down(rid, off);
++                    if (oid != 0xFFFFFFFFu && (rid == 0xFFFFFFFFu || cand_better_f32(ov, oid, rv, rid))) {
++                        rv = ov;
++                        rid = oid;
++                    }
++                }
++                if (lane == 0u) {
++                    sh_v[sg] = rv;
++                    sh_id[sg] = rid;
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                if (tid == 0u) {
++                    float fv = sh_v[0];
++                    uint fid = sh_id[0];
++                    for (uint s = 1u; s < 8u; ++s) {
++                        const float ov = sh_v[s];
++                        const uint oid = sh_id[s];
++                        if (oid != 0xFFFFFFFFu && (fid == 0xFFFFFFFFu || cand_better_f32(ov, oid, fv, fid))) {
++                            fv = ov;
++                            fid = oid;
++                        }
++                    }
++                    sh_win = fid;
++                    part_v[split * K_OUT + k] = fv;
++                    part_id[split * K_OUT + k] = fid;
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                if (cur_id != 0xFFFFFFFFu && cur_id == sh_win) {
++                    if (!used1) {
++                        used1 = true;
++                        cur_v = v2;
++                        cur_id = id2;
++                    } else {
++                        cur_v = -INFINITY;
++                        cur_id = 0xFFFFFFFFu;
++                    }
++                }
++            }
++            """,
++        )
++    if kind == "top16_p2":
++        return mx.fast.metal_kernel(
++            name="ds41_gumbel_top16_p2",
++            input_names=["part_v", "part_id", "part_m", "part_s", "params", "fparams"],
++            output_names=["out_tok", "out_p1"],
++            header=_PHILOX_METAL_HDR,
++            source=r"""
++            constexpr uint K_OUT = 16u;
++            const uint tid = thread_index_in_threadgroup;
++            const uint k0 = params[0];
++            const uint k1 = params[1];
++            const uint pos_lo = params[2];
++            const uint pos_hi = params[3];
++            const uint domain = params[4];
++            const uint S = params[6];
++            const uint use_switch = params[7];
++            const float inv_t = fparams[0];
++            const float sw_a = fparams[1];
++            const float sw_b = fparams[2];
++            const float sw_dmax = fparams[3];
++
++            float lm = (tid < S) ? part_m[tid] : -INFINITY;
++            float ls = (tid < S) ? part_s[tid] : 0.0f;
++            float gm = simd_max(lm);
++            float gs = simd_sum((lm > -INFINITY) ? (ls * exp(lm - gm)) : 0.0f);
++
++            // Parallel merge of S sorted top-16 lists (1 split per lane, S <= 32):
++            // 16 rounds of simd argmax across lanes -> exact global top-16 in 16 warp steps!
++            uint head = 0u;
++            const uint base = tid * K_OUT;
++            float cur_v = (tid < S) ? part_v[base] : -INFINITY;
++            uint cur_id = (tid < S) ? part_id[base] : 0xFFFFFFFFu;
++
++            float tv[16];
++            uint ti[16];
++            uint n = 0u;
++            for (uint r = 0u; r < 16u; ++r) {
++                float rv = cur_v;
++                uint rid = cur_id;
++                #pragma unroll
++                for (uint off = 16u; off > 0u; off >>= 1u) {
++                    const float ov = simd_shuffle_down(rv, off);
++                    const uint oid = simd_shuffle_down(rid, off);
++                    if (oid != 0xFFFFFFFFu && (rid == 0xFFFFFFFFu || cand_better_f32(ov, oid, rv, rid))) {
++                        rv = ov;
++                        rid = oid;
++                    }
++                }
++                const float wv = simd_broadcast(rv, 0u);
++                const uint wid = simd_broadcast(rid, 0u);
++                if (wid == 0xFFFFFFFFu) break;
++                if (tid == 0u) {
++                    tv[n] = wv;
++                    ti[n] = wid;
++                    ++n;
++                }
++                if (tid < S && cur_id == wid) {
++                    ++head;
++                    if (head < K_OUT) {
++                        cur_v = part_v[base + head];
++                        cur_id = part_id[base + head];
++                    } else {
++                        cur_v = -INFINITY;
++                        cur_id = 0xFFFFFFFFu;
++                    }
++                }
++            }
++
++            if (tid == 0u) {
++                if (n == 0u) {
++                    out_tok[0] = 0u;
++                    out_p1[0] = 0.0f;
++                    return;
++                }
++                const float v1 = tv[0];
++                const uint id1 = ti[0];
++                const float lse = gm + log(max(gs, 1e-38f));
++                out_p1[0] = exp(v1 - lse);
++
++                uint best_id = id1;
++                if (use_switch != 0u && n > 1u && inv_t > 0.0f) {
++                    const float g0 = philox_gumbel_f32(id1, pos_lo, pos_hi, domain, k0, k1);
++                    float best_margin = 0.0f;
++                    for (uint j = 1u; j < n; ++j) {
++                        const float d = v1 - tv[j];
++                        if (d < sw_dmax) {
++                            const float gc = philox_gumbel_f32(ti[j], pos_lo, pos_hi, domain, k0, k1);
++                            const float margin = (gc - g0) - (sw_a * d + sw_b) * inv_t;
++                            if (margin > best_margin || (margin == best_margin && margin > 0.0f && ti[j] < best_id)) {
++                                best_margin = margin;
++                                best_id = ti[j];
++                            }
++                        }
++                    }
++                }
++                out_tok[0] = best_id;
++            }
++            """,
++        )
++    raise ValueError(f"Unknown stochastic kernel kind: {kind!r}")
++
++
++def eval_philox_gumbel_gpu(
++    token_ids: mx.array,
++    seed: int,
++    pos: int,
++    domain: int = DOMAIN_DS41,
++) -> mx.array:
++    """Evaluate exact Philox4x32-10 Gumbel(0, 1) on GPU (or CPU fallback)."""
++    ids = mx.contiguous(token_ids.reshape(-1).astype(mx.uint32))
++    n = int(ids.shape[0])
++    if n == 0:
++        return mx.zeros((0,), dtype=mx.float32)
++    if mx.default_device() == mx.cpu:
++        mx.eval(ids)
++        return mx.array(_philox_gumbel_f32_np(np.asarray(ids), seed, pos, domain))
++    params = mx.array(
++        [
++            int(seed) & 0xFFFFFFFF,
++            (int(seed) >> 32) & 0xFFFFFFFF,
++            int(pos) & 0xFFFFFFFF,
++            (int(pos) >> 32) & 0xFFFFFFFF,
++            int(domain) & 0xFFFFFFFF,
++            n,
++        ],
++        dtype=mx.uint32,
++    )
++    return _stoch_kernel("eval_gumbel")(
++        inputs=[ids, params],
++        grid=(((n + 255) // 256) * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(n,)],
++        output_dtypes=[mx.float32],
++    )[0]
++
++
++def shared_gumbel_argmax(
++    scaled_logits: mx.array,
++    seed: int,
++    pos_base: int,
++    domain: int = DOMAIN_DS41,
++) -> mx.array:
++    """Exact Shared-Gumbel argmax over (R, V) filtered scaled logits.
++
++    Computes ``argmax_v (scaled_logits[r, v] + G(seed, pos_base + r, v))``
++    with canonical smallest-token-id tie-breaking and zero [R, V] noise buffer.
++    """
++    scaled = mx.contiguous(scaled_logits.astype(mx.float32))
++    if scaled.ndim == 1:
++        scaled = scaled[None, :]
++    r, v = int(scaled.shape[0]), int(scaled.shape[1])
++    if mx.default_device() == mx.cpu:
++        mx.eval(scaled)
++        arr = np.asarray(scaled, dtype=np.float32)
++        vids = np.arange(v, dtype=np.uint32)
++        out = np.zeros((r,), dtype=np.int32)
++        for row in range(r):
++            g = _philox_gumbel_f32_np(vids, seed, pos_base + row, domain)
++            scores = np.where(arr[row] > -np.inf, arr[row] + g, -np.inf)
++            out[row] = int(np.argmax(scores)) if np.any(np.isfinite(scores)) else 0
++        return mx.array(out, dtype=mx.int32)
++    s = 32
++    params = mx.array(
++        [
++            int(seed) & 0xFFFFFFFF,
++            (int(seed) >> 32) & 0xFFFFFFFF,
++            int(pos_base) & 0xFFFFFFFF,
++            (int(pos_base) >> 32) & 0xFFFFFFFF,
++            int(domain) & 0xFFFFFFFF,
++            v,
++            s,
++        ],
++        dtype=mx.uint32,
++    )
++    pv, pid = _stoch_kernel("sg_argmax_p1")(
++        inputs=[scaled, params],
++        grid=(s * 256, r, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(r, s), (r, s)],
++        output_dtypes=[mx.float32, mx.uint32],
++    )
++    return _stoch_kernel("sg_argmax_p2")(
++        inputs=[pv, pid, params],
++        grid=(r * 32, 1, 1),
++        threadgroup=(32, 1, 1),
++        output_shapes=[(r,)],
++        output_dtypes=[mx.int32],
++    )[0]
++
++
++# ---------------------------------------------------------------------------
++# 2. Strict Separation Guard & Conditional Top-16 Exact-Gumbel Draft Switcher
++# ---------------------------------------------------------------------------
++
++
++def can_use_gumbel_top8_switch(
++    verify_mode: str,
++    temp: float,
++    enabled: bool = True,
++) -> bool:
++    """Hard separation guard: Top-8/16 Gumbel draft switch is ONLY legal under
++    Shared-Gumbel verification (NEVER under Leviathan/Chen, Block, or Token!)."""
++    if not enabled:
++        return False
++    if verify_mode != "gumbel":
++        return False
++    return math.isfinite(float(temp)) and float(temp) > 0.0
++
++
++def top8_switch_params(top_p: float) -> Tuple[float, float, float]:
++    """Calibrated (a, b, dmax) switcher parameters matching ds41-fast v0.12.0."""
++    tp = float(top_p or 0.0)
++    if math.isfinite(tp) and 0.0 < tp < 1.0:
++        return (1.5, 0.2, 1.3)
++    return (1.1, 0.05, 3.5)
++
++
++def pick_top8_gumbel_host(
++    cands: Sequence[Tuple[int, float]],
++    seed: int,
++    pos: int,
++    temp: float,
++    top_p: float = 1.0,
++    *,
++    verify_mode: str = "gumbel",
++    enabled: bool = True,
++    domain: int = DOMAIN_DS41,
++) -> Tuple[int, bool]:
++    """Host reference implementation of conditional Exact-Gumbel Top-8/16 switch.
++
++    ``cands`` is a sequence of ``(token_id, clean_logit)`` pairs. Returns
++    ``(picked_token_id, switched)``.
++    """
++    valid = [(int(cid), float(val)) for cid, val in cands if math.isfinite(float(val))]
++    if not valid:
++        return (0, False)
++    valid.sort(key=lambda item: (-item[1], item[0]))
++    id1, v1 = valid[0]
++    if not can_use_gumbel_top8_switch(verify_mode, temp, enabled) or len(valid) <= 1:
++        return (id1, False)
++    a, b, dmax = top8_switch_params(top_p)
++    inv_t = 1.0 / float(temp)
++    g0 = philox_gumbel_f32_host(seed, pos, id1, domain)
++    best_id = id1
++    best_margin = 0.0
++    for cid, cv in valid[1:16]:
++        d = v1 - cv
++        if d < dmax:
++            gc = philox_gumbel_f32_host(seed, pos, cid, domain)
++            margin = (gc - g0) - (a * d + b) * inv_t
++            if margin > best_margin or (
++                margin == best_margin and margin > 0.0 and cid < best_id
++            ):
++                best_margin = margin
++                best_id = cid
++    return (best_id, best_id != id1)
++
++
++def gumbel_top16_switch_gpu(
++    logits_1d: mx.array,
++    seed: int,
++    pos: int,
++    temp: float,
++    top_p: float = 1.0,
++    *,
++    verify_mode: str = "gumbel",
++    enabled: bool = True,
++    domain: int = DOMAIN_DS41,
++) -> Tuple[mx.array, mx.array]:
++    """Single-pass GPU Top-16 + exact p1 + conditional Shared-Gumbel draft switch.
++
++    Returns ``(token_uint32_shape_1, p1_float32_shape_1)`` completely lazy on GPU.
++    """
++    use_switch = can_use_gumbel_top8_switch(verify_mode, temp, enabled)
++    lg = mx.contiguous(logits_1d.reshape(-1).astype(mx.float32))
++    v = int(lg.shape[0])
++    if mx.default_device() == mx.cpu:
++        mx.eval(lg)
++        arr = np.asarray(lg, dtype=np.float32)
++        k_top = min(16, v)
++        idx = np.argpartition(-arr, k_top - 1)[:k_top]
++        cands = [(int(i), float(arr[i])) for i in idx]
++        picked, _ = pick_top8_gumbel_host(
++            cands, seed, pos, temp, top_p,
++            verify_mode=verify_mode, enabled=enabled, domain=domain,
++        )
++        m_val = float(np.max(arr))
++        lse = m_val + float(np.log(np.sum(np.exp(arr - m_val))))
++        p1_val = math.exp(m_val - lse)
++        return mx.array([picked], dtype=mx.uint32), mx.array([p1_val], dtype=mx.float32)
++    s = 32
++    a, b, dmax = top8_switch_params(top_p)
++    inv_t = (1.0 / float(temp)) if float(temp) > 0.0 else 0.0
++    params = mx.array(
++        [
++            int(seed) & 0xFFFFFFFF,
++            (int(seed) >> 32) & 0xFFFFFFFF,
++            int(pos) & 0xFFFFFFFF,
++            (int(pos) >> 32) & 0xFFFFFFFF,
++            int(domain) & 0xFFFFFFFF,
++            v,
++            s,
++            1 if use_switch else 0,
++        ],
++        dtype=mx.uint32,
++    )
++    fparams = mx.array([inv_t, a, b, dmax], dtype=mx.float32)
++    pv, pid, pm, ps = _stoch_kernel("top16_p1")(
++        inputs=[lg, params],
++        grid=(s * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(16 * s,), (16 * s,), (s,), (s,)],
++        output_dtypes=[mx.float32, mx.uint32, mx.float32, mx.float32],
++    )
++    return _stoch_kernel("top16_p2")(
++        inputs=[pv, pid, pm, ps, params, fparams],
++        grid=(32, 1, 1),
++        threadgroup=(32, 1, 1),
++        output_shapes=[(1,), (1,)],
++        output_dtypes=[mx.uint32, mx.float32],
++    )
++
++
++def shared_gumbel_scaled_logits(
++    sampler,
++    logprobs: mx.array,
++    accept_lp_fn: Optional[Callable] = None,
++) -> mx.array:
++    """Apply the sampler's exact filters (top-p, min-p, top-k) and 1/temp scale."""
++    sampling_logits = getattr(sampler, "_mtp_sampling_logits", None)
++    if callable(sampling_logits):
++        return sampling_logits(logprobs)
++    if callable(accept_lp_fn):
++        return accept_lp_fn(sampler, logprobs)
++    temp = float(getattr(sampler, "temp", 1.0) or 1.0)
++    return logprobs * (1.0 / temp)
++
++
++def shared_gumbel_verify_tokens(
++    sampler,
++    combined_lp: mx.array,
++    drafts: mx.array,
++    seed: int,
++    pos_base: int,
++    *,
++    accept_lp_fn: Optional[Callable] = None,
++    domain: int = DOMAIN_DS41,
++) -> mx.array:
++    """Pointwise-exact Shared-Gumbel coupled verification (TVD = 0.0).
++
++    Returns ``[m, target_0..target_k, draft_0..draft_{k-1}]`` as ``int32`` in
++    ONE single-sync array matching the greedy verifier's host-read layout.
++    """
++    k = int(drafts.shape[0])
++    scaled = shared_gumbel_scaled_logits(sampler, combined_lp, accept_lp_fn=accept_lp_fn)
++    targets = shared_gumbel_argmax(scaled, seed, pos_base, domain=domain)  # (k+1,) int32
++    d_i32 = drafts.astype(mx.int32)
++    if k > 0:
++        matches = (targets[:k] == d_i32).astype(mx.int32)
++        m_arr = mx.cumprod(matches).sum().reshape(1)
++    else:
++        m_arr = mx.zeros((1,), dtype=mx.int32)
++    return mx.concatenate([m_arr, targets, d_i32])
++
++
++# ---------------------------------------------------------------------------
++# 3. Stochastic PLD Eligibility Gate (Strict Separation from Leviathan/Chen)
++# ---------------------------------------------------------------------------
++
++
++def is_pld_sampler_eligible(
++    *,
++    shared_gumbel: bool,
++    stochastic_pld: bool,
++    temp: float,
++    top_p: float = 0.0,
++    top_k: int = 0,
++    min_p: float = 0.0,
++) -> bool:
++    """Exact lossless PLD eligibility gate matching ds41-fast §5.2.
++
++    - Greedy (`temp == 0`): always eligible when PLD is enabled.
++    - Stochastic (`temp > 0`): eligible ONLY under Shared-Gumbel (`shared_gumbel=True`)
++      with `stochastic_pld=True`, untruncated `top_p` (`0.0` or `1.0`), `top_k == 0`,
++      and `min_p == 0.0`. Strictly disabled under Leviathan/Chen!
++    """
++    t = float(temp)
++    if not math.isfinite(t) or t < 0.0:
++        return False
++    if t == 0.0:
++        return True
++    if not (shared_gumbel and stochastic_pld):
++        return False
++    tp = float(top_p or 0.0)
++    mp = float(min_p or 0.0)
++    tk = int(top_k or 0)
++    top_p_untruncated = math.isfinite(tp) and (tp == 0.0 or tp == 1.0)
++    return top_p_untruncated and tk == 0 and mp == 0.0
++
++
++# ---------------------------------------------------------------------------
++# 4. Dual-Confidence Causal Cutoff (0 < T <= 0.70, TVD = 0.0)
++# ---------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class DualConfCutoffConfig:
++    enabled: bool = True
++    c_thresh: float = 0.20
++    p_thresh: float = 0.75
++    max_temp: float = 0.70
++
++    def temp_eligible(self, temp: float) -> bool:
++        if not self.enabled:
++            return False
++        t = float(temp)
++        if not math.isfinite(t) or t <= 0.0:
++            return False
++        if self.max_temp <= 0.0:
++            return True
++        return t <= self.max_temp + 1.0e-6
++
++
++DEFAULT_DUAL_CONF_CFG = DualConfCutoffConfig()
++
++
++def dual_conf_prefix_limit_host(
++    draft_confs: Sequence[float],
++    p1: Sequence[float],
++    temp: float,
++    cfg: DualConfCutoffConfig = DEFAULT_DUAL_CONF_CFG,
++) -> int:
++    """Return surviving draft depth in [1..k] under DualConf (0 < T <= max_temp)."""
++    k = len(draft_confs)
++    if k <= 1 or len(p1) != k or not cfg.temp_eligible(temp):
++        return k
++    for j in range(k):
++        cj = float(draft_confs[j])
++        pj = float(p1[j])
++        if not (math.isfinite(cj) and cj >= 0.0 and math.isfinite(pj) and pj >= 0.0):
++            return k
++    c_prod = max(0.0, min(1.0, float(draft_confs[0])))
++    for j in range(1, k):
++        c_prod *= max(0.0, min(1.0, float(draft_confs[j])))
++        pj = max(0.0, min(1.0, float(p1[j])))
++        if c_prod < cfg.c_thresh and pj < cfg.p_thresh:
++            return j
++    return k
++
++
++def dual_conf_prefix_limit_mx(
++    probs: mx.array,
++    p1: mx.array,
++    temp: float,
++    cfg: DualConfCutoffConfig = DEFAULT_DUAL_CONF_CFG,
++) -> mx.array:
++    """Lazy GPU-side DualConf cutoff returning scalar ``mx.int32`` in ``[1..k]``."""
++    k = int(probs.shape[0])
++    if k <= 1 or not cfg.temp_eligible(temp):
++        return mx.array(k, dtype=mx.int32)
++    c_clamped = mx.clip(probs.astype(mx.float32), 0.0, 1.0)
++    p_clamped = mx.clip(p1.astype(mx.float32), 0.0, 1.0)
++    valid = mx.all(mx.isfinite(probs) & (probs >= 0.0) & mx.isfinite(p1) & (p1 >= 0.0))
++    c_prod = mx.cumprod(c_clamped)
++    # Position 0 is always kept; cut at first j >= 1 where c_prod[j] < c_thresh AND p1[j] < p_thresh.
++    keep_tail = ~((c_prod[1:] < cfg.c_thresh) & (p_clamped[1:] < cfg.p_thresh))
++    keep = mx.concatenate([mx.ones((1,), dtype=mx.int32), keep_tail.astype(mx.int32)])
++    cut_k = mx.cumprod(keep).sum().astype(mx.int32)
++    return mx.where(valid, cut_k, mx.array(k, dtype=mx.int32))
++
++
++# ---------------------------------------------------------------------------
++# 5. Right-Censored Kaplan-Meier Adaptive Depth Controller (K = 5..8)
++# ---------------------------------------------------------------------------
++
++# Default static M3 Ultra verify-cycle cost curve (ms) for K = 0..8 drafts
++# (strictly frozen constants — zero live wall-clock feedback -> 100% deterministic!).
++_DEFAULT_KM_COST_CURVE: Tuple[float, ...] = (
++    33.8, 38.3, 43.8, 48.3, 52.4, 55.6, 59.0, 62.5, 66.2
++)
++
++
++class CensoredSurvivalWindow:
++    """Fixed-size ring window for exact right-censored Kaplan-Meier survival S(d)."""
++
++    CAP = 16
++    MAX_DEPTH = 8
++
++    def __init__(self):
++        self.proposed = [0] * self.CAP
++        self.accepted = [0] * self.CAP
++        self.size = 0
++        self.next = 0
++
++    def reset(self) -> None:
++        self.proposed = [0] * self.CAP
++        self.accepted = [0] * self.CAP
++        self.size = 0
++        self.next = 0
++
++    def observe(self, prop: int, acc: int) -> None:
++        if prop <= 0 or acc < 0:
++            return
++        p = max(1, min(int(prop), self.MAX_DEPTH))
++        a = max(0, min(int(acc), p))
++        self.proposed[self.next] = p
++        self.accepted[self.next] = a
++        self.next = (self.next + 1) % self.CAP
++        if self.size < self.CAP:
++            self.size += 1
++
++    def last_was_full_accept(self) -> bool:
++        if self.size <= 0:
++            return True
++        last = (self.next + self.CAP - 1) % self.CAP
++        return self.accepted[last] >= self.proposed[last]
++
++    def km_survival(self, depth_1based: int) -> float:
++        """Exact right-censored Kaplan-Meier product-limit survival S(depth_1based).
++
++        Censored runs (accepted == proposed) exit the risk set at k > proposed
++        and are NEVER penalized as failures at deeper positions.
++        """
++        if depth_1based <= 0 or self.size <= 0:
++            return 1.0
++        d = min(int(depth_1based), self.MAX_DEPTH)
++        km = 1.0
++        for k in range(1, d + 1):
++            risk = 0
++            failures = 0
++            for i in range(self.size):
++                p = self.proposed[i]
++                a = self.accepted[i]
++                if k > p or k > a + 1:
++                    continue
++                risk += 1
++                if k > a:
++                    failures += 1
++            if risk > 0:
++                km *= float(risk - failures) / float(risk)
++        return max(0.0, min(1.0, km))
++
++    def blended_survival(
++        self,
++        depth_1based: int,
++        prior_p: float = 0.80,
++        prior_w: float = 2.0,
++    ) -> float:
++        if depth_1based <= 0:
++            return 1.0
++        p = max(0.0, min(1.0, float(prior_p)))
++        w = max(0.0, float(prior_w))
++        prior = p ** float(depth_1based)
++        n = float(self.size)
++        if n <= 0.0:
++            return prior
++        km = self.km_survival(depth_1based)
++        return (w * prior + n * km) / (w + n)
++
++    def expected_emit(
++        self,
++        k: int,
++        prior_p: float = 0.80,
++        prior_w: float = 2.0,
++    ) -> float:
++        clamped = max(0, min(int(k), self.MAX_DEPTH))
++        total = 1.0
++        for j in range(1, clamped + 1):
++            total += self.blended_survival(j, prior_p, prior_w)
++        return total
++
++
++class KaplanMeierDepthController:
++    """Right-censored Kaplan-Meier adaptive depth controller (K = 5..8).
++
++    Strictly deterministic (ignores wall-clock ``cycle_ms``; uses only frozen
++    static cost curves + request-local survival observations). Compatible with
++    oMLX's ``AcceptanceDepthController`` interface.
++    """
++
++    PROMOTION_MARGIN = 1.05
++    COOLDOWN_STEPS = 2
++    NEURAL_PRIOR_P = 0.80
++    PRIOR_WEIGHT = 2.0
++    _deterministic_no_timing = True
++
++    def __init__(
++        self,
++        base_depth: int = 5,
++        max_depth: int = 8,
++        cost_curve: Optional[Sequence[float]] = None,
++        draft_delta_ms: float = 0.25,
++    ):
++        self.base_k = max(1, min(int(base_depth), 8))
++        self.max_depth = max(self.base_k, min(int(max_depth), 8))
++        self.cur = self.base_k
++        self._warmup = False
++        self.exit_streak = 0
++        self.t = {}
++        self.draft_delta_ms = max(0.0, float(draft_delta_ms))
++        self.surv = CensoredSurvivalWindow()
++        self.consec_accept_ge5 = 0
++        self.consec_k7_full = 0
++        self.consec_low_accept = 0
++        self.escalation_cooldown = 0
++        self.m9_tested = False
++
++        vals = list(_DEFAULT_KM_COST_CURVE if cost_curve is None else [float(v) for v in cost_curve])
++        step = max(1e-3, vals[-1] - vals[-2]) if len(vals) >= 2 else 3.5
++        while len(vals) <= 8:
++            vals.append(vals[-1] + step)
++        self.cost_curve = tuple(vals[:9])
++
++    def _cost_ms(self, k: int) -> float:
++        idx = max(0, min(int(k), len(self.cost_curve) - 1))
++        return max(1.0, float(self.cost_curve[idx]))
++
++    def m9_passes_profitability_gate(self) -> bool:
++        e7 = self.surv.expected_emit(7, self.NEURAL_PRIOR_P, self.PRIOR_WEIGHT)
++        e8 = self.surv.expected_emit(8, self.NEURAL_PRIOR_P, self.PRIOR_WEIGHT)
++        r7 = e7 / self._cost_ms(7)
++        r8 = e8 / (self._cost_ms(8) + self.draft_delta_ms)
++        mult = 1.0 if self.m9_tested else self.PROMOTION_MARGIN
++        return r8 > r7 * mult
++
++    def observe(
++        self,
++        used: int,
++        accepted: int,
++        cycle_ms: float = 0.0,
++        time_sample: bool = True,
++    ) -> None:
++        del cycle_ms, time_sample  # Strictly deterministic; never reads wall-clock time.
++        proposed = max(0, min(int(used), self.max_depth))
++        acc = max(0, min(int(accepted), proposed))
++        if proposed > 0:
++            self.surv.observe(proposed, acc)
++            if proposed >= 8:
++                self.m9_tested = True
++
++        if acc >= 5:
++            self.consec_accept_ge5 += 1
++        else:
++            self.consec_accept_ge5 = 0
++
++        if proposed >= 7 and acc >= 7:
++            self.consec_k7_full += 1
++        else:
++            self.consec_k7_full = 0
++
++        if acc <= 2:
++            self.consec_low_accept += 1
++            if self.consec_low_accept >= 2:
++                self.escalation_cooldown = self.COOLDOWN_STEPS
++            elif self.cur <= self.base_k and self.escalation_cooldown > 0:
++                self.escalation_cooldown -= 1
++            self.cur = self.base_k
++            return
++
++        self.consec_low_accept = 0
++        if self.escalation_cooldown > 0:
++            self.escalation_cooldown -= 1
++            self.cur = self.base_k
++            return
++
++        if self.base_k < 5:
++            self.cur = min(self.max_depth, acc + 1)
++            return
++
++        if self.cur <= 5:
++            nxt = min(7, self.max_depth) if acc >= 5 else self.base_k
++        elif self.cur == 6:
++            if self.consec_accept_ge5 >= 2 and acc >= 6:
++                nxt = min(7, self.max_depth)
++            elif acc >= 5:
++                nxt = 6
++            else:
++                nxt = self.base_k
++        elif self.cur == 7:
++            if self.max_depth >= 8 and self.consec_k7_full >= 2:
++                nxt = 8
++            elif self.consec_accept_ge5 >= 2 and acc >= 6:
++                nxt = 7
++            elif acc >= 5:
++                nxt = 6
++            else:
++                nxt = self.base_k
++        else:
++            if acc >= 7:
++                nxt = min(8, self.max_depth)
++            elif acc >= 6:
++                nxt = min(7, self.max_depth)
++            elif acc >= 5:
++                nxt = min(6, self.max_depth)
++            else:
++                nxt = self.base_k
++
++        if nxt >= 8 and not self.m9_passes_profitability_gate():
++            nxt = min(7, self.max_depth)
++        self.cur = max(self.base_k, min(nxt, self.max_depth))
++
++    def should_exit(self) -> bool:
++        return False
+--- a/omlx/patches/mlx_lm_mtp/context_copy.py
++++ b/omlx/patches/mlx_lm_mtp/context_copy.py
+@@ -265,3 +265,260 @@
+ 
+ 
+ _DEFAULT_PROPOSE = ContextCopy.propose
++
++
++# ---------------------------------------------------------------------------
++# Allocation-Free 4-Gram Suffix Ring PLD (64K ring + 32K open hash table)
++# Matches ds41-fast v0.12.0 `ds41_prompt_lookup.hpp` invariants:
++#   - Fixed-size (~640 KiB) numpy arrays, zero hot-path dict/list allocations.
++#   - Strictly consumed history [0, frontier); pending anchor is query-only.
++#   - Expiry check (cand < window_lo + 3) BEFORE dereferencing previous/tokens.
++#   - Chain walk <= 16, backward extension <= 64, longest match + latest tie-break.
++#   - Cooldown suppression (2 steps after 2 consecutive accepted < 2) with
++#     strong-match neural bypass (match_len >= 16).
++# ---------------------------------------------------------------------------
++
++
++def _hash4_u32(a: int, b: int, c: int, d: int, hash_mask: int = 32767) -> int:
++    x = ((int(a) & 0xFFFFFFFF) << 32) | (int(b) & 0xFFFFFFFF)
++    y = ((int(c) & 0xFFFFFFFF) << 32) | (int(d) & 0xFFFFFFFF)
++    h = (x ^ ((y * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
++    h ^= h >> 30
++    h = (h * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
++    h ^= h >> 27
++    h = (h * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
++    h ^= h >> 31
++    return int(h & hash_mask)
++
++
++class PromptLookup4Gram:
++    """Fixed-memory per-request 4-gram suffix ring PLD (W=65536, H=32768)."""
++
++    W = 65536
++    H = 32768
++    MASK = W - 1
++    HASH_MASK = H - 1
++    INVALID_POS = 0xFFFFFFFF
++    GRAM = 4
++    MAX_CHAIN_WALK = 16
++    MAX_BACKWARD = 64
++    MAX_DRAFT = 8
++    DEFAULT_MIN_MATCH = 6
++    DEFAULT_MIN_TOKENS = 3
++    STRONG_MATCH_BYPASS = 16
++    COOLDOWN_STEPS = 2
++
++    def __init__(self, image_token_id=None):
++        self.tokens = np.zeros(self.W, dtype=np.int32)
++        self.previous = np.full(self.W, self.INVALID_POS, dtype=np.uint32)
++        self.head = np.full(self.H, self.INVALID_POS, dtype=np.uint32)
++        self.end = 0
++        self.image_token_id = None if image_token_id is None else int(image_token_id)
++        self.consec_low_accept = 0
++        self.cooldown = 0
++        self._last_hist_len = 0
++        self._last_tail_tok = None
++
++    def reset(self) -> None:
++        self.end = 0
++        self.head.fill(self.INVALID_POS)
++        self.consec_low_accept = 0
++        self.cooldown = 0
++        self._last_hist_len = 0
++        self._last_tail_tok = None
++
++    def append(self, token: int) -> None:
++        if self.end >= self.INVALID_POS - 1:
++            return
++        tok = int(token)
++        pos = self.end
++        slot = pos & self.MASK
++        self.tokens[slot] = tok
++        self.previous[slot] = self.INVALID_POS
++        self.end = pos + 1
++        if self.end >= self.GRAM:
++            t3 = int(self.tokens[(pos - 3) & self.MASK])
++            t2 = int(self.tokens[(pos - 2) & self.MASK])
++            t1 = int(self.tokens[(pos - 1) & self.MASK])
++            img = self.image_token_id
++            if img is None or (t3 != img and t2 != img and t1 != img and tok != img):
++                b = _hash4_u32(t3, t2, t1, tok, self.HASH_MASK)
++                self.previous[slot] = self.head[b]
++                self.head[b] = pos
++
++    def append_batch(self, toks) -> None:
++        n = len(toks)
++        if n == 0:
++            return
++        start = 0
++        if n > self.W:
++            skip = n - self.W
++            if self.end > 0:
++                adv = self.end + skip
++                self.end = min(adv, self.INVALID_POS - self.W - 1)
++                self.head.fill(self.INVALID_POS)
++            start = skip
++        for i in range(start, n):
++            self.append(int(toks[i]))
++
++    def sync(self, history, committed, frontier: int) -> None:
++        """Index strictly [0, frontier); committed[-1] is query-only."""
++        if frontier != len(history) + len(committed) - 1:
++            raise ValueError('pld frontier disagrees with settled target prefix')
++        if self.end == 0:
++            self.append_batch(history)
++            if history:
++                self._last_tail_tok = int(history[-1])
++        else:
++            if self.end > len(history):
++                raise ValueError('pld index outlived its consumed request prefix')
++            if self._last_tail_tok is not None and int(history[self.end - 1]) != self._last_tail_tok:
++                raise ValueError('pld index prefix diverged from consumed request prefix')
++        n = self.end
++        for tok in history[n:]:
++            self.append(int(tok))
++        for tok in committed[:-1]:
++            self.append(int(tok))
++        if self.end != frontier:
++            raise ValueError('pld index outran consumed frontier')
++        if self.end > 0:
++            self._last_tail_tok = int(self.tokens[(self.end - 1) & self.MASK])
++
++    def _query_tail(self, t3: int, t2: int, t1: int, t0: int, query_base: int, last_valid_cand: int, cap: int):
++        """Core zero-allocation lookup returning ``(copied_tokens, match_len)``."""
++        end = self.end
++        if cap <= 0 or end <= self.GRAM:
++            return [], 0
++        img = self.image_token_id
++        if img is not None and (t3 == img or t2 == img or t1 == img or t0 == img):
++            return [], 0
++        eff_cap = min(int(cap), self.MAX_DRAFT)
++        window_lo = (end - self.W) if end > self.W else 0
++        min_cand = window_lo + (self.GRAM - 1)
++        mask = self.MASK
++        tokens = self.tokens
++        previous = self.previous
++
++        cand = int(self.head[_hash4_u32(t3, t2, t1, t0, self.HASH_MASK)])
++        best_cand = self.INVALID_POS
++        best_len = 0
++        walked = 0
++
++        while cand != self.INVALID_POS and walked < self.MAX_CHAIN_WALK:
++            # Guard expired/out-of-range entries BEFORE dereferencing previous[] or tokens[].
++            if cand >= end or cand < min_cand:
++                break
++            next_cand = int(previous[cand & mask])
++            if cand > last_valid_cand:
++                if next_cand >= cand:
++                    break
++                cand = next_cand
++                continue
++            walked += 1
++
++            if (
++                int(tokens[cand & mask]) == t0
++                and int(tokens[(cand - 1) & mask]) == t1
++                and int(tokens[(cand - 2) & mask]) == t2
++                and int(tokens[(cand - 3) & mask]) == t3
++            ):
++                avail_back = min(cand - window_lo + 1, query_base - window_lo + 1)
++                max_back = min(avail_back, self.MAX_BACKWARD)
++                matched = self.GRAM
++                while matched < max_back:
++                    ctok = int(tokens[(cand - matched) & mask])
++                    qtok = int(tokens[(query_base - matched) & mask])
++                    if ctok != qtok or (img is not None and ctok == img):
++                        break
++                    matched += 1
++                # Newest-first chain: strict '>' keeps longest match with latest tie-break.
++                if matched > best_len:
++                    best_len = matched
++                    best_cand = cand
++                    if best_len >= self.MAX_BACKWARD:
++                        break
++
++            if next_cand >= cand:
++                break
++            cand = next_cand
++
++        if best_cand == self.INVALID_POS:
++            return [], 0
++
++        cont_start = best_cand + 1
++        avail = end - cont_start
++        take = min(eff_cap, avail)
++        out = []
++        for j in range(take):
++            tok = int(tokens[(cont_start + j) & mask])
++            if img is not None and tok == img:
++                break
++            out.append(tok)
++        return out, best_len
++
++    def propose_committed(
++        self,
++        cap: int,
++        *,
++        min_match: int = DEFAULT_MIN_MATCH,
++        min_tokens: int = DEFAULT_MIN_TOKENS,
++        strong_match_bypass: int = STRONG_MATCH_BYPASS,
++    ):
++        """Lookup against the committed ring tail ending at ``end - 1``."""
++        if self.end <= self.GRAM or cap <= 0:
++            return [], 0
++        tail_end = self.end - 1
++        mask = self.MASK
++        t0 = int(self.tokens[tail_end & mask])
++        t1 = int(self.tokens[(tail_end - 1) & mask])
++        t2 = int(self.tokens[(tail_end - 2) & mask])
++        t3 = int(self.tokens[(tail_end - 3) & mask])
++        copied, match_len = self._query_tail(t3, t2, t1, t0, tail_end, tail_end - 1, cap)
++        if match_len < min_match or len(copied) < min_tokens:
++            return [], match_len
++        if self.cooldown > 0 and match_len < strong_match_bypass:
++            return [], match_len
++        return copied, match_len
++
++    def propose(
++        self,
++        anchor: int,
++        cap: int,
++        *,
++        min_match: int = DEFAULT_MIN_MATCH,
++        min_tokens: int = DEFAULT_MIN_TOKENS,
++        strong_match_bypass: int = STRONG_MATCH_BYPASS,
++    ):
++        """Lookup using consumed ring + pending ``anchor`` (query-only, never indexed)."""
++        if self.end < self.GRAM or cap <= 0:
++            return [], 0
++        mask = self.MASK
++        t0 = int(anchor)
++        t1 = int(self.tokens[(self.end - 1) & mask])
++        t2 = int(self.tokens[(self.end - 2) & mask])
++        t3 = int(self.tokens[(self.end - 3) & mask])
++        copied, match_len = self._query_tail(t3, t2, t1, t0, self.end, self.end - 2, cap)
++        if match_len < min_match or len(copied) < min_tokens:
++            return [], match_len
++        if self.cooldown > 0 and match_len < strong_match_bypass:
++            return [], match_len
++        return copied, match_len
++
++    def observe(self, proposed: int, accepted: int) -> None:
++        del proposed
++        if int(accepted) < 2:
++            self.consec_low_accept += 1
++            if self.consec_low_accept >= 2:
++                self.cooldown = self.COOLDOWN_STEPS
++                self.consec_low_accept = 0
++        else:
++            self.consec_low_accept = 0
++            self.cooldown = 0
++
++    def tick_neural(self) -> None:
++        if self.cooldown > 0:
++            self.cooldown -= 1
++
++    def resident_bytes(self) -> int:
++        return int(self.tokens.nbytes + self.previous.nbytes + self.head.nbytes)
++
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -782,6 +782,10 @@
+     tree_cycles: int = 0
+     tree_branch_hits: int = 0
+     tree_branch_extra_toks: int = 0
++    pld_proposed: int = 0
++    pld_accepted: int = 0
++    dual_conf_cuts: int = 0
++    shared_gumbel_cycles: int = 0
+     cycles: int = 0  # number of verify cycles run
+     accepts: int = 0  # accepted draft tokens (depth-k: sum over positions)
+     rejects: int = 0  # cycles that ended in a rejection
+@@ -867,6 +871,10 @@
+     draft_tree_bundle: Optional[Any] = None
+     draft_host_bundle: Optional[Any] = None
+     draft_ids_host: Optional[List[int]] = None
++    gumbel_seed: Optional[int] = None
++    gumbel_pos: int = 0
++    pld_index: Optional[Any] = None
++    pld_cycle: bool = False
+     # A consumed priming context proves this request's hidden capture works.
+     head_history_primed: bool = False
+     # Sampler for draft tokens (lazily resolved). For stochastic target
+@@ -2929,8 +2937,30 @@
+         if getattr(candidate, "_omlx_dspark_decode_enabled", False):
+             return candidate
+     return None
++
++
++def _shared_gumbel_enabled(gen_batch: Any, host: Any = None) -> bool:
++    if _is_greedy(gen_batch):
++        return False
++    if host is None:
++        host = _dspark_host(gen_batch.model)
++    return host is not None and bool(getattr(host, "_omlx_dspark_shared_gumbel", False))
++
+ 
++def _ensure_gumbel_seed(gen_batch: Any, state: _MtpState, sampler: Any) -> int:
++    if state.gumbel_seed is None:
++        explicit = getattr(gen_batch, "_omlx_gumbel_seed", None)
++        if explicit is None:
++            explicit = getattr(sampler, "_mtp_gumbel_seed", None)
++        if explicit is not None:
++            state.gumbel_seed = int(explicit) & 0xFFFFFFFFFFFFFFFF
++        else:
++            import secrets
+ 
++            state.gumbel_seed = secrets.randbits(64)
++    return int(state.gumbel_seed)
++
++
+ def _dspark_next_drafts(
+     gen_batch: Any,
+     state: _MtpState,
+@@ -2959,7 +2989,11 @@
+     state.draft_ids_host = None
+     if depth is None:
+         depth = state.controller.cur if state.controller is not None else state.depth
+-    depth = min(int(depth), int(getattr(host.args, "dspark_block_size", depth)))
++    max_block_depth = max(
++        int(getattr(host.args, "dspark_block_size", depth)),
++        int(getattr(host, "_omlx_dspark_adaptive_max_depth", 0) or 0),
++    )
++    depth = min(int(depth), max_block_depth)
+     n = int(committed.shape[0])
+     if depth <= 0:
+         host.dspark_append_context(hidden_rows, state.mtp_cache)
+@@ -2978,6 +3012,19 @@
+     )
+     state.hist_offset += n
+ 
++    sampler = _resolve_sampler(gen_batch)
++    procs = _proc_list(gen_batch)
++    is_greedy = _is_greedy(gen_batch)
++    shared_gumbel = _shared_gumbel_enabled(gen_batch, host)
++    s_temp = float(getattr(sampler, "temp", 0.0) or 0.0)
++    s_top_p = float(getattr(sampler, "top_p", 0.0) or 0.0)
++    use_dual_conf = (
++        not is_greedy
++        and bool(getattr(host, "_omlx_dspark_dual_conf_cutoff", False))
++        and depth > 1
++        and (0.0 < s_temp <= 0.70 + 1.0e-6)
++    )
++
+     conf_thr = getattr(host, "_omlx_dspark_confidence_threshold", None)
+     conf_cost = getattr(host, "_omlx_dspark_confidence_cost_curve", None)
+     conf_fn = getattr(host, "dspark_confidence", None)
+@@ -2986,12 +3033,10 @@
+         and (
+             (conf_cost is not None and len(conf_cost) >= 2 and depth >= 1)
+             or (conf_thr is not None and depth > 1)
++            or use_dual_conf
+         )
+     )
+ 
+-    sampler = _resolve_sampler(gen_batch)
+-    procs = _proc_list(gen_batch)
+-    is_greedy = _is_greedy(gen_batch)
+     markov_argmax_fn = getattr(host, "dspark_markov_argmax", None)
+     markov_top2_fn = getattr(host, "dspark_markov_top2", None)
+     use_greedy_argmax = (
+@@ -3009,6 +3054,7 @@
+     draft_toks: List[Any] = []
+     draft_tok2s: List[Any] = []
+     draft_margins: List[Any] = []
++    draft_p1s: List[Any] = []
+     draft_lps: List[Any] = []
+     draft_accept_lps: List[Any] = []
+     markov_embs: List[Any] = []
+@@ -3032,10 +3078,43 @@
+     elif use_greedy_argmax:
+         for idx in range(depth):
+             token, embedding = markov_argmax_fn(previous, logits[0, idx])
++            if use_conf:
++                markov_embs.append(embedding)
++            token = _ensure_uint32(token)
++            draft_toks.append(token)
++            previous = token.reshape(1)
++    elif shared_gumbel:
++        from .stochastic_spec import gumbel_top16_switch_gpu
++
++        seed = _ensure_gumbel_seed(gen_batch, state, sampler)
++        pos_base = int(state.gumbel_pos)
++        use_top16 = bool(getattr(host, "_omlx_dspark_shared_gumbel_top16", True))
++        for idx in range(depth):
++            try:
++                logits_2d, embedding = host.dspark_markov(previous, bias=logits[0, idx])
++            except TypeError:
++                bias, embedding = host.dspark_markov(previous)
++                logits_2d = logits[:, idx, :] + bias
+             if use_conf:
+                 markov_embs.append(embedding)
++            if procs is not None and prev_buf is not None:
++                prefix = mx.concatenate(
++                    [prev_buf.astype(mx.int32), anchor.reshape(1).astype(mx.int32)]
++                    + [token.reshape(1).astype(mx.int32) for token in draft_toks]
++                )
++                logits_2d = _apply_processors(procs, prefix, logits_2d)
++            token, p1_arr = gumbel_top16_switch_gpu(
++                logits_2d[0],
++                seed,
++                pos_base + idx,
++                s_temp,
++                s_top_p,
++                verify_mode="gumbel",
++                enabled=use_top16,
++            )
+             token = _ensure_uint32(token)
+             draft_toks.append(token)
++            draft_p1s.append(p1_arr)
+             previous = token.reshape(1)
+     else:
+         for idx in range(depth):
+@@ -3053,6 +3132,8 @@
+                 )
+                 logits_2d = _apply_processors(procs, prefix, logits_2d)
+             lp_2d = _logprobs(logits_2d)
++            if use_dual_conf:
++                draft_p1s.append(mx.exp(mx.max(lp_2d, axis=-1)))
+             token, accept_lp = _sample_draft_with_logprobs(sampler, lp_2d)
+             token = _ensure_uint32(token)
+             draft_toks.append(token)
+@@ -3135,6 +3216,15 @@
+                 if min_k > 0:
+                     cut_k = mx.maximum(cut_k, mx.array(min_k, dtype=mx.int32))
+                 state.draft_cut_k = cut_k
++            if use_dual_conf and len(draft_p1s) == depth:
++                from .stochastic_spec import dual_conf_prefix_limit_mx
++
++                p1_vec = mx.concatenate(draft_p1s).astype(mx.float32)
++                dc_cut = dual_conf_prefix_limit_mx(probs, p1_vec, s_temp)
++                if state.draft_cut_k is None:
++                    state.draft_cut_k = dc_cut
++                else:
++                    state.draft_cut_k = mx.minimum(state.draft_cut_k, dc_cut)
+     if state.draft_tree_bundle is not None:
+         mx.async_eval(state.draft_tree_bundle[3], state.draft_tree_bundle[4])
+     elif state.draft_host_bundle is not None:
+@@ -3405,8 +3495,31 @@
+     next_main_logits = logits[:, -1, :]  # (1, vocab) — distribution after main_tok
+     next_main_logits = _apply_processors(procs, prev_buf, next_main_logits)
+     next_main_lp = _logprobs(next_main_logits)
+-    next_main_tok = sampler(next_main_lp)  # (1,)
++    init_gumbel_seed: Optional[int] = None
++    init_gumbel_pos = len(gen_batch.tokens[0]) + 1
++    if _shared_gumbel_enabled(gen_batch):
++        from .stochastic_spec import shared_gumbel_argmax, shared_gumbel_scaled_logits
+ 
++        explicit = getattr(gen_batch, "_omlx_gumbel_seed", None)
++        if explicit is None:
++            explicit = getattr(sampler, "_mtp_gumbel_seed", None)
++        if explicit is not None:
++            init_gumbel_seed = int(explicit) & 0xFFFFFFFFFFFFFFFF
++        else:
++            import secrets
++
++            init_gumbel_seed = secrets.randbits(64)
++        next_main_tok = _ensure_uint32(
++            shared_gumbel_argmax(
++                shared_gumbel_scaled_logits(sampler, next_main_lp, accept_lp_fn=_accept_lp_for),
++                init_gumbel_seed,
++                init_gumbel_pos,
++            )
++        )
++        init_gumbel_pos += 1
++    else:
++        next_main_tok = sampler(next_main_lp)  # (1,)
++
+     chain, depth, head_clone = _resolve_mtp_chain_depth(gen_batch.model)
+ 
+     successor_terminal = None
+@@ -3427,6 +3540,8 @@
+         state.chain = True
+         state.depth = depth
+         state.head_clone = head_clone
++        state.gumbel_seed = init_gumbel_seed
++        state.gumbel_pos = init_gumbel_pos
+         if drafter is not None:
+             # Block drafters keep their own per-request context and draft a
+             # fixed block, so neither the head cache nor the depth
+@@ -4197,6 +4312,45 @@
+     from .semantic_horizon import SemanticGuardError
+     host = _dspark_host(gen_batch.model)
+     if not context_copy.ENABLED or host is None or len(gen_batch.uids) != 1:
++        return []
++    if not _is_greedy(gen_batch) and bool(getattr(host, "_omlx_dspark_stochastic_pld", False)):
++        from .stochastic_spec import is_pld_sampler_eligible
++
++        sampler = _resolve_sampler(gen_batch)
++        shared_gumbel = _shared_gumbel_enabled(gen_batch, host)
++        s_temp = float(getattr(sampler, "temp", 0.0) or 0.0)
++        s_top_p = float(getattr(sampler, "top_p", 0.0) or 0.0)
++        s_top_k = int(getattr(sampler, "top_k", 0) or 0)
++        s_min_p = float(getattr(sampler, "min_p", 0.0) or 0.0)
++        if not is_pld_sampler_eligible(
++            shared_gumbel=shared_gumbel,
++            stochastic_pld=True,
++            temp=s_temp,
++            top_p=s_top_p,
++            top_k=s_top_k,
++            min_p=s_min_p,
++        ):
++            return []
++        if state.pld_index is None:
++            state.pld_index = context_copy.PromptLookup4Gram(
++                getattr(host.args, "image_token_id", None)
++            )
++        frontier = state.hist_offset + len(committed_ids)
++        try:
++            state.pld_index.sync(gen_batch.tokens[0], committed_ids, frontier)
++        except ValueError as exc:
++            raise SemanticGuardError(str(exc)) from exc
++        depth = state.controller.cur if state.controller is not None else state.depth
++        room = gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - len(committed_ids) - 1
++        cap = min(int(room), int(depth), context_copy.PromptLookup4Gram.MAX_DRAFT)
++        if cap < context_copy.PromptLookup4Gram.DEFAULT_MIN_TOKENS:
++            state.pld_index.tick_neural()
++            return []
++        copied, _ = state.pld_index.propose(committed_ids[-1], cap)
++        if copied:
++            state.pld_cycle = True
++            return copied
++        state.pld_index.tick_neural()
+         return []
+     if state.context_copy is None:
+         state.context_copy = context_copy.ContextCopy(getattr(host.args, 'image_token_id', None))
+@@ -4665,6 +4819,8 @@
+                 state.draft_accept_lps = state.draft_accept_lps[:cut_k]
+             state.stats.confidence_cuts += 1
+             state.stats.confidence_saved_rows += full_k - cut_k
++            if not is_greedy and _ds_host is not None and getattr(_ds_host, "_omlx_dspark_dual_conf_cutoff", False):
++                state.stats.dual_conf_cuts += 1
+         elif (
+             graft_s is not None
+             and state.context_copy is not None
+@@ -4836,6 +4992,19 @@
+         else:
+             if is_greedy and procs is None and rows.dtype == mx.float32:
+                 step_tok = _greedy_targets(rows[:1])
++            elif _shared_gumbel_enabled(gen_batch, _ds_host):
++                from .stochastic_spec import shared_gumbel_argmax, shared_gumbel_scaled_logits
++
++                seed = _ensure_gumbel_seed(gen_batch, state, sampler)
++                step_tok = _ensure_uint32(
++                    shared_gumbel_argmax(
++                        shared_gumbel_scaled_logits(
++                            sampler, combined_lp[:1], accept_lp_fn=_accept_lp_for
++                        ),
++                        seed,
++                        int(state.gumbel_pos),
++                    )
++                )
+             else:
+                 step_tok = _ensure_uint32(sampler(combined_lp[:1]).reshape(1))
+             emit_last_id = int(step_tok.tolist()[0])
+@@ -4887,6 +5056,29 @@
+         t0 = time.perf_counter()
+         emit_last_id = int(target_ids[m] if m < k else target_ids[k])
+         emit_last_lp = None if combined_lp is None else combined_lp[m if m < k else k]
++    elif _shared_gumbel_enabled(gen_batch, _ds_host) and stochastic_result is None:
++        # Lossless Shared-Gumbel coupled verification (pointwise 0-ULP identical
++        # to non-speculative Shared-Gumbel sampling for every seed, TVD = 0.0).
++        from .stochastic_spec import shared_gumbel_verify_tokens
++
++        seed = _ensure_gumbel_seed(gen_batch, state, sampler)
++        result = shared_gumbel_verify_tokens(
++            sampler,
++            combined_lp,
++            state.drafts,
++            seed,
++            int(state.gumbel_pos),
++            accept_lp_fn=_accept_lp_for,
++        )
++        host = result.tolist()
++        m = int(host[0])
++        target_ids = host[1 : k + 2]
++        draft_ids = host[k + 2 :]
++        state.stats.backbone_ms += (time.perf_counter() - t0) * 1000
++        t0 = time.perf_counter()
++        state.stats.shared_gumbel_cycles += 1
++        emit_last_id = int(target_ids[m if m < k else k])
++        emit_last_lp = combined_lp[m if m < k else k]
+     else:
+         # Stochastic: batched Leviathan/Chen acceptance computed in-graph —
+         # per-position ratios of the filtered target rows (p) against the
+@@ -5036,7 +5228,12 @@
+     if copy_cycle:
+         state.stats.copy_verified += k
+         state.stats.copy_accepted += m
+-        state.context_copy.observe(m, k)
++        if state.pld_cycle and state.pld_index is not None:
++            state.pld_index.observe(k, m)
++            state.stats.pld_accepted += m
++            state.pld_cycle = False
++        elif state.context_copy is not None:
++            state.context_copy.observe(m, k)
+     elif _dspark_host(gen_batch.model) is not None:
+         if graft_count > 0:
+             native_m = min(m, graft_base_k)
+@@ -5055,9 +5252,19 @@
+     state.stats.sample_ms += (time.perf_counter() - t0) * 1000
+ 
+     accept_ms = (time.perf_counter() - cycle_t0) * 1000
++    if _shared_gumbel_enabled(gen_batch, _ds_host):
++        state.gumbel_pos += m + 1
++    controller_observed = False
++    if (
++        state.controller is not None
++        and getattr(state.controller, "_deterministic_no_timing", False)
++    ):
++        state.controller.observe(k, m, 0.0)
++        controller_observed = True
+ 
+     def draft_next():
+         state.copy_drafts = False
++        state.pld_cycle = False
+         state.draft_cut_k = None
+         state.draft_graft_s = None
+         state.draft_tree_bundle = None
+@@ -5104,15 +5311,20 @@
+                 state.drafts = mx.array(copied, dtype=mx.uint32)
+                 state.draft_ids_host = [int(x) for x in copied]
+                 state.draft_lps = []
+-                ids = mx.array(copied, dtype=mx.int32)[:, None]
+-                vocab_n = (
+-                    combined_lp.shape[-1]
+-                    if combined_lp is not None
+-                    else int(getattr(getattr(_ds_host, "args", None), "vocab_size", 0) or 0)
+-                )
+-                state.draft_accept_lps = SparseDraftQ(ids, mx.zeros(ids.shape), vocab_n)
++                if _shared_gumbel_enabled(gen_batch, _ds_host):
++                    state.draft_accept_lps = []
++                else:
++                    ids = mx.array(copied, dtype=mx.int32)[:, None]
++                    vocab_n = (
++                        combined_lp.shape[-1]
++                        if combined_lp is not None
++                        else int(getattr(getattr(_ds_host, "args", None), "vocab_size", 0) or 0)
++                    )
++                    state.draft_accept_lps = SparseDraftQ(ids, mx.zeros(ids.shape), vocab_n)
+                 state.copy_drafts = True
+                 state.stats.copy_proposed += len(copied)
++                if state.pld_cycle:
++                    state.stats.pld_proposed += len(copied)
+                 mx.async_eval(state.drafts)
+         else:
+             draft_jobs.append((gen_batch, state, hidden_rows, committed, prev_buf))
+@@ -5167,7 +5379,7 @@
+         if materialize_boundary_emit:
+             _materialize_mtp_boundary_emit(gen_batch, state)
+             state.boundary_emit_pending = False
+-        if state.controller is not None:
++        if state.controller is not None and not controller_observed:
+             was_warmup = bool(state.controller._warmup)
+             keepalive = bool(getattr(state.mtp_cache, "fold_keepalive", False))
+             if keepalive:
+@@ -5236,7 +5448,21 @@
+     _clear_rollback(gen_batch.prompt_cache)
+     next_logits = _apply_processors(procs, prev_buf, logits[:, -1, :])
+     next_lp_2d = _logprobs(next_logits)
+-    next_tok = _ensure_uint32(_resolve_sampler(gen_batch)(next_lp_2d))
++    if _shared_gumbel_enabled(gen_batch):
++        from .stochastic_spec import shared_gumbel_argmax, shared_gumbel_scaled_logits
++
++        sampler = _resolve_sampler(gen_batch)
++        seed = _ensure_gumbel_seed(gen_batch, state, sampler)
++        next_tok = _ensure_uint32(
++            shared_gumbel_argmax(
++                shared_gumbel_scaled_logits(sampler, next_lp_2d, accept_lp_fn=_accept_lp_for),
++                seed,
++                int(state.gumbel_pos),
++            )
++        )
++        state.gumbel_pos += 1
++    else:
++        next_tok = _ensure_uint32(_resolve_sampler(gen_batch)(next_lp_2d))
+     mx.eval(next_tok)
+     state.stats.backbone_ms += (time.perf_counter() - t0) * 1000
+ 
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -907,7 +907,14 @@
+ def proposal_forward(model, input_ids, cache, draft_length=None):
+     """Compute parallel draft logits; the shared loop applies Markov biases."""
+     c = model._config
+-    width = max(1, min(draft_length or c.dspark_block_size, c.dspark_block_size))
++    max_width = min(
++        8,
++        max(
++            c.dspark_block_size,
++            int(getattr(model, "_omlx_dspark_adaptive_max_depth", c.dspark_block_size) or c.dspark_block_size),
++        ),
++    )
++    width = max(1, min(draft_length or c.dspark_block_size, max_width))
+     input_ids = input_ids.reshape(input_ids.shape[0], -1)[:, -1:]
+     ids = mx.concatenate(
+         [
+@@ -1300,7 +1307,14 @@
+     if b_cnt == 0:
+         return [], []
+     c = model._config
+-    width = max(1, min(draft_length or c.dspark_block_size, c.dspark_block_size))
++    max_width = min(
++        8,
++        max(
++            c.dspark_block_size,
++            int(getattr(model, "_omlx_dspark_adaptive_max_depth", c.dspark_block_size) or c.dspark_block_size),
++        ),
++    )
++    width = max(1, min(draft_length or c.dspark_block_size, max_width))
+     r_tot = b_cnt * width
+     if b_cnt == 1 or not all(DF.supported(st, st._config) for st in model.mtp):
+         lg_list, h_list = [], []
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -68,6 +68,12 @@
+         tree_cost_curve=None,
+         draft_head_mode=None,
+         pack_moe_scales=False,
++        shared_gumbel=False,
++        shared_gumbel_top16_switch=True,
++        adaptive_km_depth=False,
++        adaptive_km_max_depth=8,
++        dual_conf_cutoff=False,
++        stochastic_pld=False,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -128,6 +134,18 @@
+             from . import decode_moe
+ 
+             decode_moe.pack_moe_ue8m0_scales(self)
++        self._omlx_dspark_shared_gumbel = bool(enabled and shared_gumbel)
++        self._omlx_dspark_shared_gumbel_top16 = bool(
++            enabled and shared_gumbel and shared_gumbel_top16_switch
++        )
++        self._omlx_dspark_adaptive_km_depth = bool(enabled and adaptive_km_depth)
++        self._omlx_dspark_adaptive_max_depth = (
++            max(self._omlx_mtp_depth, min(8, int(adaptive_km_max_depth)))
++            if self._omlx_dspark_adaptive_km_depth
++            else self._omlx_mtp_depth
++        )
++        self._omlx_dspark_dual_conf_cutoff = bool(enabled and dual_conf_cutoff)
++        self._omlx_dspark_stochastic_pld = bool(enabled and stochastic_pld)
+ 
+     def _prepare_dspark_draft_head(self, mode):
+         from . import head
+@@ -149,6 +167,16 @@
+         return None
+ 
+     def make_mtp_depth_controller(self, depth):
++        if getattr(self, "_omlx_dspark_adaptive_km_depth", False):
++            from ..mlx_lm_mtp.stochastic_spec import KaplanMeierDepthController
++
++            return KaplanMeierDepthController(
++                base_depth=min(int(depth), self._config.dspark_block_size),
++                max_depth=int(
++                    getattr(self, "_omlx_dspark_adaptive_max_depth", 8) or 8
++                ),
++                cost_curve=getattr(self, "_omlx_dspark_confidence_cost_curve", None),
++            )
+         if (
+             getattr(self, "_omlx_dspark_confidence_cost_curve", None) is not None
+             or getattr(self, "_omlx_dspark_confidence_threshold", None) is not None

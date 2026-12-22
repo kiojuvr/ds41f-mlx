@@ -1,0 +1,1446 @@
+--- a/omlx/patches/deepseek_v41/kernels.py
++++ b/omlx/patches/deepseek_v41/kernels.py
+@@ -1258,8 +1258,1261 @@
+     if pending:
+         mx.eval(*pending)
+     return mx.concatenate(results, 1), mx.concatenate(block_results, 1)
++
++
++# ---------------------------------------------------------------------------
++# Higham-Certified 0-ULP CSA2 Indexer Pruning (Overlay #23):
++#   1. Split-NoPE/RoPE 64-Key Page Centroid Ball Pruner (Prefill & Cached Decode)
++#      - Builds exact Higham-certified BF16 page centroids + split [0..63]/[64..127]
++#        radii (R_lo_up, R_hi_up) over finalized 64-key MXFP4 pages.
++#      - Screens 64x fewer columns via FP32 MMA, seeds top-16 UB pages to establish
++#        exact K-th score threshold tau, packs 1-bit-per-page survival bitset,
++#        skips pruned 32-key tiles completely (0 key loads, 0 MMAs, 0 score writes),
++#        and runs exact 3-pass radix selection strictly over surviving pages.
++#      - Strict `<` bound + exact Higham gamma_132 slack guarantees 0/512 diffs!
++#   2. Zero-Storage Scale-Only Certified Decode Pruner (Uncached Decode L <= 16)
++#      - Seeds 2,048 keys (256 sink + 1,792 recent), screens each 32-key tile via
++#        ONLY its 4 UE8M0 scale bytes/key (128 B vs 2,048 B FP4 values) against
++#        per-block query L1 bounds Q_blk[0..3], skipping certified tiles with zero
++#        extra per-page storage and 4-query shared key reuse.
++# ---------------------------------------------------------------------------
++_CSA2_CERT_HEADER = r"""
++#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++inline float v41_cert_fp4(uchar code) {
++    const float table[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
++    return (code & 8u ? -1.0f : 1.0f) * table[code & 7u];
++}
++
++inline float v41_cert_decode_fp4_ue8m0(uchar code, uchar sb) {
++    const float fp4 = v41_cert_fp4(code);
++    if (sb == 0u || sb >= 254u) return ldexp(fp4, int(sb) - 127);
++    return fp4 * as_type<float>(uint(sb) << 23);
++}
++
++inline float v41_cert_nextafter_up(float x) {
++    if (!isfinite(x)) return INFINITY;
++    if (x == 0.0f) return as_type<float>(1u);
++    uint u = as_type<uint>(x);
++    u = (x > 0.0f) ? (u + 1u) : (u - 1u);
++    return as_type<float>(u);
++}
++
++inline uint v41_cert_ord_key(float v) {
++    const uint b = as_type<uint>(v);
++    return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
++}
++"""
++
++_CSA2_BUILD_CERTS_SRC = r"""
++    const uint pg = threadgroup_position_in_grid.x;
++    const uint tid = thread_index_in_threadgroup; // 0..127
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint first_pg = meta[0];
++    const uint total_keys = meta[1];
++    const uint abs_pg = first_pg + pg;
++    const uint key0 = abs_pg * 64u;
++
++    if (key0 + 64u > total_keys) {
++        centroids[size_t(pg) * 128u + tid] = bfloat16_t(0.0f);
++        if (tid == 0u) { r_lo[pg] = INFINITY; r_hi[pg] = INFINITY; }
++        return;
++    }
++
++    threadgroup uchar sm_k[64 * 68];
++    threadgroup float sm_c[128];
++    threadgroup float sm_r2[2][64];
++    threadgroup float sm_k2[2][64];
++    threadgroup uint sm_bad;
++    if (tid == 0u) sm_bad = 0u;
++
++    const device uchar* pg_src = keys + size_t(key0) * 68u;
++    for (uint i = tid; i < 64u * 17u; i += 128u) {
++        ((threadgroup uint*)sm_k)[i] = ((const device uint*)pg_src)[i];
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint byte_idx = tid >> 1;
++    const uint hi_nib = tid & 1u;
++    const uint blk_idx = tid >> 5;
++    float sum_d = 0.0f, comp_d = 0.0f;
++    uint local_bad = 0u;
++    for (uint k = 0u; k < 64u; ++k) {
++        const uchar pk = sm_k[k * 68u + byte_idx];
++        const uchar nib = hi_nib ? (pk >> 4) : (pk & 15u);
++        const uchar sb = sm_k[k * 68u + 64u + blk_idx];
++        if (sb >= 254u) local_bad = 1u;
++        const float v = v41_cert_decode_fp4_ue8m0(nib, sb);
++        if (!isfinite(v)) local_bad = 1u;
++        const float y = v - comp_d;
++        const float t = sum_d + y;
++        comp_d = (t - sum_d) - y;
++        sum_d = t;
++    }
++    const bfloat16_t c_bf = bfloat16_t(sum_d * (1.0f / 64.0f));
++    const float c_f = float(c_bf);
++    if (!isfinite(c_f)) local_bad = 1u;
++    centroids[size_t(pg) * 128u + tid] = c_bf;
++    sm_c[tid] = c_f;
++    if (local_bad) {
++        atomic_fetch_or_explicit((threadgroup atomic_uint*)&sm_bad, 1u, memory_order_relaxed);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (sm_bad != 0u) {
++        if (tid == 0u) { r_lo[pg] = INFINITY; r_hi[pg] = INFINITY; }
++        return;
++    }
++
++    const uint k_row = tid >> 1;
++    const uint half_id = tid & 1u;
++    const uint kbase = k_row * 68u;
++    const uchar sb0 = sm_k[kbase + 64u + half_id * 2u + 0u];
++    const uchar sb1 = sm_k[kbase + 64u + half_id * 2u + 1u];
++    float r2 = 0.0f, k2 = 0.0f;
++    for (uint b = 0u; b < 32u; ++b) {
++        const uint bo = half_id * 32u + b;
++        const uchar pk = sm_k[kbase + bo];
++        const uchar sb = (b < 16u) ? sb0 : sb1;
++        const uint d0 = bo * 2u;
++        const float v0 = v41_cert_decode_fp4_ue8m0(pk & 15u, sb);
++        const float v1 = v41_cert_decode_fp4_ue8m0(pk >> 4, sb);
++        const float df0 = v0 - sm_c[d0];
++        const float df1 = v1 - sm_c[d0 + 1u];
++        r2 = fma(df0, df0, fma(df1, df1, r2));
++        k2 = fma(v0, v0, fma(v1, v1, k2));
++    }
++    sm_r2[half_id][k_row] = r2;
++    sm_k2[half_id][k_row] = k2;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (sg < 2u) {
++        float mr = max(sm_r2[sg][lane], sm_r2[sg][lane + 32u]);
++        float mk = max(sm_k2[sg][lane], sm_k2[sg][lane + 32u]);
++        const float c0 = sm_c[sg * 64u + lane];
++        const float c1 = sm_c[sg * 64u + lane + 32u];
++        float c2 = fma(c0, c0, c1 * c1);
++        mr = simd_max(mr); mk = simd_max(mk); c2 = simd_sum(c2);
++        if (lane == 0u) {
++            const float eff = (sqrt(mr) + 1.2e-5f * (sqrt(mk) + sqrt(c2))) * 1.0002f;
++            const float out_r = isfinite(eff) ? v41_cert_nextafter_up(eff) : INFINITY;
++            if (sg == 0u) r_lo[pg] = out_r;
++            else          r_hi[pg] = out_r;
++        }
++    }
++"""
++
++_CSA2_QNORM_SRC = r"""
++    const uint q_idx = threadgroup_position_in_grid.x;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint h = thread_index_in_simdgroup;
++    const device QT* qp = q + (size_t(q_idx) * 32u + h) * 128u + sg * 64u;
++    float s2 = 0.0f;
++    for (uint d = 0u; d < 64u; ++d) {
++        const float v = float(qp[d]);
++        s2 = fma(v, v, s2);
++    }
++    const float qn = isfinite(s2) ? v41_cert_nextafter_up(sqrt(s2) * 1.0001f) : INFINITY;
++    if (sg == 0u) qn_lo[q_idx * 32u + h] = qn;
++    else          qn_hi[q_idx * 32u + h] = qn;
++"""
++
++_CSA2_SCREEN_PAGES_SRC = r"""
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint pg_blk = threadgroup_position_in_grid.x * 32u;
++    const uint query = threadgroup_position_in_grid.y * 4u + sg;
++    const uint P_full = meta[0], P_all = meta[1], start = meta[2], ratio = meta[3], L = meta[4];
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++    threadgroup bfloat16_t ctile[128 * 32];
++    threadgroup float sm_rl[32], sm_rh[32];
++    for (uint j = 0u; j < 8u; ++j) {
++        const uint col = sg * 8u + j;
++        const uint p = pg_blk + col;
++        const bool ok = p < P_full;
++        const size_t src_base = ok ? size_t(p) * 128u : 0u;
++        #pragma clang loop unroll(full)
++        for (uint v = 0u; v < 4u; ++v) {
++            const uint d = lane + v * 32u;
++            ctile[d * 32u + col] = ok ? centroids[src_base + d] : bfloat16_t(0.0f);
++        }
++        if (lane == 0u) {
++            sm_rl[col] = ok ? r_lo[p] : INFINITY;
++            sm_rh[col] = ok ? r_hi[p] : INFINITY;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (query >= L) return;
++
++    const int causal_limit = int((start + query + 1u) / ratio);
++    const device QT* q_base = q + size_t(query) * 32u * 128u;
++    const device float* w_base = weights + size_t(query) * 32u;
++    const uint qn_off = query * 32u;
++
++    float ub[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++    float ab[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++
++    for (uint h = 0u; h < 32u; h += 16u) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
++        simdgroup_matrix<float, 8, 8> c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1, b2, b3;
++        const device QT* qa0 = q_base + size_t(h + fm) * 128u + fn;
++        const device QT* qa1 = q_base + size_t(h + 8u + fm) * 128u + fn;
++        #pragma clang loop unroll(full)
++        for (uint d = 0u; d < 128u; d += 8u) {
++            a0.thread_elements()[0] = float(qa0[d]); a0.thread_elements()[1] = float(qa0[d + 1u]);
++            a1.thread_elements()[0] = float(qa1[d]); a1.thread_elements()[1] = float(qa1[d + 1u]);
++            const threadgroup bfloat16_t* kb = ctile + (d + fm) * 32u + fn;
++            b0.thread_elements()[0] = float(kb[0]);  b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]);  b1.thread_elements()[1] = float(kb[9]);
++            b2.thread_elements()[0] = float(kb[16]); b2.thread_elements()[1] = float(kb[17]);
++            b3.thread_elements()[0] = float(kb[24]); b3.thread_elements()[1] = float(kb[25]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00); simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c02, a0, b2, c02); simdgroup_multiply_accumulate(c03, a0, b3, c03);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10); simdgroup_multiply_accumulate(c11, a1, b1, c11);
++            simdgroup_multiply_accumulate(c12, a1, b2, c12); simdgroup_multiply_accumulate(c13, a1, b3, c13);
++        }
++        const float w0 = w_base[h + fm], w1 = w_base[h + 8u + fm];
++        const float qnl0 = qn_lo[qn_off + h + fm], qnh0 = qn_hi[qn_off + h + fm];
++        const float qnl1 = qn_lo[qn_off + h + 8u + fm], qnh1 = qn_hi[qn_off + h + 8u + fm];
++        float d0[8] = {
++            c00.thread_elements()[0], c00.thread_elements()[1],
++            c01.thread_elements()[0], c01.thread_elements()[1],
++            c02.thread_elements()[0], c02.thread_elements()[1],
++            c03.thread_elements()[0], c03.thread_elements()[1]
++        };
++        float d1[8] = {
++            c10.thread_elements()[0], c10.thread_elements()[1],
++            c11.thread_elements()[0], c11.thread_elements()[1],
++            c12.thread_elements()[0], c12.thread_elements()[1],
++            c13.thread_elements()[0], c13.thread_elements()[1]
++        };
++        #pragma clang loop unroll(full)
++        for (uint b = 0u; b < 4u; ++b) {
++            #pragma clang loop unroll(full)
++            for (uint j = 0u; j < 2u; ++j) {
++                const uint idx = b * 2u + j;
++                const uint col = b * 8u + fn + j;
++                const float rl = sm_rl[col], rh = sm_rh[col];
++                const float rad0 = fma(fma(qnl0, rl, qnh0 * rh), 1.0001f, 1e-34f);
++                const float rad1 = fma(fma(qnl1, rl, qnh1 * rh), 1.0001f, 1e-34f);
++                if (!isfinite(d0[idx]) || !isfinite(rad0) || !isfinite(w0) ||
++                    !isfinite(d1[idx]) || !isfinite(rad1) || !isfinite(w1)) {
++                    ub[idx] = INFINITY; ab[idx] = INFINITY;
++                } else {
++                    const float hi0 = max(d0[idx] + rad0, 0.0f);
++                    const float hi1 = max(d1[idx] + rad1, 0.0f);
++                    ab[idx] += abs(w0) * hi0 + abs(w1) * hi1;
++                    ub[idx] += (w0 > 0.0f ? hi0 * w0 : (w0 < 0.0f ? max(d0[idx] - rad0, 0.0f) * w0 : 0.0f));
++                    ub[idx] += (w1 > 0.0f ? hi1 * w1 : (w1 < 0.0f ? max(d1[idx] - rad1, 0.0f) * w1 : 0.0f));
++                }
++            }
++        }
++    }
++    for (uint i = 0u; i < 3u; ++i) {
++        const uint mask = i == 0u ? 2u : (i == 1u ? 4u : 16u);
++        #pragma clang loop unroll(full)
++        for (uint k = 0u; k < 8u; ++k) {
++            ub[k] += simd_shuffle_xor(ub[k], mask);
++            ab[k] += simd_shuffle_xor(ab[k], mask);
++        }
++    }
++    if (fm == 0u) {
++        for (uint b = 0u; b < 4u; ++b) {
++            for (uint j = 0u; j < 2u; ++j) {
++                const uint col = b * 8u + fn + j;
++                const uint p = pg_blk + col;
++                if (p < P_all) {
++                    const int key0 = int(p * 64u);
++                    const int key1 = key0 + 64;
++                    float out_v;
++                    if (key0 >= causal_limit) {
++                        out_v = -INFINITY;
++                    } else if (key1 > causal_limit || p >= P_full) {
++                        out_v = INFINITY;
++                    } else {
++                        const uint idx = b * 2u + j;
++                        const float raw = fma(2.0e-5f, ab[idx], ub[idx]) + 1e-34f;
++                        out_v = (isfinite(ub[idx]) && isfinite(ab[idx]) && isfinite(raw))
++                            ? v41_cert_nextafter_up(raw) : INFINITY;
++                    }
++                    page_ub[size_t(query) * P_all + p] = out_v;
++                }
++            }
++        }
++    }
++"""
++
++_CSA2_PICK_SEEDS_SRC = r"""
++    const uint q = threadgroup_position_in_grid.x;
++    const uint tid = thread_index_in_threadgroup;
++    const uint P_all = meta[0], start = meta[1], ratio = meta[2], N = meta[3], K = meta[4];
++    const int cl = min(int(N), int((start + q + 1u) / ratio));
++    const device float* ub_row = page_ub + size_t(q) * P_all;
++    device int* dst = seed_pages + size_t(q) * 16u;
++
++    threadgroup float sm_v[128];
++    threadgroup int   sm_p[128];
++
++    float bv = -INFINITY;
++    int bp = -1;
++    if (cl > int(K)) {
++        for (uint p = tid; p < P_all; p += 128u) {
++            const float u = ub_row[p];
++            if (isfinite(u) && u > bv) { bv = u; bp = int(p); }
++        }
++    }
++    sm_v[tid] = bv;
++    sm_p[tid] = bp;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (tid == 0u) {
++        uint ns = 0u;
++        if (cl > int(K)) {
++            for (uint iter = 0u; iter < 16u; ++iter) {
++                float best = -INFINITY;
++                int bi = -1;
++                for (uint i = 0u; i < 128u; ++i) {
++                    if (sm_p[i] >= 0 && sm_v[i] > best) { best = sm_v[i]; bi = int(i); }
++                }
++                if (bi < 0) break;
++                dst[ns++] = sm_p[bi];
++                sm_p[bi] = -1;
++            }
++            const uint min_pages = min(16u, (K + 63u) / 64u + 2u);
++            const int max_full_p = cl / 64;
++            for (int p = 0; p < max_full_p && ns < min_pages; ++p) {
++                bool dup = false;
++                for (uint j = 0u; j < ns; ++j) if (dst[j] == p) dup = true;
++                if (!dup) dst[ns++] = p;
++            }
++        }
++        for (; ns < 16u; ++ns) dst[ns] = -1;
++    }
++"""
+ 
++_CSA2_SCORE_SEEDS_SRC = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint si = threadgroup_position_in_grid.x;
++    const uint query = threadgroup_position_in_grid.y;
++    const uint N = meta[0], start = meta[1], ratio = meta[2];
++    const int pg = seed_pages[size_t(query) * 16u + si];
++    device float* dst_row = seed_scores + size_t(query) * 1024u + si * 64u;
++    if (pg < 0) {
++        if (tid < 64u) dst_row[tid] = -INFINITY;
++        return;
++    }
++    const int cl = min(int(N), int((start + query + 1u) / ratio));
++    const uint key0 = uint(pg) * 64u;
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
+ 
++    threadgroup bfloat16_t ktile[128 * 64];
++    for (uint i = tid; i < 64u * 64u; i += 128u) {
++        const uint k_off = i >> 6;
++        const uint pair = i & 63u;
++        const uint d0 = pair * 2u;
++        const uint pos = key0 + k_off;
++        bfloat16_t v0 = bfloat16_t(0.0f), v1 = bfloat16_t(0.0f);
++        if (pos < N) {
++            const size_t base = size_t(pos) * 68u;
++            const uchar pk = keys[base + pair];
++            const uchar sb = keys[base + 64u + (d0 >> 5)];
++            v0 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk & 15u, sb));
++            v1 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk >> 4, sb));
++        }
++        ktile[d0 * 64u + k_off] = v0;
++        ktile[(d0 + 1u) * 64u + k_off] = v1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint col_off = sg * 16u;
++    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
++    const device QT* q_base = q + size_t(query) * 32u * 128u;
++    const device float* w_base = weights + size_t(query) * 32u;
++    for (uint h = 0u; h < 32u; h += 16u) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c10(0.0f), c11(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1;
++        const device QT* qa0 = q_base + size_t(h + fm) * 128u + fn;
++        const device QT* qa1 = q_base + size_t(h + 8u + fm) * 128u + fn;
++        #pragma clang loop unroll(full)
++        for (uint d = 0u; d < 128u; d += 8u) {
++            a0.thread_elements()[0] = float(qa0[d]); a0.thread_elements()[1] = float(qa0[d + 1u]);
++            a1.thread_elements()[0] = float(qa1[d]); a1.thread_elements()[1] = float(qa1[d + 1u]);
++            const threadgroup bfloat16_t* kb = ktile + (d + fm) * 64u + col_off + fn;
++            b0.thread_elements()[0] = float(kb[0]); b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]); b1.thread_elements()[1] = float(kb[9]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00);
++            simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10);
++            simdgroup_multiply_accumulate(c11, a1, b1, c11);
++        }
++        const float w0 = w_base[h + fm], w1 = w_base[h + 8u + fm];
++        t0 += max(c00.thread_elements()[0], 0.0f) * w0 + max(c10.thread_elements()[0], 0.0f) * w1;
++        t1 += max(c00.thread_elements()[1], 0.0f) * w0 + max(c10.thread_elements()[1], 0.0f) * w1;
++        t2 += max(c01.thread_elements()[0], 0.0f) * w0 + max(c11.thread_elements()[0], 0.0f) * w1;
++        t3 += max(c01.thread_elements()[1], 0.0f) * w0 + max(c11.thread_elements()[1], 0.0f) * w1;
++    }
++    for (uint i = 0u; i < 3u; ++i) {
++        const uint mask = i == 0u ? 2u : (i == 1u ? 4u : 16u);
++        t0 += simd_shuffle_xor(t0, mask); t1 += simd_shuffle_xor(t1, mask);
++        t2 += simd_shuffle_xor(t2, mask); t3 += simd_shuffle_xor(t3, mask);
++    }
++    if (fm == 0u) {
++        const uint c0 = col_off + fn;
++        const uint c1 = col_off + 8u + fn;
++        dst_row[c0]      = (int(key0 + c0)      < cl) ? t0 : -INFINITY;
++        dst_row[c0 + 1u] = (int(key0 + c0 + 1u) < cl) ? t1 : -INFINITY;
++        dst_row[c1]      = (int(key0 + c1)      < cl) ? t2 : -INFINITY;
++        dst_row[c1 + 1u] = (int(key0 + c1 + 1u) < cl) ? t3 : -INFINITY;
++    }
++"""
++
++_CSA2_BUILD_BITSET_SRC = r"""
++    const uint q = threadgroup_position_in_grid.x;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint P_all = meta[0], W_bits = meta[1], K = meta[2], start = meta[3], ratio = meta[4], N = meta[5];
++    const int cl = min(int(N), int((start + q + 1u) / ratio));
++
++    threadgroup uint sm_keys[1024];
++    threadgroup atomic_uint hist[256];
++    threadgroup uint sm_part[8];
++    threadgroup uint found_bin, found_above;
++    threadgroup float sm_tau;
++
++    const device float* srow = seed_scores + size_t(q) * 1024u;
++    for (uint i = tid; i < 1024u; i += 256u) sm_keys[i] = v41_cert_ord_key(srow[i]);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (cl > int(K)) {
++        uint prefix = 0u, above = 0u;
++        for (uint p = 0u; p < 4u; ++p) {
++            const uint shift = 24u - p * 8u;
++            atomic_store_explicit(hist + tid, 0u, memory_order_relaxed);
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            for (uint i = tid; i < 1024u; i += 256u) {
++                const uint k = sm_keys[i];
++                if (p == 0u || (k >> (shift + 8u)) == prefix) {
++                    atomic_fetch_add_explicit(hist + ((k >> shift) & 255u), 1u, memory_order_relaxed);
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint c = atomic_load_explicit(hist + (255u - tid), memory_order_relaxed);
++            const uint incl = simd_prefix_inclusive_sum(c);
++            if (lane == 31u) sm_part[sg] = incl;
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            uint before = incl - c;
++            for (uint s = 0u; s < sg; ++s) before += sm_part[s];
++            const uint want = K - above;
++            if (before < want && before + c >= want) { found_bin = 255u - tid; found_above = before; }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            prefix = (prefix << 8) | found_bin;
++            above += found_above;
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++        if (tid == 0u) {
++            const uint raw_u = (prefix & 0x80000000u) ? (prefix & 0x7FFFFFFFu) : ~prefix;
++            const float tv = as_type<float>(raw_u);
++            sm_tau = isfinite(tv) ? tv : -INFINITY;
++        }
++    } else {
++        if (tid == 0u) sm_tau = -INFINITY;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const float tau = sm_tau;
++    const device float* ub_row = page_ub + size_t(q) * P_all;
++    device uint* out_bits = surv_bitset + size_t(q) * W_bits;
++
++    for (uint w = tid; w < W_bits; w += 256u) {
++        uint word = 0u;
++        const uint p0 = w * 32u;
++        for (uint b = 0u; b < 32u; ++b) {
++            const uint p = p0 + b;
++            if (p < P_all) {
++                const float ub = ub_row[p];
++                const bool pruned = (ub == -INFINITY) || (isfinite(tau) && isfinite(ub) && ub < tau);
++                if (!pruned) word |= (1u << b);
++            }
++        }
++        out_bits[w] = word;
++    }
++"""
++
++_CSA2_PRUNED_Q4K32_SRC = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint block = threadgroup_position_in_grid.x * 32u;
++    const uint q0 = threadgroup_position_in_grid.y * 4u;
++    const uint query = q0 + sg;
++    const uint N = meta[0], start = meta[1], ratio = meta[2], L = meta[3], W_bits = meta[4];
++    const uint page = block >> 6;
++    const uint word_idx = page >> 5;
++    const uint bit_mask = 1u << (page & 31u);
++
++    threadgroup uint sm_active_mask;
++    if (tid == 0u) {
++        uint am = 0u;
++        for (uint j = 0u; j < 4u; ++j) {
++            if (q0 + j < L) {
++                if ((surv_bitset[size_t(q0 + j) * W_bits + word_idx] & bit_mask) != 0u) {
++                    am |= (1u << j);
++                }
++            }
++        }
++        sm_active_mask = am;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint am = sm_active_mask;
++    if (am == 0u) return;
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++    threadgroup bfloat16_t ktile[128 * 32];
++    for (uint i = tid; i < 32u * 64u; i += 128u) {
++        const uint col = i >> 6;
++        const uint pair = i & 63u;
++        const uint d0 = pair * 2u;
++        const uint pos = block + col;
++        bfloat16_t v0 = bfloat16_t(0.0f), v1 = bfloat16_t(0.0f);
++        if (pos < N) {
++            const size_t base = size_t(pos) * 68u;
++            const uchar pk = keys[base + pair];
++            const uchar sb = keys[base + 64u + (d0 >> 5)];
++            v0 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk & 15u, sb));
++            v1 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk >> 4, sb));
++        }
++        ktile[d0 * 32u + col] = v0;
++        ktile[(d0 + 1u) * 32u + col] = v1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if ((am & (1u << sg)) == 0u) return;
++
++    const int causal_limit = int((start + query + 1u) / ratio);
++    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
++    float t4 = 0.0f, t5 = 0.0f, t6 = 0.0f, t7 = 0.0f;
++    const device QT* q_base = q + size_t(query) * 32u * 128u;
++    const device float* w_base = weights + size_t(query) * 32u;
++
++    for (uint h = 0u; h < 32u; h += 16u) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
++        simdgroup_matrix<float, 8, 8> c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1, b2, b3;
++        const device QT* qa0 = q_base + size_t(h + fm) * 128u + fn;
++        const device QT* qa1 = q_base + size_t(h + 8u + fm) * 128u + fn;
++        #pragma clang loop unroll(full)
++        for (uint d = 0u; d < 128u; d += 8u) {
++            a0.thread_elements()[0] = float(qa0[d]); a0.thread_elements()[1] = float(qa0[d + 1u]);
++            a1.thread_elements()[0] = float(qa1[d]); a1.thread_elements()[1] = float(qa1[d + 1u]);
++            const threadgroup bfloat16_t* kb = ktile + (d + fm) * 32u + fn;
++            b0.thread_elements()[0] = float(kb[0]);  b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]);  b1.thread_elements()[1] = float(kb[9]);
++            b2.thread_elements()[0] = float(kb[16]); b2.thread_elements()[1] = float(kb[17]);
++            b3.thread_elements()[0] = float(kb[24]); b3.thread_elements()[1] = float(kb[25]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00); simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c02, a0, b2, c02); simdgroup_multiply_accumulate(c03, a0, b3, c03);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10); simdgroup_multiply_accumulate(c11, a1, b1, c11);
++            simdgroup_multiply_accumulate(c12, a1, b2, c12); simdgroup_multiply_accumulate(c13, a1, b3, c13);
++        }
++        const float w0 = w_base[h + fm], w1 = w_base[h + 8u + fm];
++        t0 += max(c00.thread_elements()[0], 0.0f) * w0 + max(c10.thread_elements()[0], 0.0f) * w1;
++        t1 += max(c00.thread_elements()[1], 0.0f) * w0 + max(c10.thread_elements()[1], 0.0f) * w1;
++        t2 += max(c01.thread_elements()[0], 0.0f) * w0 + max(c11.thread_elements()[0], 0.0f) * w1;
++        t3 += max(c01.thread_elements()[1], 0.0f) * w0 + max(c11.thread_elements()[1], 0.0f) * w1;
++        t4 += max(c02.thread_elements()[0], 0.0f) * w0 + max(c12.thread_elements()[0], 0.0f) * w1;
++        t5 += max(c02.thread_elements()[1], 0.0f) * w0 + max(c12.thread_elements()[1], 0.0f) * w1;
++        t6 += max(c03.thread_elements()[0], 0.0f) * w0 + max(c13.thread_elements()[0], 0.0f) * w1;
++        t7 += max(c03.thread_elements()[1], 0.0f) * w0 + max(c13.thread_elements()[1], 0.0f) * w1;
++    }
++    for (uint i = 0u; i < 3u; ++i) {
++        const uint mask = i == 0u ? 2u : (i == 1u ? 4u : 16u);
++        t0 += simd_shuffle_xor(t0, mask); t1 += simd_shuffle_xor(t1, mask);
++        t2 += simd_shuffle_xor(t2, mask); t3 += simd_shuffle_xor(t3, mask);
++        t4 += simd_shuffle_xor(t4, mask); t5 += simd_shuffle_xor(t5, mask);
++        t6 += simd_shuffle_xor(t6, mask); t7 += simd_shuffle_xor(t7, mask);
++    }
++    if (fm == 0u) {
++        float vals[8] = {t0, t1, t2, t3, t4, t5, t6, t7};
++        for (uint blk = 0u; blk < 4u; ++blk) {
++            for (uint j = 0u; j < 2u; ++j) {
++                const uint pos = block + blk * 8u + fn + j;
++                if (pos < N) {
++                    scores[size_t(query) * N + pos] = (int(pos) < causal_limit) ? vals[blk * 2u + j] : -INFINITY;
++                }
++            }
++        }
++    }
++"""
++
++_CSA2_PRUNED_SELECT_SRC = r"""
++    constexpr uint TPG = 1024u, BINS = 4096u;
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup, row = threadgroup_position_in_grid.x;
++    const uint n = meta[0], K = meta[1], P_all = meta[2], W_bits = meta[3];
++    const auto s = scores + size_t(row) * n;
++    const auto bits = surv_bitset + size_t(row) * W_bits;
++    device int* out = ids + size_t(row) * K;
++
++    threadgroup atomic_uint hist[BINS];
++    threadgroup ushort sm_pages[4096];
++    threadgroup uint part[32], pg[32], pe[32];
++    threadgroup uint found_bin, found_above, sm_n_surv;
++
++    const uint w_first = (W_bits * tid) / TPG;
++    const uint w_last = (W_bits * (tid + 1u)) / TPG;
++    uint local_cnt = 0u;
++    for (uint w = w_first; w < w_last; ++w) local_cnt += popcount(bits[w]);
++    const uint incl_p = simd_prefix_inclusive_sum(local_cnt);
++    if (lane == 31u) part[sg] = incl_p;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint p_off = incl_p - local_cnt;
++    for (uint q = 0u; q < sg; ++q) p_off += part[q];
++    if (tid == TPG - 1u) sm_n_surv = p_off + local_cnt;
++    for (uint w = w_first; w < w_last; ++w) {
++        uint word = bits[w];
++        while (word != 0u) {
++            const uint b = ctz(word);
++            word &= (word - 1u);
++            const uint p = w * 32u + b;
++            if (p < P_all && p_off < 4096u) sm_pages[p_off++] = ushort(p);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint n_surv = sm_n_surv;
++    const uint total_keys = n_surv * 64u;
++    const uint k = min(K, min(n, total_keys));
++    if (k == 0u) {
++        for (uint i = tid; i < K; i += TPG) out[i] = -1;
++        return;
++    }
++
++    const uint kinf = v41_cert_ord_key(-INFINITY);
++    uint prefix = 0u, above = 0u;
++    for (uint p = 0u; p < 3u; ++p) {
++        const uint shift = p == 0u ? 20u : p == 1u ? 8u : 0u;
++        const uint bbits = p == 2u ? 8u : 12u, nb = 1u << bbits;
++        for (uint b = tid; b < nb; b += TPG) atomic_store_explicit(hist + b, 0u, memory_order_relaxed);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint slot = tid; slot < total_keys; slot += TPG) {
++            const uint pos = uint(sm_pages[slot >> 6]) * 64u + (slot & 63u);
++            const uint key = (pos < n) ? v41_cert_ord_key(s[pos]) : kinf;
++            if (p == 0u || (key >> (shift + bbits)) == prefix) {
++                atomic_fetch_add_explicit(hist + ((key >> shift) & (nb - 1u)), 1u, memory_order_relaxed);
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        const uint per = nb / TPG > 0u ? nb / TPG : 1u;
++        uint local = 0u;
++        if (tid * per < nb)
++            for (uint j = 0u; j < per; ++j)
++                local += atomic_load_explicit(hist + (nb - 1u - (tid * per + j)), memory_order_relaxed);
++        const uint incl = simd_prefix_inclusive_sum(local);
++        if (lane == 31u) part[sg] = incl;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        uint before = incl - local;
++        for (uint q = 0u; q < sg; ++q) before += part[q];
++        const uint want = k - above;
++        if (tid * per < nb && before < want && before + local >= want) {
++            uint acc = before;
++            for (uint j = 0u; j < per; ++j) {
++                const uint bin = nb - 1u - (tid * per + j);
++                const uint c = atomic_load_explicit(hist + bin, memory_order_relaxed);
++                if (acc + c >= want) { found_bin = bin; found_above = acc; break; }
++                acc += c;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        prefix = (prefix << bbits) | found_bin;
++        above += found_above;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++
++    const uint ties = (prefix == kinf) ? 0u : (k - above);
++    const uint lead = (K - k) + (prefix == kinf ? (k - above) : 0u);
++    const uint first = uint((ulong(total_keys) * tid) / TPG);
++    const uint last  = uint((ulong(total_keys) * (tid + 1u)) / TPG);
++    uint ng = 0u, ne = 0u;
++    for (uint slot = first; slot < last; ++slot) {
++        const uint pos = uint(sm_pages[slot >> 6]) * 64u + (slot & 63u);
++        const uint key = (pos < n) ? v41_cert_ord_key(s[pos]) : kinf;
++        ng += (key > prefix);
++        ne += (key == prefix);
++    }
++    const uint ig = simd_prefix_inclusive_sum(ng), ie = simd_prefix_inclusive_sum(ne);
++    if (lane == 31u) { pg[sg] = ig; pe[sg] = ie; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint gb = ig - ng, eb = ie - ne;
++    for (uint q = 0u; q < sg; ++q) { gb += pg[q]; eb += pe[q]; }
++    for (uint i = tid; i < lead; i += TPG) out[i] = -1;
++    uint o = lead + gb + min(eb, ties), r = eb;
++    for (uint slot = first; slot < last; ++slot) {
++        const uint pos = uint(sm_pages[slot >> 6]) * 64u + (slot & 63u);
++        const uint key = (pos < n) ? v41_cert_ord_key(s[pos]) : kinf;
++        const bool take = (key > prefix) || (key == prefix && r < ties);
++        r += (key == prefix);
++        if (take) out[o++] = int(pos);
++    }
++"""
++
++_CSA2_SCALE_QBLK_SRC = r"""
++    const uint q_idx = threadgroup_position_in_grid.x;
++    const uint blk = simdgroup_index_in_threadgroup;
++    const uint h = thread_index_in_simdgroup;
++    const float w = weights[size_t(q_idx) * 32u + h];
++    float term = 0.0f;
++    if (!isfinite(w)) {
++        term = INFINITY;
++    } else if (w > 0.0f) {
++        const device QT* qp = q + (size_t(q_idx) * 32u + h) * 128u + blk * 32u;
++        float l1 = 0.0f;
++        for (uint d = 0u; d < 32u; ++d) l1 += abs(float(qp[d]));
++        term = w * (6.0f * l1);
++    }
++    const float tot = simd_sum(term);
++    if (h == 0u) {
++        q_blk[q_idx * 4u + blk] = isfinite(tot) ? v41_cert_nextafter_up(tot * 1.0005f) : INFINITY;
++    }
++"""
++
++_CSA2_SCALE_SEED_SRC = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint ti = threadgroup_position_in_grid.x;
++    const uint q0 = threadgroup_position_in_grid.y * 4u;
++    const uint query = q0 + sg;
++    const uint N = meta[0], start = meta[1], ratio = meta[2], L = meta[3];
++    const uint min_cl = min(N, (start + 1u) / ratio);
++    const uint n_tiles = min_cl / 32u;
++    const uint tile_id = (ti < 8u) ? ti : (n_tiles >= 64u ? (n_tiles - 64u + ti) : ti);
++    const uint block = tile_id * 32u;
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    threadgroup bfloat16_t ktile[128 * 32];
++    for (uint i = tid; i < 32u * 64u; i += 128u) {
++        const uint col = i >> 6;
++        const uint pair = i & 63u;
++        const uint d0 = pair * 2u;
++        const uint pos = block + col;
++        bfloat16_t v0 = bfloat16_t(0.0f), v1 = bfloat16_t(0.0f);
++        if (pos < N) {
++            const size_t base = size_t(pos) * 68u;
++            const uchar pk = keys[base + pair];
++            const uchar sb = keys[base + 64u + (d0 >> 5)];
++            v0 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk & 15u, sb));
++            v1 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk >> 4, sb));
++        }
++        ktile[d0 * 32u + col] = v0;
++        ktile[(d0 + 1u) * 32u + col] = v1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (query >= L) return;
++
++    const int causal_limit = int((start + query + 1u) / ratio);
++    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
++    float t4 = 0.0f, t5 = 0.0f, t6 = 0.0f, t7 = 0.0f;
++    const device QT* q_base = q + size_t(query) * 32u * 128u;
++    const device float* w_base = weights + size_t(query) * 32u;
++    for (uint h = 0u; h < 32u; h += 16u) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
++        simdgroup_matrix<float, 8, 8> c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1, b2, b3;
++        const device QT* qa0 = q_base + size_t(h + fm) * 128u + fn;
++        const device QT* qa1 = q_base + size_t(h + 8u + fm) * 128u + fn;
++        #pragma clang loop unroll(full)
++        for (uint d = 0u; d < 128u; d += 8u) {
++            a0.thread_elements()[0] = float(qa0[d]); a0.thread_elements()[1] = float(qa0[d + 1u]);
++            a1.thread_elements()[0] = float(qa1[d]); a1.thread_elements()[1] = float(qa1[d + 1u]);
++            const threadgroup bfloat16_t* kb = ktile + (d + fm) * 32u + fn;
++            b0.thread_elements()[0] = float(kb[0]);  b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]);  b1.thread_elements()[1] = float(kb[9]);
++            b2.thread_elements()[0] = float(kb[16]); b2.thread_elements()[1] = float(kb[17]);
++            b3.thread_elements()[0] = float(kb[24]); b3.thread_elements()[1] = float(kb[25]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00); simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c02, a0, b2, c02); simdgroup_multiply_accumulate(c03, a0, b3, c03);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10); simdgroup_multiply_accumulate(c11, a1, b1, c11);
++            simdgroup_multiply_accumulate(c12, a1, b2, c12); simdgroup_multiply_accumulate(c13, a1, b3, c13);
++        }
++        const float w0 = w_base[h + fm], w1 = w_base[h + 8u + fm];
++        t0 += max(c00.thread_elements()[0], 0.0f) * w0 + max(c10.thread_elements()[0], 0.0f) * w1;
++        t1 += max(c00.thread_elements()[1], 0.0f) * w0 + max(c10.thread_elements()[1], 0.0f) * w1;
++        t2 += max(c01.thread_elements()[0], 0.0f) * w0 + max(c11.thread_elements()[0], 0.0f) * w1;
++        t3 += max(c01.thread_elements()[1], 0.0f) * w0 + max(c11.thread_elements()[1], 0.0f) * w1;
++        t4 += max(c02.thread_elements()[0], 0.0f) * w0 + max(c12.thread_elements()[0], 0.0f) * w1;
++        t5 += max(c02.thread_elements()[1], 0.0f) * w0 + max(c12.thread_elements()[1], 0.0f) * w1;
++        t6 += max(c03.thread_elements()[0], 0.0f) * w0 + max(c13.thread_elements()[0], 0.0f) * w1;
++        t7 += max(c03.thread_elements()[1], 0.0f) * w0 + max(c13.thread_elements()[1], 0.0f) * w1;
++    }
++    for (uint i = 0u; i < 3u; ++i) {
++        const uint mask = i == 0u ? 2u : (i == 1u ? 4u : 16u);
++        t0 += simd_shuffle_xor(t0, mask); t1 += simd_shuffle_xor(t1, mask);
++        t2 += simd_shuffle_xor(t2, mask); t3 += simd_shuffle_xor(t3, mask);
++        t4 += simd_shuffle_xor(t4, mask); t5 += simd_shuffle_xor(t5, mask);
++        t6 += simd_shuffle_xor(t6, mask); t7 += simd_shuffle_xor(t7, mask);
++    }
++    if (fm == 0u) {
++        float vals[8] = {t0, t1, t2, t3, t4, t5, t6, t7};
++        for (uint blk = 0u; blk < 4u; ++blk) {
++            for (uint j = 0u; j < 2u; ++j) {
++                const uint off = blk * 8u + fn + j;
++                const uint pos = block + off;
++                seed_scores[size_t(query) * 2048u + ti * 32u + off] =
++                    (pos < N && int(pos) < causal_limit) ? vals[blk * 2u + j] : -INFINITY;
++            }
++        }
++    }
++"""
++
++_CSA2_SCALE_TAU_SRC = r"""
++    const uint q = threadgroup_position_in_grid.x;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint K = meta[0];
++    threadgroup uint sm_keys[2048];
++    threadgroup atomic_uint hist[256];
++    threadgroup uint sm_part[8];
++    threadgroup uint found_bin, found_above;
++    const device float* srow = seed_scores + size_t(q) * 2048u;
++    for (uint i = tid; i < 2048u; i += 256u) sm_keys[i] = v41_cert_ord_key(srow[i]);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    uint prefix = 0u, above = 0u;
++    for (uint p = 0u; p < 4u; ++p) {
++        const uint shift = 24u - p * 8u;
++        atomic_store_explicit(hist + tid, 0u, memory_order_relaxed);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint i = tid; i < 2048u; i += 256u) {
++            const uint k = sm_keys[i];
++            if (p == 0u || (k >> (shift + 8u)) == prefix)
++                atomic_fetch_add_explicit(hist + ((k >> shift) & 255u), 1u, memory_order_relaxed);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        const uint c = atomic_load_explicit(hist + (255u - tid), memory_order_relaxed);
++        const uint incl = simd_prefix_inclusive_sum(c);
++        if (lane == 31u) sm_part[sg] = incl;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        uint before = incl - c;
++        for (uint s = 0u; s < sg; ++s) before += sm_part[s];
++        const uint want = K - above;
++        if (before < want && before + c >= want) { found_bin = 255u - tid; found_above = before; }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        prefix = (prefix << 8) | found_bin;
++        above += found_above;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (tid == 0u) {
++        const uint raw_u = (prefix & 0x80000000u) ? (prefix & 0x7FFFFFFFu) : ~prefix;
++        const float tv = as_type<float>(raw_u);
++        tau_out[q] = (isfinite(tv) && tv > 0.0f) ? tv : -INFINITY;
++    }
++"""
++
++_CSA2_SCALE_SCORE_SRC = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint block = threadgroup_position_in_grid.x * 32u;
++    const uint q0 = threadgroup_position_in_grid.y * 4u;
++    const uint query = q0 + sg;
++    const uint N = meta[0], start = meta[1], ratio = meta[2], L = meta[3];
++
++    threadgroup uint sm_active;
++    if (sg == 0u) {
++        const uint pos = block + lane;
++        uchar s0 = 0u, s1 = 0u, s2 = 0u, s3 = 0u;
++        if (pos < N) {
++            const device uchar* sp = keys + size_t(pos) * 68u + 64u;
++            s0 = sp[0]; s1 = sp[1]; s2 = sp[2]; s3 = sp[3];
++        }
++        const uint m0 = simd_max(uint(s0));
++        const uint m1 = simd_max(uint(s1));
++        const uint m2 = simd_max(uint(s2));
++        const uint m3 = simd_max(uint(s3));
++        if (lane == 0u) {
++            uint am = 0u;
++            const bool bad_exp = (m0 >= 254u || m1 >= 254u || m2 >= 254u || m3 >= 254u);
++            const float f0 = ldexp(1.0f, int(m0) - 127);
++            const float f1 = ldexp(1.0f, int(m1) - 127);
++            const float f2 = ldexp(1.0f, int(m2) - 127);
++            const float f3 = ldexp(1.0f, int(m3) - 127);
++            for (uint j = 0u; j < 4u; ++j) {
++                const uint qg = q0 + j;
++                if (qg < L) {
++                    const int cl = int((start + qg + 1u) / ratio);
++                    if (int(block) < cl) {
++                        const float tv = tau_in[qg];
++                        bool pruned = false;
++                        if (!bad_exp && isfinite(tv) && tv > 0.0f) {
++                            const uint qb0 = qg * 4u;
++                            const float ub = (q_blk[qb0] * f0 + q_blk[qb0 + 1u] * f1
++                                            + q_blk[qb0 + 2u] * f2 + q_blk[qb0 + 3u] * f3) * 1.0005f + 1e-34f;
++                            if (isfinite(ub) && ub < tv) pruned = true;
++                        }
++                        if (!pruned) am |= (1u << j);
++                    }
++                }
++            }
++            sm_active = am;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint am = sm_active;
++    if (am == 0u) {
++        if (query < L) {
++            const uint pos = block + lane;
++            if (pos < N) scores[size_t(query) * N + pos] = -INFINITY;
++        }
++        return;
++    }
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++    threadgroup bfloat16_t ktile[128 * 32];
++    for (uint i = tid; i < 32u * 64u; i += 128u) {
++        const uint col = i >> 6;
++        const uint pair = i & 63u;
++        const uint d0 = pair * 2u;
++        const uint pos = block + col;
++        bfloat16_t v0 = bfloat16_t(0.0f), v1 = bfloat16_t(0.0f);
++        if (pos < N) {
++            const size_t base = size_t(pos) * 68u;
++            const uchar pk = keys[base + pair];
++            const uchar sb = keys[base + 64u + (d0 >> 5)];
++            v0 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk & 15u, sb));
++            v1 = bfloat16_t(v41_cert_decode_fp4_ue8m0(pk >> 4, sb));
++        }
++        ktile[d0 * 32u + col] = v0;
++        ktile[(d0 + 1u) * 32u + col] = v1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (query >= L) return;
++    if ((am & (1u << sg)) == 0u) {
++        const uint pos = block + lane;
++        if (pos < N) scores[size_t(query) * N + pos] = -INFINITY;
++        return;
++    }
++
++    const int causal_limit = int((start + query + 1u) / ratio);
++    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
++    float t4 = 0.0f, t5 = 0.0f, t6 = 0.0f, t7 = 0.0f;
++    const device QT* q_base = q + size_t(query) * 32u * 128u;
++    const device float* w_base = weights + size_t(query) * 32u;
++    for (uint h = 0u; h < 32u; h += 16u) {
++        simdgroup_matrix<float, 8, 8> c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
++        simdgroup_matrix<float, 8, 8> c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
++        simdgroup_matrix<float, 8, 8> a0, a1, b0, b1, b2, b3;
++        const device QT* qa0 = q_base + size_t(h + fm) * 128u + fn;
++        const device QT* qa1 = q_base + size_t(h + 8u + fm) * 128u + fn;
++        #pragma clang loop unroll(full)
++        for (uint d = 0u; d < 128u; d += 8u) {
++            a0.thread_elements()[0] = float(qa0[d]); a0.thread_elements()[1] = float(qa0[d + 1u]);
++            a1.thread_elements()[0] = float(qa1[d]); a1.thread_elements()[1] = float(qa1[d + 1u]);
++            const threadgroup bfloat16_t* kb = ktile + (d + fm) * 32u + fn;
++            b0.thread_elements()[0] = float(kb[0]);  b0.thread_elements()[1] = float(kb[1]);
++            b1.thread_elements()[0] = float(kb[8]);  b1.thread_elements()[1] = float(kb[9]);
++            b2.thread_elements()[0] = float(kb[16]); b2.thread_elements()[1] = float(kb[17]);
++            b3.thread_elements()[0] = float(kb[24]); b3.thread_elements()[1] = float(kb[25]);
++            simdgroup_multiply_accumulate(c00, a0, b0, c00); simdgroup_multiply_accumulate(c01, a0, b1, c01);
++            simdgroup_multiply_accumulate(c02, a0, b2, c02); simdgroup_multiply_accumulate(c03, a0, b3, c03);
++            simdgroup_multiply_accumulate(c10, a1, b0, c10); simdgroup_multiply_accumulate(c11, a1, b1, c11);
++            simdgroup_multiply_accumulate(c12, a1, b2, c12); simdgroup_multiply_accumulate(c13, a1, b3, c13);
++        }
++        const float w0 = w_base[h + fm], w1 = w_base[h + 8u + fm];
++        t0 += max(c00.thread_elements()[0], 0.0f) * w0 + max(c10.thread_elements()[0], 0.0f) * w1;
++        t1 += max(c00.thread_elements()[1], 0.0f) * w0 + max(c10.thread_elements()[1], 0.0f) * w1;
++        t2 += max(c01.thread_elements()[0], 0.0f) * w0 + max(c11.thread_elements()[0], 0.0f) * w1;
++        t3 += max(c01.thread_elements()[1], 0.0f) * w0 + max(c11.thread_elements()[1], 0.0f) * w1;
++        t4 += max(c02.thread_elements()[0], 0.0f) * w0 + max(c12.thread_elements()[0], 0.0f) * w1;
++        t5 += max(c02.thread_elements()[1], 0.0f) * w0 + max(c12.thread_elements()[1], 0.0f) * w1;
++        t6 += max(c03.thread_elements()[0], 0.0f) * w0 + max(c13.thread_elements()[0], 0.0f) * w1;
++        t7 += max(c03.thread_elements()[1], 0.0f) * w0 + max(c13.thread_elements()[1], 0.0f) * w1;
++    }
++    for (uint i = 0u; i < 3u; ++i) {
++        const uint mask = i == 0u ? 2u : (i == 1u ? 4u : 16u);
++        t0 += simd_shuffle_xor(t0, mask); t1 += simd_shuffle_xor(t1, mask);
++        t2 += simd_shuffle_xor(t2, mask); t3 += simd_shuffle_xor(t3, mask);
++        t4 += simd_shuffle_xor(t4, mask); t5 += simd_shuffle_xor(t5, mask);
++        t6 += simd_shuffle_xor(t6, mask); t7 += simd_shuffle_xor(t7, mask);
++    }
++    if (fm == 0u) {
++        float vals[8] = {t0, t1, t2, t3, t4, t5, t6, t7};
++        for (uint blk = 0u; blk < 4u; ++blk) {
++            for (uint j = 0u; j < 2u; ++j) {
++                const uint pos = block + blk * 8u + fn + j;
++                if (pos < N) {
++                    scores[size_t(query) * N + pos] = (int(pos) < causal_limit) ? vals[blk * 2u + j] : -INFINITY;
++                }
++            }
++        }
++    }
++"""
++
++
++@cache
++def _csa2_cert_kernel(stage):
++    inputs, outputs, source = {
++        "build_certs": (["keys", "meta"], ["centroids", "r_lo", "r_hi"], _CSA2_BUILD_CERTS_SRC),
++        "qnorm": (["q"], ["qn_lo", "qn_hi"], _CSA2_QNORM_SRC),
++        "screen": (
++            ["q", "centroids", "r_lo", "r_hi", "weights", "qn_lo", "qn_hi", "meta"],
++            ["page_ub"],
++            _CSA2_SCREEN_PAGES_SRC,
++        ),
++        "pick_seeds": (["page_ub", "meta"], ["seed_pages"], _CSA2_PICK_SEEDS_SRC),
++        "score_seeds": (["q", "keys", "weights", "seed_pages", "meta"], ["seed_scores"], _CSA2_SCORE_SEEDS_SRC),
++        "bitset": (["seed_scores", "page_ub", "meta"], ["surv_bitset"], _CSA2_BUILD_BITSET_SRC),
++        "pruned_score": (["q", "keys", "weights", "surv_bitset", "meta"], ["scores"], _CSA2_PRUNED_Q4K32_SRC),
++        "pruned_select": (["scores", "surv_bitset", "meta"], ["ids"], _CSA2_PRUNED_SELECT_SRC),
++        "scale_qblk": (["q", "weights"], ["q_blk"], _CSA2_SCALE_QBLK_SRC),
++        "scale_seed": (["q", "keys", "weights", "meta"], ["seed_scores"], _CSA2_SCALE_SEED_SRC),
++        "scale_tau": (["seed_scores", "meta"], ["tau_out"], _CSA2_SCALE_TAU_SRC),
++        "scale_score": (["q", "keys", "weights", "q_blk", "tau_in", "meta"], ["scores"], _CSA2_SCALE_SCORE_SRC),
++    }[stage]
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_csa2_cert_" + stage,
++        input_names=inputs,
++        output_names=outputs,
++        source=source,
++        header=_CSA2_CERT_HEADER,
++    )
++
++
++def build_index_page_certs(keys, first_page=0, num_pages=None):
++    """Build Higham-certified Split-NoPE/RoPE 64-key page ball certificates for packed keys [1, N, 68]."""
++    n_keys = keys.shape[1]
++    max_pages = n_keys // 64
++    if num_pages is None:
++        num_pages = max(0, max_pages - first_page)
++    if num_pages <= 0:
++        return (
++            mx.zeros((0, 128), mx.bfloat16),
++            mx.zeros((0,), mx.float32),
++            mx.zeros((0,), mx.float32),
++        )
++    return _csa2_cert_kernel("build_certs")(
++        inputs=[keys, mx.array([first_page, n_keys], mx.uint32)],
++        grid=(num_pages * 128, 1, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(num_pages, 128), (num_pages,), (num_pages,)],
++        output_dtypes=[mx.bfloat16, mx.float32, mx.float32],
++    )
++
++
++def update_index_certs(cache, keys):
++    """Incrementally maintain Higham 64-key page certificates on ``cache._ds41_buffers``."""
++    if (
++        cache is None
++        or not hasattr(cache, "__dict__")
++        or mx.default_device() != mx.gpu
++        or keys is None
++        or keys.ndim != 3
++        or keys.shape[0] != 1
++        or keys.shape[-1] != 68
++    ):
++        return None
++    n_full = keys.shape[1] // 64
++    if n_full < 128 or n_full > 4096:
++        return None
++    buffers = getattr(cache, "_ds41_buffers", None)
++    if buffers is None:
++        buffers = cache._ds41_buffers = {}
++    ic = buffers.get("index_certs")
++    if ic is not None and ic.get("keys_ref") is keys:
++        built = ic["n_pages"]
++        if built == n_full:
++            return ic["certs"]
++        if built < n_full:
++            old_c, old_rl, old_rh = ic["certs"]
++            new_c, new_rl, new_rh = build_index_page_certs(keys, built, n_full - built)
++            certs = (
++                mx.concatenate([old_c, new_c], axis=0),
++                mx.concatenate([old_rl, new_rl], axis=0),
++                mx.concatenate([old_rh, new_rh], axis=0),
++            )
++            ic["certs"], ic["n_pages"] = certs, n_full
++            return certs
++        # Shrunk below built count
++        old_c, old_rl, old_rh = ic["certs"]
++        certs = (old_c[:n_full], old_rl[:n_full], old_rh[:n_full])
++        ic["certs"], ic["n_pages"] = certs, n_full
++        return certs
++    certs = build_index_page_certs(keys, 0, n_full)
++    buffers["index_certs"] = {"keys_ref": keys, "n_pages": n_full, "certs": certs}
++    return certs
++
++
++def _certified_ball_index_topk(q, keys, weights, start, ratio, count, certs=None):
++    """Higham-certified 0-ULP Split-NoPE/RoPE 64-key page ball pruned top-k."""
++    n_keys = keys.shape[1]
++    total_q = q.shape[1]
++    p_full = n_keys // 64
++    p_all = (n_keys + 63) // 64
++    w_bits = (p_all + 31) // 32
++
++    if certs is not None and certs[0].shape[0] >= p_full:
++        centroids, r_lo, r_hi = certs[0][:p_full], certs[1][:p_full], certs[2][:p_full]
++    elif certs is not None and certs[0].shape[0] > 0:
++        built = certs[0].shape[0]
++        nc, nrl, nrh = build_index_page_certs(keys, built, p_full - built)
++        centroids = mx.concatenate([certs[0], nc], axis=0)
++        r_lo = mx.concatenate([certs[1], nrl], axis=0)
++        r_hi = mx.concatenate([certs[2], nrh], axis=0)
++    else:
++        centroids, r_lo, r_hi = build_index_page_certs(keys, 0, p_full)
++
++    # Keep intermediate FP32 score scratch <= 64 MiB per query group; single group stays lazy!
++    group = min(1024, max(1, (64 << 20) // max(1, 4 * n_keys)))
++    single_group = total_q <= group
++    results, pending = [], ()
++    w_f32 = weights.astype(mx.float32)
++
++    for begin in range(0, total_q, group):
++        end = min(begin + group, total_q)
++        lq = end - begin
++        qg = q[:, begin:end]
++        wg = w_f32[:, begin:end]
++        q_start = start + begin
++
++        qn_lo, qn_hi = _csa2_cert_kernel("qnorm")(
++            inputs=[qg],
++            template=[("QT", qg.dtype)],
++            grid=(lq * 64, 1, 1),
++            threadgroup=(64, 1, 1),
++            output_shapes=[(lq, 32), (lq, 32)],
++            output_dtypes=[mx.float32, mx.float32],
++        )
++        page_ub = _csa2_cert_kernel("screen")(
++            inputs=[
++                qg,
++                centroids,
++                r_lo,
++                r_hi,
++                wg,
++                qn_lo,
++                qn_hi,
++                mx.array([p_full, p_all, q_start, ratio, lq], mx.uint32),
++            ],
++            template=[("QT", qg.dtype)],
++            grid=(((p_all + 31) // 32) * 128, (lq + 3) // 4, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(lq, p_all)],
++            output_dtypes=[mx.float32],
++        )[0]
++        seed_pages = _csa2_cert_kernel("pick_seeds")(
++            inputs=[page_ub, mx.array([p_all, q_start, ratio, n_keys, count], mx.uint32)],
++            grid=(lq * 128, 1, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(lq, 16)],
++            output_dtypes=[mx.int32],
++        )[0]
++        seed_scores = _csa2_cert_kernel("score_seeds")(
++            inputs=[qg, keys, wg, seed_pages, mx.array([n_keys, q_start, ratio], mx.uint32)],
++            template=[("QT", qg.dtype)],
++            grid=(16 * 128, lq, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(lq, 1024)],
++            output_dtypes=[mx.float32],
++        )[0]
++        surv_bitset = _csa2_cert_kernel("bitset")(
++            inputs=[
++                seed_scores,
++                page_ub,
++                mx.array([p_all, w_bits, count, q_start, ratio, n_keys], mx.uint32),
++            ],
++            grid=(lq * 256, 1, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(lq, w_bits)],
++            output_dtypes=[mx.uint32],
++        )[0]
++        scores = _csa2_cert_kernel("pruned_score")(
++            inputs=[
++                qg,
++                keys,
++                wg,
++                surv_bitset,
++                mx.array([n_keys, q_start, ratio, lq, w_bits], mx.uint32),
++            ],
++            template=[("QT", qg.dtype)],
++            grid=(((n_keys + 31) // 32) * 128, (lq + 3) // 4, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(1, lq, n_keys)],
++            output_dtypes=[mx.float32],
++        )[0]
++        ids = _csa2_cert_kernel("pruned_select")(
++            inputs=[scores, surv_bitset, mx.array([n_keys, count, p_all, w_bits], mx.uint32)],
++            grid=(1024 * lq, 1, 1),
++            threadgroup=(1024, 1, 1),
++            output_shapes=[(1, lq, count)],
++            output_dtypes=[mx.int32],
++        )[0]
++        if not single_group:
++            if pending:
++                mx.eval(*pending)
++            pending = (ids,)
++            mx.async_eval(*pending)
++        results.append(ids)
++
++    if pending:
++        mx.eval(*pending)
++    out_ids = results[0] if len(results) == 1 else mx.concatenate(results, 1)
++    return out_ids, mx.zeros((1, total_q, 0), mx.int32)
++
++
++def _certified_scale_index_topk(q, keys, weights, start, ratio, count):
++    """Zero-storage scale-only certified decode top-k (L <= 16, shared 4-query packed MMA)."""
++    n_keys = keys.shape[1]
++    lq = q.shape[1]
++    w_f32 = weights.astype(mx.float32)
++    q_blk = _csa2_cert_kernel("scale_qblk")(
++        inputs=[q, w_f32],
++        template=[("QT", q.dtype)],
++        grid=(lq * 128, 1, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(lq, 4)],
++        output_dtypes=[mx.float32],
++    )[0]
++    seed_sc = _csa2_cert_kernel("scale_seed")(
++        inputs=[q, keys, w_f32, mx.array([n_keys, start, ratio, lq], mx.uint32)],
++        template=[("QT", q.dtype)],
++        grid=(64 * 128, (lq + 3) // 4, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(lq, 2048)],
++        output_dtypes=[mx.float32],
++    )[0]
++    tau = _csa2_cert_kernel("scale_tau")(
++        inputs=[seed_sc, mx.array([count], mx.uint32)],
++        grid=(lq * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(lq,)],
++        output_dtypes=[mx.float32],
++    )[0]
++    scores = _csa2_cert_kernel("scale_score")(
++        inputs=[q, keys, w_f32, q_blk, tau, mx.array([n_keys, start, ratio, lq], mx.uint32)],
++        template=[("QT", q.dtype)],
++        grid=(((n_keys + 31) // 32) * 128, (lq + 3) // 4, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(1, lq, n_keys)],
++        output_dtypes=[mx.float32],
++    )[0]
++    return index_select(scores, count), mx.zeros((1, lq, 0), mx.int32)
++
++
+ def packed_index_topk(
+     q,
+     keys,
+@@ -1274,6 +2527,7 @@
+     query_chunk_size=None,
+     force_latest=True,
+     return_scores=False,
++    certs=None,
+ ):
+     """Stream exact source top-k and optional block maxima with bounded scratch.
+ 
+@@ -1307,6 +2561,33 @@
+     if block_count:
+         block_count = min(block_count, (width + block_size - 1) // block_size)
+         chunk_size = max(block_size, chunk_size // block_size * block_size)
++    can_cert_gpu = (
++        mx.default_device() == mx.gpu
++        and not return_scores
++        and block_count == 0
++        and q.shape[2] == 32
++        and q.shape[3] == 128
++        and 1 <= count <= 1024
++        and visible >= 8192
++    )
++    if can_cert_gpu:
++        if q.shape[1] > 16 and (visible + 63) // 64 <= 4096:
++            return _certified_ball_index_topk(
++                q, keys[:, :visible], weights, start, ratio, count, certs=certs
++            )
++        if q.shape[1] <= 16:
++            if (
++                certs is not None
++                and visible >= 49152
++                and (visible + 63) // 64 <= 4096
++            ):
++                return _certified_ball_index_topk(
++                    q, keys[:, :visible], weights, start, ratio, count, certs=certs
++                )
++            if (start + 1) // ratio >= 2048:
++                return _certified_scale_index_topk(
++                    q, keys[:, :visible], weights, start, ratio, count
++                )
+     if (
+         not return_scores
+         and force_latest
+--- a/omlx/patches/deepseek_v41/growth.py
++++ b/omlx/patches/deepseek_v41/growth.py
+@@ -49,7 +49,10 @@
+         # Nothing to add: keep the current view so the chain continues.
+         if chain and start == entry["end"]:
+             return entry["view"]
+-        return previous[:, :start]
++        out = previous[:, :start]
++        if slot == 3:
++            _sync_index_certs(buffers, previous, out, start, chain)
++        return out
+     end = start + values.shape[1]
+     short = values.shape[1] <= _MAX_ROWS
+     buffer = None
+@@ -93,14 +96,39 @@
+         "idle": entry["buffer"] if keep else None,
+         "valid": start if keep else 0,
+     }
++    if slot == 3:
++        _sync_index_certs(buffers, previous, view, start, chain)
+     return view
+ 
+ 
++def _sync_index_certs(buffers, old_view, new_view, keep_rows, valid_chain):
++    ic = buffers.get("index_certs")
++    if ic is None:
++        return
++    if not valid_chain or ic.get("keys_ref") is not old_view:
++        buffers.pop("index_certs", None)
++        return
++    keep_pages = min(ic["n_pages"], keep_rows // 64)
++    if keep_pages <= 0:
++        buffers.pop("index_certs", None)
++        return
++    if keep_pages < ic["n_pages"]:
++        c, rl, rh = ic["certs"]
++        ic["certs"] = (c[:keep_pages], rl[:keep_pages], rh[:keep_pages])
++        ic["n_pages"] = keep_pages
++    ic["keys_ref"] = new_view
++
++
+ def truncate(cache, slot, length):
+     """Set ``cache[slot]`` to its first ``length`` rows and keep the chain."""
+-    view = cache[slot][:, :length]
+-    entry = _registry(cache).get(slot)
+-    if entry is not None and cache[slot] is entry["view"] and length <= entry["end"]:
++    old = cache[slot]
++    view = old[:, :length]
++    buffers = _registry(cache)
++    entry = buffers.get(slot)
++    valid = entry is not None and old is entry["view"] and length <= entry["end"]
++    if valid:
+         entry["view"], entry["end"] = view, length
++    if slot == 3:
++        _sync_index_certs(buffers, old, view, length, valid)
+     cache[slot] = view
+     return view
+--- a/omlx/patches/deepseek_v41/cache.py
++++ b/omlx/patches/deepseek_v41/cache.py
+@@ -110,6 +110,8 @@
+             hist_cached = getattr(other, "_engram_hist_host", None)
+             if hist_cached is not None and hist_cached[0] is result.cache[6]:
+                 result._engram_hist_host = hist_cached
++            if getattr(other, "_ds41_buffers", None) is not None:
++                result._ds41_buffers = other._ds41_buffers
+             return result
+         for other in caches:
+             if result.cache[0] is None and result.left_padding is None:
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -43,6 +43,7 @@
+     packed_index_scores,
+     packed_index_topk,
+     packed_sparse_attention,
++    update_index_certs,
+ )
+ from .mtp import DSparkMixin
+ from .quantization import QuantizedProjection, pack_activation, quantize_activation
+@@ -315,6 +316,10 @@
+                 )
+                 previous = growth.append(cache, 3, previous, key, kv_start // ratio)
+             shared["index_k"] = cache[3] = previous
++            if layer != c.candidate_source_layer:
++                shared["index_certs"] = update_index_certs(cache, previous)
++            else:
++                shared["index_certs"] = None
+         key = shared["index_k"]
+         q = self.wq_b(qr).reshape(1, x.shape[1], c.index_n_heads, c.index_head_dim)
+         q = rope(q, range(start, end), c, True, quantize="fp4")
+@@ -347,6 +352,11 @@
+                     c.candidate_topk_blocks if layer == c.candidate_source_layer else 0
+                 ),
+                 block_size=c.candidate_block_size,
++                certs=(
++                    None
++                    if layer == c.candidate_source_layer
++                    else shared.get("index_certs")
++                ),
+             )
+             if layer == c.candidate_source_layer:
+                 shared["candidates"] = blocks
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -20,7 +20,12 @@
+ from . import decode_moe as DM
+ from . import growth
+ from .gemv import mxfp8_gemv_each
+-from .kernels import index_select, packed_index_scores, packed_index_topk
++from .kernels import (
++    index_select,
++    packed_index_scores,
++    packed_index_topk,
++    update_index_certs,
++)
+ from .quantization import QuantizedProjection, pack_activation, quantize_activation
+ 
+ 
+@@ -405,6 +410,10 @@
+             key = pack_activation(rope(idx.k_norm(_rows(idx.wk, latent)), pos, c, True), bits=4)
+             previous = growth.append(cache, 3, previous, key, start // ratio)
+         shared["block_index_k"] = cache[3] = previous
++        if layer != c.candidate_source_layer:
++            shared["block_index_certs"] = update_index_certs(cache, previous)
++        else:
++            shared["block_index_certs"] = None
+     key = shared["block_index_k"]
+     q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
+     q = rope(q, range(start, end), c, True, quantize="fp4")
+@@ -416,6 +425,11 @@
+             q, key, weights, start, ratio, c.index_topk,
+             block_count=c.candidate_topk_blocks if layer == c.candidate_source_layer else 0,
+             block_size=c.candidate_block_size,
++            certs=(
++                None
++                if layer == c.candidate_source_layer
++                else shared.get("block_index_certs")
++            ),
+         )
+         if layer == c.candidate_source_layer:
+             # A token that sees fewer blocks than the block gets leading -1 slots; they

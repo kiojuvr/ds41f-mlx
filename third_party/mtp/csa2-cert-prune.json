@@ -1,0 +1,35 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "csa2-cert-prune",
+  "base": "lmhead-cert-draft-opt",
+  "scope": "Higham-certified 0-ULP CSA2 indexer pruning: Split-NoPE/RoPE 64-key page centroid ball pruner for Prefill (2.67x-12.32x speedup at 16K-131K keys) and cached long-context Decode (1.85x-2.07x at 64K-131K keys), plus zero-storage block-32 UE8M0 scale-only certified Decode pruner (1.12x-2.42x at 8K-131K keys with 4-query shared key reuse) and incremental growth-safe page certificate cache on DeepseekV41Cache.",
+  "patch_sha256": "1cb3df774275595da2bf5808cdbe904d8ddeeafe18c20b5d450a1dbc3a8a76ab",
+  "files": {
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "3c814dd0a3865387d5613453d49dec962518d8340f55d11f1be16be213848d26",
+      "after": "603f648e5eb53940f82efa72f293f9c2da9ea881e13692b56f2f89d469222d3a"
+    },
+    "omlx/patches/deepseek_v41/growth.py": {
+      "before": "31bedac8a1886b5f65a9f209a673a77a55beb316abc81d91c870b2d94dd736e4",
+      "after": "c9a6da6a24510ca6e20c13b27c74575809b4cbce3126fa7cbce90a30954d2efe"
+    },
+    "omlx/patches/deepseek_v41/cache.py": {
+      "before": "1a6a4ae0de70de1e4f6fb66ec5bbd4d453d912ab9a0221541ec2678987f722ad",
+      "after": "d67ac9ed1bddf9e0228580207f5500088be77596f40337374badff191b8b2a32"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "da0b94bf41fd907c762e200502e0ff32462ab938b270f61316d5ad670a8d0870",
+      "after": "66f03aee63c72d34c90b8ffd014b6d76bca990ddf339487748dc6999521f844c"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "95781bccb4d9a187278c4c7e3df930d8c6842c0cf8a7b294ed99437575d88b5e",
+      "after": "3dedf857004b0f2ddfbe9dd14c757904957715ba5755337b2550e6938d2cc383"
+    }
+  },
+  "retained": [
+    "0/512 exact top-K diffs across prefill, decode, causal boundaries, partial tail pages, signed weights, ties, and non-finite inputs",
+    "Layer 20 candidate_source_layer (block_count > 0) always runs unpruned exhaustive scoring so top-2048 candidate blocks stay 0-bit identical",
+    "Unmodified 7-slot DeepseekV41Cache checkpoint format; incremental page certificates live strictly in _ds41_buffers and auto-trim on growth.truncate/rollback",
+    "Exact 0/4096 UE8M0xFP4 bit-identity verified against ldexp across all 256 scale bytes x 16 E2M1 codes"
+  ]
+}
