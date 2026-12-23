@@ -403,65 +403,64 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 ## Measured performance
 
 On a **Mac Studio M3 Ultra (512 GB)** running the **unquantized official
-DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **~990–1,080 tok/s**
-cold prompt processing across 32K–200K contexts and **53–69 tok/s** single-request
+DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **~925–1,045 tok/s**
+cold prompt processing across 32K–200K contexts and **56–71 tok/s** single-request
 generation all the way to 200K. On a warm multi-turn continuation at **200K**
-(99.99 % paired-prefix cache hit), TTFT drops from **187.2 s to 0.523 s**
-(**70.7 tok/s** generation, **2.333 s** end-to-end).
+(99.99 % paired-prefix cache hit), TTFT drops from **200.1 s to 0.529 s**
+(**68.3 tok/s** generation, **2.404 s** end-to-end).
 
 - **Benchmark:** unmodified [jundot/omlx](https://github.com/jundot/omlx)
   external benchmark (`code_python`, single cold requests over loopback Chat
   Completions, `max_tokens=128`, `temperature=0`, `reasoning_effort=none`),
-  measured **2026-12-23** (twenty-eight-overlay update).
-- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 28 oMLX 0.7.0
-  overlays through `prefix-resume-guard`, native GLM, paired MTP,
+  measured **2026-12-23** (thirty-two-overlay update).
+- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 32 oMLX 0.7.0
+  overlays through `short-suffix-decode-fused`, native GLM, paired MTP,
   `MLX 0.33.0.dev20261205+f581aec`). This is a **candidate** campaign
   (`ds41f-1017` remains the promoted Production installation).
-- **Details:** [Full report, raw wire logs, MTP cycle stats, and campaign comparisons](artifacts/omlx-external-benchmark-20261223-overlay28/report.md)
+- **Details:** [Full report, raw wire logs, MTP cycle stats, and campaign comparisons](artifacts/omlx-external-benchmark-20261223-overlay32/report.md)
   · [Performance interpretation & historical series](docs/performance.md)
 
 | Target prompt | Actual prompt / completion tokens | TTFT (s) | Processing estimate (tok/s) | Generation (tok/s) | End-to-end (s) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1K | 1,161 / 128 | 2.590 | 448.3 | 53.4 | 4.987 |
-| 4K | 4,513 / 128 | 8.352 | 540.3 | 67.1 | 10.260 |
-| 8K | 8,306 / 128 | 14.551 | 570.8 | 69.0 | 16.406 |
-| 16K | 15,915 / 128 | 18.238 | 872.6 | 66.8 | 20.154 |
-| 32K | 31,035 / 128 | 29.537 | 1050.7 | 68.7 | 31.401 |
-| 64K | 61,935 / 128 | 57.168 | 1083.4 | 56.5 | 59.434 |
-| 128K | 121,764 / 64 | 117.504 | 1036.3 | 56.6 | 118.634 |
-| 200K | 184,989 / 128 | 187.187 | 988.3 | 61.3 | 189.277 |
+| 1K | 1,156 / 128 | 2.638 | 438.2 | 56.1 | 4.920 |
+| 4K | 4,515 / 128 | 8.661 | 521.3 | 62.4 | 10.711 |
+| 8K | 8,306 / 128 | 15.200 | 546.5 | 63.7 | 17.210 |
+| 16K | 15,915 / 128 | 18.169 | 876.0 | 66.7 | 20.089 |
+| 32K | 31,033 / 128 | 30.431 | 1019.8 | 66.5 | 32.358 |
+| 64K | 61,937 / 128 | 59.313 | 1044.2 | 70.6 | 61.126 |
+| 128K | 121,761 / 128 | 127.521 | 954.8 | 60.9 | 129.625 |
+| 200K | 184,987 / 128 | 200.084 | 924.5 | 64.5 | 202.069 |
 
 **How to read these numbers:**
 
 - **Cold prompts vs. multi-turn reuse:** Every row above uses a fresh prompt
   with **0 cached tokens** (cold prefill). In multi-turn agent sessions,
   paired-prefix reuse processes only new tokens: a post-campaign follow-up turn
-  on the same 200K context (**185,117 cached / 19 new tokens**) completed in
-  **0.523 s TTFT** and **2.333 s end-to-end** at **70.7 tok/s**.
+  on the same 200K context (**185,115 cached / 19 new tokens**) completed in
+  **0.529 s TTFT** and **2.404 s end-to-end** at **68.3 tok/s**.
 - **MTP acceptance variation:** Generation throughput depends on speculative
-  MTP acceptance (**2.95–3.66 tokens/cycle**, **73.2–85.8 %** across these cold
+  MTP acceptance (**2.91–3.46 tokens/cycle**, **74.5–83.2 %** across these cold
   Python trials), so single-request speed fluctuates with prompt predictability
   and rises further on repetitive tasks such as code edits.
-- **Methodology & scope:** Seven of the eight trials completed 128 tokens
-  (`finish_reason=length`, `[DONE]`); the 128K trial ended naturally at 64
-  tokens (`finish_reason=stop`), and the identical stored request stops at the
-  same 64 tokens with the same content on the archived 25-overlay control. All
-  eight trials reported `0` cached tokens. External TTFT includes
-  HTTP/delivery overhead (`Processing estimate = actual prompt tokens / TTFT`,
-  not native prefill throughput), and generation uses upstream's
-  first-to-last-content span. Single observations—not an SLA or
+- **Methodology & scope:** All eight trials completed 128 tokens
+  (`finish_reason=length`, `[DONE]`) and reported `0` cached tokens. External
+  TTFT includes HTTP/delivery overhead (`Processing estimate = actual prompt
+  tokens / TTFT`, not native prefill throughput), and generation uses
+  upstream's first-to-last-content span. Single observations—not an SLA or
   context-ceiling guarantee.
-- **Compared with the 2026-12-22 v2 campaign:** cold TTFT **−2.4 to +4.1 %**
-  (median **+1.2 %**), processing estimate **−4.0 to +2.4 %** (median
-  **−1.2 %**), generation **−24.9 to +11.8 %** (median **−7.0 %**) and
-  end-to-end **−0.3 to +16.3 %** (median **+0.6 %**), the last two over the
-  seven length-matched sizes (the 128K early stop is excluded). This is a
-  mixed single-run result, not a broad end-to-end speedup claim: acceptance
-  varied (2.95–3.66 vs 2.56–4.41 tokens/cycle). The three added overlays'
-  same-prompt qualification replay was byte-identical in 8/8 SSE texts at
-  **45.29 vs 45.64 ms/cycle** over the same 316 cycles, and a 36K
-  edited-prefix resume cut TTFT **2.53×** (17.389 s vs 43.958 s) with
-  identical SSE.
+- **Compared with the 2026-12-23 twenty-eight-overlay campaign:** cold TTFT
+  **−0.4 to +8.5 %** (median **+3.7 %**), processing estimate **−7.9 to
+  +0.4 %** (median **−3.6 %**) over all eight trials; generation **−7.7 to
+  +25.0 %** (median **−0.1 %**) and end-to-end **−1.3 to +6.8 %** (median
+  **+3.0 %**) over the seven length-matched sizes (the v28 128K trial stopped
+  at 64 tokens). This is a mixed single-run result, not a broad end-to-end
+  speedup claim. A same-prompt replay of the exact v28 prompts held acceptance
+  identical (292 cycles, 79.06 %) and measured **46.04 vs 49.39 ms/cycle**
+  (**−6.8 %**), but only **7/8** SSE texts were byte-identical: the 1K reply
+  differs in wording with the same 128-token completion. A 29-overlay ablation
+  reproduces that difference, isolating it to `compress-index-fused` (#29);
+  the 32-overlay set is not 0-bit exact to v28 (see the report's qualification
+  section).
 
 ## Current limitations
 
