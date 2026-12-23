@@ -1,0 +1,18 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "short-suffix-decode-fused",
+  "base": "moe-bf16-c6-mma",
+  "scope": "Route warm multi-turn short suffixes (2 <= L <= 24, strictly gated on start >= window_size, full sliding window cache[1], no _ds41_resume_guard, no verify_states/tree/CED/images, bf16 GPU fused decode with _omlx_verify_exact_all_mma) through decode_block_verify in <= MAX_BATCH (16) chunks with 37/40 deferred hc_post, Engram chunk slicing, DSpark target hidden capture preservation, and per-chunk <=16-row head projection.",
+  "patch_sha256": "94e1d7a6278683c9f72da9c747b6158ccf6e22a16d92563eeaffb7960c99b8a8",
+  "files": {
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "2e67aa2d550e6c6bba114af79836b09b5c9b15356f517757e4a8b158d5975df7",
+      "after": "23e570a4bf96c5a412fddf1dfe3852ccef575fc2432d147c91a33c30da387306"
+    }
+  },
+  "retained": [
+    "100% 0-bit identical (mx.array_equal) to sequential R=1 decode_block across L=2..24 (including 2-chunk L=17..24 logits, argmax, even/odd start parity, Engram layers, DSpark target hidden capture, and all 7 cache slots)",
+    "Per-chunk <=16-row head projection preserves MMA/CertG16 logits & argmax exactness for L=17..24 and avoids the 2.65 GiB FP32 LM-head cast fallback above MAX_ROWS=17",
+    "Cold prefixes (start < window_size), partial windows, L > 24, _ds41_resume_guard caches, CED, image_mask, inputs_embeds, and non-MMA blocks stay strictly on the unfused path"
+  ]
+}

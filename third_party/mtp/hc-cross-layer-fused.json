@@ -1,0 +1,26 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "hc-cross-layer-fused",
+  "base": "compress-index-fused",
+  "scope": "0-bit exact cross-layer hyper-connection fusion (deferring layer i FFN hc_post into layer i+1 attn mix_partial(POST=True) across 37/40 layers while skipping Engram predecessors and final layer, preserving DSpark target layer capture via _need_h_in/_captured_h_in) plus 256-thread shared-fn mix_partial_shared_256 kernel dispatched for R == 1 and R >= 9.",
+  "patch_sha256": "6f93431d38b50ec17437c1d45270526e4e4cbf7b2a4c6f2d2cac03882ae759ff",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": "5baa32da2e8a01074eaa80ef7f03476002a3dff4596101766037b680f368dc33",
+      "after": "bc192413595f4b38a1ac6fd2485ac3609f10282d4c906ca57aca04f0ec089aee"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "6a19aab682fdb07e8cdb9bdc30ddc5dff83992881c00486e43ec80e506ff5131",
+      "after": "d1a5a0e14e5557304bc3e9513977aca09cb78818ac87eeac4cf31c32b84866ee"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "813a33a3647c05ab318b69e325e1cddadb3e767673e2a1ff406f0dfa615f892d",
+      "after": "2e67aa2d550e6c6bba114af79836b09b5c9b15356f517757e4a8b158d5975df7"
+    }
+  },
+  "retained": [
+    "100% 0-bit identical (mx.array_equal) to v29 across R=1..16 for logits, KV/compressor caches, and DSpark target hidden captures",
+    "Deferred hc_post is strictly opt-in via shared['_defer_hc_post_allow'] so standalone Block.__call__ / decode_block* callers always receive materialized h3",
+    "Skips deferral before Engram layers (layers 1 and 14) and on the final layer (layer 39), and raises if any deferred tuple remains unconsumed after the layer loop"
+  ]
+}

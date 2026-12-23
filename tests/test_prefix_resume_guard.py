@@ -35,7 +35,6 @@ def test_overlay_28_receipt_and_full_chain(tmp_path):
     assert 'prefix-resume-guard' in OVERLAYS
     idx = OVERLAYS.index('prefix-resume-guard')
     assert idx == OVERLAYS.index('csa2-layer20-shared') + 1
-    assert idx == len(OVERLAYS) - 1
 
     receipt = json.loads((SOURCES / 'prefix-resume-guard.json').read_text())
     patch = SOURCES / 'prefix-resume-guard.patch'

@@ -1,0 +1,1234 @@
+--- a/omlx/patches/deepseek_v41/decode_layer.py
++++ b/omlx/patches/deepseek_v41/decode_layer.py
+@@ -968,7 +968,284 @@
+     "hc_post": {"sub": "DIM", "res": "HC * DIM", "post": "HC", "comb": "HC * HC", "out": "HC * DIM"},
+ }
+ 
++# ---- fused compressor / indexer decode kernels (Overlay #29: compress-index-fused) ----------
++_COMP_IDX_HEADER = _HEADER + r"""
++inline float fp4_act_quant_lane(float v) {
++    float amax = max(simd_max(abs(v)), 6.0f * 0x1p-126f);
++    const uint pb = as_type<uint>(amax * (1.0f / 6.0f));
++    const int e = max(int((pb >> 23) & 0xFFu) - 127 + int((pb & 0x7FFFFFu) != 0u), -126);
++    const float scale = as_type<float>(uint(e + 127) << 23);
++    const float scaled = clamp(v / scale, -6.0f, 6.0f);
++    const float a = abs(scaled);
++    float q = 0.0f;
++    q = (a > 0.25f) ? 0.5f : q;
++    q = (a >= 0.75f) ? 1.0f : q;
++    q = (a > 1.25f) ? 1.5f : q;
++    q = (a >= 1.75f) ? 2.0f : q;
++    q = (a > 2.5f) ? 3.0f : q;
++    q = (a >= 3.5f) ? 4.0f : q;
++    q = (a > 5.0f) ? 6.0f : q;
++    const float sgn = float(int(scaled > 0.0f) - int(scaled < 0.0f));
++    return float(bfloat16_t(sgn * q * scale));
++}
++inline uchar fp4_code_val(float scaled) {
++    const float a = abs(scaled);
++    uchar code = uchar(a > 0.25f) + uchar(a >= 0.75f) + uchar(a > 1.25f)
++               + uchar(a >= 1.75f) + uchar(a > 2.5f) + uchar(a >= 3.5f)
++               + uchar(a > 5.0f);
++    code |= uchar(scaled < 0.0f) << 3;
++    return code;
++}
++inline float v41_round8_e4s(float a) {
++    float b = min(abs(a), 448.0f);
++    int e = max(int((as_type<uint>(b) >> 23) & 255u) - 127 - 3, -9);
++    float step = as_type<float>(uint(e + 127) << 23);
++    float s = float(int(a > 0.0f) - int(a < 0.0f));
++    return s * min(rint(b / step) * step, 448.0f);
++}
++inline uchar v41_code8_e4s(float q) {
++    uint b = as_type<uint>(q);
++    uchar s = uchar((b >> 31) << 7);
++    uint e = (b >> 23) & 255u;
++    if (e <= 120u) return uchar(s | uchar(int(rint(abs(q) * 512.0f))));
++    return uchar(s | uchar(((e - 120u) << 3) | ((b >> 20) & 7u)));
++}
++"""
+ 
++# Fused BF16-weight multi-row GEMV for KV-source layers: reads x [R, K] bf16, comp.wkv,
++# optional comp.wgate (NB_ROWS > 0), and idx.weights_proj ONCE across R = 1..16 (runtime nbp).
++# Every row b uses identical 32-lane stride-8 fp32 accumulation -> 100% R-invariant (R=1..16).
++_COMP_TRIPLE_NB = r"""
++    const uint lane = thread_index_in_simdgroup;
++    const uint row = threadgroup_position_in_grid.x * 2u + simdgroup_index_in_threadgroup;
++    constexpr uint TOTAL = uint(NA + NB_ROWS + NC_ROWS);
++    if (row >= TOTAL) return;
++    const int nb = nbp[0];
++    const uint kind = (row < uint(NA)) ? 0u : ((row < uint(NA + NB_ROWS)) ? 1u : 2u);
++    const uint r_loc = (kind == 0u) ? row : ((kind == 1u) ? (row - uint(NA)) : (row - uint(NA + NB_ROWS)));
++    const device bfloat16_t* wr = ((kind == 0u) ? wa : ((kind == 1u) ? wb : wc)) + size_t(r_loc) * uint(K);
++    float acc[16];
++    for (int b = 0; b < nb; ++b) acc[b] = 0.0f;
++    for (uint k = lane * 8u; k < uint(K); k += 256u) {
++        const float4 w0 = float4(*(const device packed_bfloat4*)(wr + k));
++        const float4 w1 = float4(*(const device packed_bfloat4*)(wr + k + 4u));
++        for (int b = 0; b < nb; ++b) {
++            const device bfloat16_t* xb = x + size_t(b) * uint(K) + k;
++            const float4 x0 = float4(*(const device packed_bfloat4*)(xb));
++            const float4 x1 = float4(*(const device packed_bfloat4*)(xb + 4u));
++            acc[b] += dot(w0, x0) + dot(w1, x1);
++        }
++    }
++    const float wscale = wscale_arr[0];
++    for (int b = 0; b < nb; ++b) {
++        const float s = simd_sum(acc[b]);
++        if (lane == 0u) {
++            if (kind == 0u) {
++                if (OUT_A_BF16) ya_bf[size_t(b) * uint(NA) + r_loc] = bfloat16_t(s);
++                else ya_f32[size_t(b) * uint(NA) + r_loc] = s;
++            } else if (kind == 1u) {
++                yb[size_t(b) * uint(NB_ROWS) + r_loc] = s;
++            } else {
++                yc[size_t(b) * uint(NC_ROWS) + r_loc] = float(bfloat16_t(s)) * wscale;
++            }
++        }
++    }
++"""
++
++# Fused BF16-weight multi-row idx.weights_proj [NC_ROWS, K] for downstream indexer layers
++# (KS=4 K-split over K % 1024 == 0, runtime nbp, R = 1..16, 100% R-invariant).
++_IDX_WPROJ_NB = r"""
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint r = threadgroup_position_in_grid.x;
++    if (r >= uint(NC_ROWS)) return;
++    const int nb = nbp[0];
++    threadgroup float red[4][16];
++    const device bfloat16_t* wr = wc + size_t(r) * uint(K);
++    float acc[16];
++    for (int b = 0; b < nb; ++b) acc[b] = 0.0f;
++    constexpr uint K_PER_SG = uint(K) / 4u;
++    const uint k_beg = sg * K_PER_SG + lane * 8u;
++    const uint k_end = (sg + 1u) * K_PER_SG;
++    for (uint k = k_beg; k < k_end; k += 256u) {
++        const float4 w0 = float4(*(const device packed_bfloat4*)(wr + k));
++        const float4 w1 = float4(*(const device packed_bfloat4*)(wr + k + 4u));
++        for (int b = 0; b < nb; ++b) {
++            const device bfloat16_t* xb = x + size_t(b) * uint(K) + k;
++            const float4 x0 = float4(*(const device packed_bfloat4*)(xb));
++            const float4 x1 = float4(*(const device packed_bfloat4*)(xb + 4u));
++            acc[b] += dot(w0, x0) + dot(w1, x1);
++        }
++    }
++    for (int b = 0; b < nb; ++b) {
++        const float s = simd_sum(acc[b]);
++        if (lane == 0u) red[sg][b] = s;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u && int(lane) < nb) {
++        const float tot = (red[0][lane] + red[1][lane]) + (red[2][lane] + red[3][lane]);
++        yc[size_t(lane) * uint(NC_ROWS) + r] = float(bfloat16_t(tot)) * wscale_arr[0];
++    }
++"""
++
++# Fused MXFP8 idx.wq_b (fp8_mma8<K, 2>) + compressed RoPE + 32-group FP4 E2M1 act_quant.
++# Reuses already-quantized qrq from attn_mid_nb; handles R = 1..16 via grid.y = ceil(R / 8).
++_IDX_WQB_ROPE_FP4 = r"""
++    threadgroup float red[4][2 * 64], tl[4][64], yb[8][32];
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint t = sg / 2u, ks = sg % 2u;
++    const uint base_row = threadgroup_position_in_grid.x * 32u;
++    const uint chunk = threadgroup_position_in_grid.y;
++    const int nb_tot = nbp[0];
++    const int b0 = int(chunk * 8u);
++    const int nb = min(8, nb_tot - b0);
++    if (nb <= 0) return;
++    fp8_mma8<K, 2>(w, sc, base_row + t * 8u, x + size_t(b0) * uint(K), uint(K), lane, ks, nb, red[t], tl[t]);
++    if (ks == 0u) {
++        for (uint idx = lane; idx < uint(8 * nb); idx += 32u) {
++            const uint r = idx % 8u, b = idx / 8u;
++            yb[b][t * 8u + r] = float(bfloat16_t(tl[t][r * 8u + b]));
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (int(sg) < nb) {
++        const uint b = sg;
++        const size_t brow = size_t(b0 + int(b));
++        float v = yb[b][lane];
++        const uint d = (base_row + lane) % uint(HD);
++        if (d >= uint(HD - RD)) {
++            const float partner = simd_shuffle_xor(v, 1u);
++            const uint p = (d - uint(HD - RD)) / 2u;
++            const float cs = cosv[brow * (uint(RD) / 2u) + p];
++            const float sn = sinv[brow * (uint(RD) / 2u) + p];
++            const float a = (lane & 1u) ? partner : v;
++            const float c = (lane & 1u) ? v : partner;
++            v = float(bfloat16_t((lane & 1u) ? (a * sn + c * cs) : (a * cs - c * sn)));
++        }
++        const float qv = fp4_act_quant_lane(v);
++        y[brow * uint(N) + base_row + lane] = bfloat16_t(qv);
++    }
++"""
++
++# Fused pool(ratio=1/2) + comp.norm + parallel (role=0: comp_kv RoPE+FP4 gs=16 E4M3 pack,
++# role=1: idx.wk + k_norm + RoPE + FP4 gs=32 UE8M0 pack). Threadgroup = HD threads (HD % 128 == 0).
++_COMP_POOL_PACK_BOTH = r"""
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint role = threadgroup_position_in_grid.x;
++    const uint m = threadgroup_position_in_grid.y;
++    constexpr uint N_SG = uint(HD) / 32u;
++    constexpr uint IK_SG = uint(IKD) / 32u;
++    constexpr uint ELEMS = uint(HD) / 32u;
++    auto cs_m = cosv + size_t(m) * (uint(RD) / 2u);
++    auto sn_m = sinv + size_t(m) * (uint(RD) / 2u);
++
++    threadgroup float sq_c[32];
++    threadgroup float lat_s[HD];
++    float x_pre;
++    if (RATIO == 1) {
++        x_pre = float(kv_bf[size_t(m) * uint(HD) + tid]);
++    } else {
++        const size_t r0 = size_t(2u * m) * uint(HD) + tid;
++        const size_t r1 = size_t(2u * m + 1u) * uint(HD) + tid;
++        const float k0 = kv_f32[r0], k1 = kv_f32[r1];
++        const float g0 = gate_f32[r0], g1 = gate_f32[r1];
++        const float gm = max(g0, g1);
++        const float e0 = exp(g0 - gm), e1 = exp(g1 - gm);
++        const float inv_s = 1.0f / (e0 + e1);
++        x_pre = float(bfloat16_t(k0 * (e0 * inv_s) + k1 * (e1 * inv_s)));
++    }
++    const float s_sg = simd_sum(x_pre * x_pre);
++    if (lane == 0u) sq_c[sg] = s_sg;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u) {
++        float t = (lane < N_SG) ? sq_c[lane] : 0.0f;
++        t = simd_sum(t);
++        if (lane == 0u) sq_c[0] = t;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float inv_c = rsqrt_mean_eps(sq_c[0], float(HD), eps[0]);
++    const float lat_v = float(bfloat16_t(float(cnw[tid]) * (x_pre * inv_c)));
++
++    if (role == 0u) {
++        float v = lat_v;
++        if (tid >= uint(HD - RD)) {
++            const float partner = simd_shuffle_xor(v, 1u);
++            const uint p = (tid - uint(HD - RD)) / 2u;
++            const float cs = cs_m[p], sn = sn_m[p];
++            const float a = (lane & 1u) ? partner : v;
++            const float b = (lane & 1u) ? v : partner;
++            v = float(bfloat16_t((lane & 1u) ? (a * sn + b * cs) : (a * cs - b * sn)));
++        }
++        float amax = abs(v);
++        amax = max(amax, simd_shuffle_xor(amax, 8u));
++        amax = max(amax, simd_shuffle_xor(amax, 4u));
++        amax = max(amax, simd_shuffle_xor(amax, 2u));
++        amax = max(amax, simd_shuffle_xor(amax, 1u));
++        amax = max(amax, as_type<float>(uint(MIN_BITS_KV)));
++        const float scale = v41_round8_e4s(amax / 6.0f);
++        const uchar sb = v41_code8_e4s(scale);
++        const float scaled = clamp(v / scale, -6.0f, 6.0f);
++        const uchar code = fp4_code_val(scaled);
++        const uint other = simd_shuffle_xor(uint(code), 1u);
++        constexpr uint BYTES_KV = uint(HD) / 2u;
++        constexpr uint WIDTH_KV = BYTES_KV + uint(HD) / 16u;
++        if ((tid & 1u) == 0u) comp_kv[size_t(m) * WIDTH_KV + tid / 2u] = code | uchar(other << 4);
++        if ((lane & 15u) == 0u) comp_kv[size_t(m) * WIDTH_KV + BYTES_KV + tid / 16u] = sb;
++        return;
++    }
++
++    threadgroup float k_vec[IKD];
++    threadgroup float sq_red[32];
++    lat_s[tid] = lat_v;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint r = sg; r < uint(IKD); r += N_SG) {
++        const device bfloat16_t* wr = wk + size_t(r) * uint(HD) + lane * ELEMS;
++        float acc = 0.0f;
++        #pragma unroll
++        for (uint j = 0; j < ELEMS / 4u; ++j) {
++            const float4 wf = float4(*(const device packed_bfloat4*)(wr + j * 4u));
++            const uint xoff = lane * ELEMS + j * 4u;
++            const float4 xf = float4(lat_s[xoff + 0u], lat_s[xoff + 1u], lat_s[xoff + 2u], lat_s[xoff + 3u]);
++            acc += dot(wf, xf);
++        }
++        const float s = simd_sum(acc);
++        if (lane == 0u) k_vec[r] = float(bfloat16_t(s));
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid < uint(IKD)) {
++        const float v0 = k_vec[tid];
++        const float s = simd_sum(v0 * v0);
++        if (lane == 0u) sq_red[sg] = s;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid < uint(IKD)) {
++        float sumsq = 0.0f;
++        for (uint s = 0; s < IK_SG; ++s) sumsq += sq_red[s];
++        const float inv = rsqrt_mean_eps(sumsq, float(IKD), eps[0]);
++        float v = float(bfloat16_t(float(knw[tid]) * (k_vec[tid] * inv)));
++        if (tid >= uint(IKD - RD)) {
++            const float partner = simd_shuffle_xor(v, 1u);
++            const uint p = (tid - uint(IKD - RD)) / 2u;
++            const float cs = cs_m[p], sn = sn_m[p];
++            const float a = (lane & 1u) ? partner : v;
++            const float b = (lane & 1u) ? v : partner;
++            v = float(bfloat16_t((lane & 1u) ? (a * sn + b * cs) : (a * cs - b * sn)));
++        }
++        float amax = max(simd_max(abs(v)), as_type<float>(uint(MIN_BITS_IK)));
++        const uint pb = as_type<uint>(amax / 6.0f);
++        const int e = max(int((pb >> 23) & 0xFFu) - 127 + int((pb & 0x7FFFFFu) != 0u), -126);
++        const float scale = as_type<float>(uint(e + 127) << 23);
++        const uchar sb = uchar(e + 127);
++        const float scaled = clamp(v / scale, -6.0f, 6.0f);
++        const uchar code = fp4_code_val(scaled);
++        const uint other = simd_shuffle_xor(uint(code), 1u);
++        constexpr uint BYTES_IK = uint(IKD) / 2u;
++        constexpr uint WIDTH_IK = BYTES_IK + uint(IKD) / 32u;
++        if ((tid & 1u) == 0u) index_k[size_t(m) * WIDTH_IK + tid / 2u] = code | uchar(other << 4);
++        if (lane == 0u) index_k[size_t(m) * WIDTH_IK + BYTES_IK + tid / 32u] = sb;
++    }
++"""
++
++
+ @cache
+ def kernel(name, formats=()):
+     """The decode kernel ``name``; kernels that read attention projections take their
+@@ -1009,6 +1286,26 @@
+             ["oq_all"],
+             _O_MERGE_FLASH_B,
+         ),
++        "comp_triple_nb": (
++            ["x", "wa", "wb", "wc", "wscale_arr", "nbp"],
++            ["ya_f32", "ya_bf", "yb", "yc"],
++            _COMP_TRIPLE_NB,
++        ),
++        "idx_wproj_nb": (
++            ["x", "wc", "wscale_arr", "nbp"],
++            ["yc"],
++            _IDX_WPROJ_NB,
++        ),
++        "idx_wqb_rope_fp4": (
++            ["x", "w", "sc", "cosv", "sinv", "nbp"],
++            ["y"],
++            _IDX_WQB_ROPE_FP4,
++        ),
++        "comp_pool_pack_both": (
++            ["kv_bf", "kv_f32", "gate_f32", "cnw", "wk", "knw", "cosv", "sinv", "eps"],
++            ["comp_kv", "index_k"],
++            _COMP_POOL_PACK_BOTH,
++        ),
+     }
+     batched = name.endswith("_b") and name[:-2] in _BATCHED_STRIDES
+     base = name[:-2] if batched else name
+@@ -1020,7 +1317,7 @@
+         inputs = [n + "_all" if n in strides else n for n in inputs]
+         outputs = [n + "_all" if n in strides else n for n in outputs]
+         source = prelude + source
+-    header = _HEADER
++    header = _COMP_IDX_HEADER if base in ("comp_triple_nb", "idx_wproj_nb", "idx_wqb_rope_fp4", "comp_pool_pack_both") else _HEADER
+     if base.startswith("attn_"):
+         from .packed_attention import _READ
+ 
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -19,6 +19,7 @@
+ from . import decode_layer as DL
+ from . import decode_moe as DM
+ from . import growth
++from . import packed_kv as PKV
+ from .gemv import mxfp8_gemv_each
+ from .kernels import (
+     csa2_ball_prune_enabled,
+@@ -296,21 +297,333 @@
+         output_shapes=[(h * d,)], output_dtypes=[mx.float32])[0]
+ 
+ 
+-def compress_index(att, x, qr, cache, shared, start, c):
++def _bf16_linear_ok(p):
++    return (
++        not isinstance(p, QuantizedProjection)
++        and hasattr(p, "weight")
++        and getattr(p, "bias", None) is None
++        and p.weight.dtype == mx.bfloat16
++        and p.weight.ndim == 2
++    )
++
++
++def _comp_triple_ok(att, c, kv_source, index_source):
++    if mx.default_device() != mx.gpu or not kv_source or c.dim % 256 != 0:
++        return False
++    ratio = c.compress_ratios[att._layer]
++    if ratio not in (1, 2) or not hasattr(att, "compressor"):
++        return False
++    comp = att.compressor
++    if not _bf16_linear_ok(comp.wkv) or comp.wkv.weight.shape != (c.head_dim, c.dim):
++        return False
++    if ratio == 2 and (not _bf16_linear_ok(comp.wgate) or comp.wgate.weight.shape != (c.head_dim, c.dim)):
++        return False
++    if index_source:
++        if not hasattr(att, "indexer") or not _bf16_linear_ok(att.indexer.weights_proj):
++            return False
++        if att.indexer.weights_proj.weight.shape != (c.index_n_heads, c.dim):
++            return False
++    return True
++
++
++def _idx_wproj_ok(idx, c):
++    return (
++        mx.default_device() == mx.gpu
++        and c.dim % 1024 == 0
++        and _bf16_linear_ok(idx.weights_proj)
++        and idx.weights_proj.weight.shape == (c.index_n_heads, c.dim)
++    )
++
++
++def _idx_wqb_rope_ok(idx, c):
++    return (
++        mx.default_device() == mx.gpu
++        and isinstance(idx.wq_b, QuantizedProjection)
++        and getattr(idx.wq_b, "quantize_input", False)
++        and DM.weight_format(idx.wq_b) == DM.MXFP8
++        and c.q_lora_rank % 64 == 0
++        and c.index_head_dim % 32 == 0
++        and (c.index_n_heads * c.index_head_dim) % 32 == 0
++        and c.rope_head_dim % 2 == 0
++        and c.rope_head_dim <= c.index_head_dim
++    )
++
++
++def _pool_pack_ok(att, c):
++    layer = att._layer
++    ratio = c.compress_ratios[layer]
++    if (
++        mx.default_device() != mx.gpu
++        or ratio not in (1, 2)
++        or layer not in c.kv_source_layers
++        or layer not in c.index_source_layers
++        or not hasattr(att, "compressor")
++        or not hasattr(att, "indexer")
++        or not hasattr(att.indexer, "wk")
++    ):
++        return False
++    return (
++        128 <= c.head_dim <= 1024
++        and c.head_dim % 128 == 0
++        and c.index_head_dim % 32 == 0
++        and c.index_head_dim <= c.head_dim
++        and c.rope_head_dim % 2 == 0
++        and c.rope_head_dim <= c.index_head_dim
++        and _bf16_linear_ok(att.indexer.wk)
++        and att.indexer.wk.weight.shape == (c.index_head_dim, c.head_dim)
++        and att.compressor.norm.weight.dtype in (mx.bfloat16, mx.float32)
++        and att.indexer.k_norm.weight.dtype in (mx.bfloat16, mx.float32)
++    )
++
++
++def _fused_comp_triple(x2d, comp, idx, c, ratio, want_idx):
++    r_n = int(x2d.shape[0])
++    na = c.head_dim
++    nb_rows = c.head_dim if ratio == 2 else 0
++    nc_rows = c.index_n_heads if want_idx else 0
++    out_a_bf16 = ratio == 1
++    wscale = c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++    wb = comp.wgate.weight if nb_rows else _dummy(mx.bfloat16)
++    wc = idx.weights_proj.weight if nc_rows else _dummy(mx.bfloat16)
++    total = na + nb_rows + nc_rows
++    ya_f32, ya_bf, yb, yc = DL.kernel("comp_triple_nb")(
++        inputs=[x2d, comp.wkv.weight, wb, wc, _const((wscale,) * 8, mx.float32), _const((r_n,) * 8, mx.int32)],
++        template=[("NA", na), ("NB_ROWS", nb_rows), ("NC_ROWS", nc_rows), ("K", c.dim), ("OUT_A_BF16", out_a_bf16)],
++        grid=(((total + 1) // 2) * 64, 1, 1),
++        threadgroup=(64, 1, 1),
++        output_shapes=[
++            (1 if out_a_bf16 else r_n * na,),
++            (r_n * na if out_a_bf16 else 1,),
++            (r_n * nb_rows if nb_rows else 1,),
++            (r_n * nc_rows if nc_rows else 1,),
++        ],
++        output_dtypes=[mx.float32, mx.bfloat16, mx.float32, mx.float32],
++    )
++    kv_out = ya_bf.reshape(1, r_n, na) if out_a_bf16 else ya_f32.reshape(1, r_n, na)
++    gate_out = yb.reshape(1, r_n, nb_rows) if nb_rows else None
++    w_out = yc.reshape(1, r_n, nc_rows) if nc_rows else None
++    return kv_out, gate_out, w_out
++
++
++def _fused_idx_wproj(x2d, idx, c):
++    r_n = int(x2d.shape[0])
++    nc_rows = c.index_n_heads
++    wscale = c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++    yc = DL.kernel("idx_wproj_nb")(
++        inputs=[x2d, idx.weights_proj.weight, _const((wscale,) * 8, mx.float32), _const((r_n,) * 8, mx.int32)],
++        template=[("NC_ROWS", nc_rows), ("K", c.dim)],
++        grid=(nc_rows * 128, 1, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(r_n * nc_rows,)],
++        output_dtypes=[mx.float32],
++    )[0]
++    return yc.reshape(1, r_n, nc_rows)
++
++
++def _fused_idx_wqb_rope_fp4(qrq2d, idx, cos2d, sin2d, c):
++    r_n = int(qrq2d.shape[0])
++    n = c.index_n_heads * c.index_head_dim
++    chunks = (r_n + 7) // 8
++    y = DL.kernel("idx_wqb_rope_fp4")(
++        inputs=[qrq2d, idx.wq_b.weight, idx.wq_b.scales, cos2d, sin2d, _const((r_n,) * 8, mx.int32)],
++        template=[("N", n), ("K", c.q_lora_rank), ("HD", c.index_head_dim), ("RD", c.rope_head_dim)],
++        grid=((n // 32) * 256, chunks, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(r_n * n,)],
++        output_dtypes=[mx.bfloat16],
++    )[0]
++    return y.reshape(1, r_n, c.index_n_heads, c.index_head_dim)
++
++
++def _fused_pool_pack_both(kv_bf, kv_f32, gate_f32, att, cos_k, sin_k, c, ratio, m_new):
++    hd, ikd, rd = c.head_dim, c.index_head_dim, c.rope_head_dim
++    eps, _ = _scalars(c)
++    comp_kv, index_k = DL.kernel("comp_pool_pack_both")(
++        inputs=[
++            kv_bf if ratio == 1 else _dummy(mx.bfloat16),
++            kv_f32 if ratio == 2 else _dummy(mx.float32),
++            gate_f32 if ratio == 2 else _dummy(mx.float32),
++            att.compressor.norm.weight,
++            att.indexer.wk.weight,
++            att.indexer.k_norm.weight,
++            cos_k.reshape(m_new, rd // 2),
++            sin_k.reshape(m_new, rd // 2),
++            eps,
++        ],
++        template=[
++            ("HD", hd),
++            ("IKD", ikd),
++            ("RD", rd),
++            ("RATIO", ratio),
++            ("MIN_BITS_KV", PKV._minimum_bits(4, True)),
++            ("MIN_BITS_IK", PKV._minimum_bits(4, False)),
++        ],
++        grid=(2 * hd, m_new, 1),
++        threadgroup=(hd, 1, 1),
++        output_shapes=[(m_new, hd // 2 + hd // 16), (m_new, ikd // 2 + ikd // 32)],
++        output_dtypes=[mx.uint8, mx.uint8],
++    )
++    return comp_kv[None], index_k[None]
++
++
++def _index_select_from_qw(idx, q, weights, key, shared, start, ratio, c, *, key_cand, key_flat, key_certs):
++    layer = idx._layer
++    r_n = q.shape[1]
++    if not 0 <= c.candidate_source_layer < layer:
++        ids, blocks = packed_index_topk(
++            q,
++            key,
++            weights,
++            start,
++            ratio,
++            c.index_topk,
++            block_count=c.candidate_topk_blocks if layer == c.candidate_source_layer else 0,
++            block_size=c.candidate_block_size,
++            certs=(None if layer == c.candidate_source_layer else shared.get(key_certs)),
++        )
++        if layer == c.candidate_source_layer:
++            shared[key_cand] = blocks
++        return ids
++    blocks = shared[key_cand]
++    cand_cached = shared.get(key_flat)
++    if cand_cached is not None and cand_cached[0] is blocks:
++        candidates = cand_cached[1]
++    else:
++        candidates = blocks[..., None] * c.candidate_block_size + mx.arange(c.candidate_block_size)
++        candidates = mx.where(blocks[..., None] >= 0, candidates, -1).reshape(1, r_n, -1)
++        shared[key_flat] = (blocks, candidates)
++    scores = packed_index_scores(q, key, weights, start, ratio, candidates)
++    return _index_select(scores, c.index_topk, candidates)
++
++
++def compress_index(att, x, qr, cache, shared, start, c, *, qrq=None, cos=None, sin=None):
+     """Compressor and indexer bookkeeping of one request at `start` (the compressed part of
+     Attention.__call__). Returns its compressed rows and selected compressed indices."""
+     layer = att._layer
+     ratio = c.compress_ratios[layer]
+     if not ratio:
+         return _empty((1, 0, c.head_dim // 2 + c.head_dim // 16), mx.uint8), _empty((1, 1, 0), mx.int32)
++    kv_source = layer in c.kv_source_layers
++    index_source = layer in c.index_source_layers
++    if not (kv_source or index_source):
++        return shared["kv"], shared["idx"]
++    if (
++        getattr(cache, "_ds41_resume_guard", None) is None
++        and x.dtype == mx.bfloat16
++        and qr.dtype == mx.bfloat16
++        and ((kv_source and _comp_triple_ok(att, c, kv_source, index_source) and _pool_pack_ok(att, c))
++             or (not kv_source and index_source and (_idx_wproj_ok(att.indexer, c) or _idx_wqb_rope_ok(att.indexer, c))))
++    ):
++        x2d = x.reshape(1, -1)
++        weights = None
++        if kv_source:
++            kv_raw, gate_raw, weights = _fused_comp_triple(
++                x2d, att.compressor, att.indexer, c, ratio, index_source
++            )
++            first = start // ratio
++            end_ent = (start + 1) // ratio
++            m_new = end_ent - first
++            kv_bf_in = kv_f32_in = gate_f32_in = None
++            if ratio == 1:
++                kv_bf_in = kv_raw.reshape(1, c.head_dim)
++            else:
++                rem = start % 2
++                kv_cat = (
++                    mx.concatenate([cache[4][:, :rem].astype(mx.float32), kv_raw], 1)
++                    if rem
++                    else kv_raw
++                )
++                gate_cat = (
++                    mx.concatenate([cache[5][:, :rem].astype(mx.float32), gate_raw], 1)
++                    if rem
++                    else gate_raw
++                )
++                verify_state = getattr(cache, "_mtp_verify_state", None)
++                if verify_state is not None:
++                    verify_state["compressor"] = (kv_cat, gate_cat)
++                cutoff = kv_cat.shape[1] // 2 * 2
++                cache[4], cache[5] = kv_cat[:, cutoff:], gate_cat[:, cutoff:]
++                if cutoff:
++                    kv_f32_in = kv_cat[:, :cutoff].reshape(cutoff, c.head_dim)
++                    gate_f32_in = gate_cat[:, :cutoff].reshape(cutoff, c.head_dim)
++            if cache[2] is None:
++                cache[2] = pack_activation(
++                    mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True
++                )
++            prev_kv = cache[2][:, :first]
++            prev_ik = cache[3]
++            prev_ik = (
++                prev_ik[:, :first]
++                if prev_ik is not None
++                else pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
++            )
++            if m_new > 0:
++                if ratio == 1:
++                    if cos is None or sin is None:
++                        cs_key = ("_cos_sin", True, start)
++                        cs_pair = shared.get(cs_key)
++                        if cs_pair is None:
++                            cs_pair = _cos_sin(c, True, start)
++                            shared[cs_key] = cs_pair
++                        cos, sin = cs_pair
++                    cos_k, sin_k = cos, sin
++                else:
++                    k_pos = first * 2
++                    cs_key = ("_cos_sin", True, k_pos)
++                    cs_pair = shared.get(cs_key)
++                    if cs_pair is None:
++                        cs_pair = _cos_sin(c, True, k_pos)
++                        shared[cs_key] = cs_pair
++                    cos_k, sin_k = cs_pair
++                comp_kv_new, ik_new = _fused_pool_pack_both(
++                    kv_bf_in, kv_f32_in, gate_f32_in, att, cos_k, sin_k, c, ratio, m_new
++                )
++                shared["kv"] = cache[2] = growth.append(cache, 2, prev_kv, comp_kv_new, first)
++                prev_ik = growth.append(cache, 3, prev_ik, ik_new, first)
++            else:
++                shared["kv"] = prev_kv
++            shared["index_k"] = cache[3] = prev_ik
++            if layer != c.candidate_source_layer and csa2_ball_prune_enabled():
++                shared["index_certs"] = update_index_certs(cache, prev_ik)
++            else:
++                shared["index_certs"] = None
++        if index_source:
++            idx = att.indexer
++            if weights is None:
++                if _idx_wproj_ok(idx, c):
++                    weights = _fused_idx_wproj(x2d, idx, c)
++                else:
++                    weights = idx.weights_proj(x.reshape(1, 1, -1)).astype(mx.float32) * (
++                        c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++                    )
++            if _idx_wqb_rope_ok(idx, c):
++                if cos is None or sin is None:
++                    cs_key = ("_cos_sin", True, start)
++                    cs_pair = shared.get(cs_key)
++                    if cs_pair is None:
++                        cs_pair = _cos_sin(c, True, start)
++                        shared[cs_key] = cs_pair
++                    cos, sin = cs_pair
++                qrq_in = qrq.reshape(1, -1) if qrq is not None else quantize_activation(qr.reshape(1, -1))
++                q = _fused_idx_wqb_rope_fp4(qrq_in, idx, cos.reshape(1, -1), sin.reshape(1, -1), c)
++            else:
++                from .language import rope
++
++                q = idx.wq_b(qr.reshape(1, 1, -1)).reshape(1, 1, c.index_n_heads, c.index_head_dim)
++                q = rope(q, range(start, start + 1), c, True, quantize="fp4")
++            shared["idx"] = _index_select_from_qw(
++                idx, q, weights, shared["index_k"], shared, start, ratio, c,
++                key_cand="candidates", key_flat="_prefill_candidates_flat", key_certs="index_certs",
++            )
++        return shared["kv"], shared["idx"]
+     x3 = x.reshape(1, 1, -1)
+     latent = None
+-    if layer in c.kv_source_layers:
++    if kv_source:
+         latent = att.compressor(x3, cache, start)
+         if cache[2] is None:
+             cache[2] = pack_activation(mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True)
+         shared["kv"] = cache[2][:, : start // ratio]
+-    if layer in c.index_source_layers:
++    if index_source:
+         shared["idx"] = att.indexer(x3, qr.reshape(1, 1, -1), latent, cache, shared, start, ratio)
+     if latent is not None:
+         from .language import rope
+@@ -449,7 +762,7 @@
+     return _index_select(scores, c.index_topk, candidates)
+ 
+ 
+-def compress_index_block(att, x, qr, cache, shared, start, c):
++def compress_index_block(att, x, qr, cache, shared, start, c, *, qrq=None, cos=None, sin=None):
+     """compress_index for the R tokens of a verify block at once (x: [R, dim], qr:
+     [R, q_lora]; requires block_index_ok), with the cache updates and per-token indices of R
+     compress_index calls. Returns per token (the block's compressed rows, its indices)."""
+@@ -461,6 +774,106 @@
+     if not (kv_source or index_source):
+         return shared["block_parts"]
+     r_n = x.shape[0]
++    if (
++        1 <= r_n <= MAX_BATCH
++        and getattr(cache, "_ds41_resume_guard", None) is None
++        and x.dtype == mx.bfloat16
++        and qr.dtype == mx.bfloat16
++        and ((kv_source and _comp_triple_ok(att, c, kv_source, index_source) and _pool_pack_ok(att, c))
++             or (not kv_source and index_source and (_idx_wproj_ok(att.indexer, c) or _idx_wqb_rope_ok(att.indexer, c))))
++    ):
++        weights = None
++        if kv_source:
++            kv_raw, gate_raw, weights = _fused_comp_triple(
++                x, att.compressor, att.indexer, c, ratio, index_source
++            )
++            first = start // ratio
++            end_ent = (start + r_n) // ratio
++            m_new = end_ent - first
++            kv_bf_in = kv_f32_in = gate_f32_in = None
++            if ratio == 1:
++                kv_bf_in = kv_raw.reshape(r_n, c.head_dim)
++            else:
++                rem = start % 2
++                kv_cat = (
++                    mx.concatenate([cache[4][:, :rem].astype(mx.float32), kv_raw], 1)
++                    if rem
++                    else kv_raw
++                )
++                gate_cat = (
++                    mx.concatenate([cache[5][:, :rem].astype(mx.float32), gate_raw], 1)
++                    if rem
++                    else gate_raw
++                )
++                verify_state = getattr(cache, "_mtp_verify_state", None)
++                if verify_state is not None:
++                    verify_state["compressor"] = (kv_cat, gate_cat)
++                cutoff = kv_cat.shape[1] // 2 * 2
++                cache[4], cache[5] = kv_cat[:, cutoff:], gate_cat[:, cutoff:]
++                if cutoff:
++                    kv_f32_in = kv_cat[:, :cutoff].reshape(cutoff, c.head_dim)
++                    gate_f32_in = gate_cat[:, :cutoff].reshape(cutoff, c.head_dim)
++            if cache[2] is None:
++                cache[2] = pack_activation(
++                    mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True
++                )
++            prev_kv = cache[2][:, :first]
++            prev_ik = cache[3]
++            prev_ik = (
++                prev_ik[:, :first]
++                if prev_ik is not None
++                else pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
++            )
++            if m_new > 0:
++                if ratio == 1:
++                    if cos is None or sin is None:
++                        cos, sin = _cos_sin_nb(c, True, range(start, start + r_n))
++                    cos_k, sin_k = cos, sin
++                else:
++                    cs_k_key = ("_cos_sin_k", ratio, first, m_new)
++                    cs_k_pair = shared.get(cs_k_key)
++                    if cs_k_pair is None:
++                        cs_k_pair = _cos_sin_nb(c, True, range(first * ratio, end_ent * ratio, ratio))
++                        shared[cs_k_key] = cs_k_pair
++                    cos_k, sin_k = cs_k_pair
++                comp_kv_new, ik_new = _fused_pool_pack_both(
++                    kv_bf_in, kv_f32_in, gate_f32_in, att, cos_k, sin_k, c, ratio, m_new
++                )
++                shared["block_kv"] = cache[2] = growth.append(cache, 2, prev_kv, comp_kv_new, first)
++                prev_ik = growth.append(cache, 3, prev_ik, ik_new, first)
++            else:
++                shared["block_kv"] = prev_kv
++            shared["block_index_k"] = cache[3] = prev_ik
++            if layer != c.candidate_source_layer and csa2_ball_prune_enabled():
++                shared["block_index_certs"] = update_index_certs(cache, prev_ik)
++            else:
++                shared["block_index_certs"] = None
++        if index_source:
++            idx = att.indexer
++            if weights is None:
++                if _idx_wproj_ok(idx, c):
++                    weights = _fused_idx_wproj(x, idx, c)
++                else:
++                    weights = _rows(idx.weights_proj, x.reshape(1, r_n, -1)).astype(mx.float32) * (
++                        c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++                    )
++            if _idx_wqb_rope_ok(idx, c):
++                if cos is None or sin is None:
++                    cos, sin = _cos_sin_nb(c, True, range(start, start + r_n))
++                qrq_in = qrq if qrq is not None else quantize_activation(qr)
++                q = _fused_idx_wqb_rope_fp4(qrq_in, idx, cos, sin, c)
++            else:
++                q = _rows(idx.wq_b, qr.reshape(1, r_n, -1)).reshape(
++                    1, r_n, c.index_n_heads, c.index_head_dim
++                )
++                q = rope(q, range(start, start + r_n), c, True, quantize="fp4")
++            shared["block_idx"] = _index_select_from_qw(
++                idx, q, weights, shared["block_index_k"], shared, start, ratio, c,
++                key_cand="block_candidates", key_flat="_block_candidates_flat", key_certs="block_index_certs",
++            )
++        kv, idx = shared["block_kv"], shared["block_idx"]
++        shared["block_parts"] = [(kv, idx[:, j : j + 1]) for j in range(r_n)]
++        return shared["block_parts"]
+     x3 = x.reshape(1, r_n, -1)
+     latent = None
+     if kv_source:
+@@ -652,6 +1065,16 @@
+         if verify_state is not None:
+             verify_state["tree_ik_new"] = ik_new
+         shared["tree_index_k"] = cache[3] = previous
++    return _index_tree_finish(idx, x, qr, shared, start, ratio, tree, allow_fused_q=False)
++
++
++def _index_tree_finish(idx, x, qr, shared, start, ratio, tree, *, q=None, weights=None, qrq=None, cos=None, sin=None, allow_fused_q=True):
++    """Short-context fast path + Q/W projections + branch-exact tree top-k / candidate selection."""
++    from .language import rope
++
++    c, layer = idx._config, idx._layer
++    r_n = x.shape[1]
++    n_old = start // ratio
+     ik_all = shared["tree_index_k"]
+     n_all = int(ik_all.shape[1])
+ 
+@@ -690,11 +1113,22 @@
+                 ci_list.append(mx.array(row, mx.int32)[None, None])
+             return ci_list
+ 
+-    q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
+-    q = rope(q, tree["positions_arr"], c, True, quantize="fp4")
+-    weights = _rows(idx.weights_proj, x).astype(mx.float32) * (
+-        c.index_head_dim**-0.5 * c.index_n_heads**-0.5
+-    )
++    if q is None:
++        if allow_fused_q and 1 <= r_n <= MAX_BATCH and qr.dtype == mx.bfloat16 and _idx_wqb_rope_ok(idx, c):
++            if cos is None or sin is None:
++                cos, sin = _cos_sin_nb(c, True, tree["positions"])
++            qrq_in = qrq if qrq is not None else quantize_activation(qr[0])
++            q = _fused_idx_wqb_rope_fp4(qrq_in, idx, cos, sin, c)
++        else:
++            q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
++            q = rope(q, tree["positions_arr"], c, True, quantize="fp4")
++    if weights is None:
++        if allow_fused_q and 1 <= r_n <= MAX_BATCH and x.dtype == mx.bfloat16 and _idx_wproj_ok(idx, c):
++            weights = _fused_idx_wproj(x[0], idx, c)
++        else:
++            weights = _rows(idx.weights_proj, x).astype(mx.float32) * (
++                c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++            )
+ 
+     if not 0 <= c.candidate_source_layer < layer:
+         is_cand_src = layer == c.candidate_source_layer
+@@ -807,7 +1241,7 @@
+     return _index_select(scores, c.index_topk, remapped)
+ 
+ 
+-def compress_index_tree(att, x, qr, cache, shared, start, c, tree):
++def compress_index_tree(att, x, qr, cache, shared, start, c, tree, *, qrq=None, cos=None, sin=None):
+     """Branch-exact compress_index for all R tree nodes."""
+     from .language import rope
+ 
+@@ -818,8 +1252,88 @@
+         return shared["tree_parts"]
+     r_n = x.shape[0]
+     x3 = x.reshape(1, r_n, -1)
+-    latent, pair_positions = None, []
+     n_old = start // ratio
++    if (
++        1 <= r_n <= MAX_BATCH
++        and getattr(cache, "_ds41_resume_guard", None) is None
++        and x.dtype == mx.bfloat16
++        and qr.dtype == mx.bfloat16
++        and ((kv_source and _comp_triple_ok(att, c, kv_source, index_source) and _pool_pack_ok(att, c))
++             or (not kv_source and index_source and (_idx_wproj_ok(att.indexer, c) or _idx_wqb_rope_ok(att.indexer, c))))
++    ):
++        weights = None
++        if kv_source:
++            kv_raw, gate_raw, weights = _fused_comp_triple(
++                x, att.compressor, att.indexer, c, ratio, index_source
++            )
++            verify_state = getattr(cache, "_mtp_verify_state", None)
++            kv_bf_in = kv_f32_in = gate_f32_in = None
++            if ratio == 1:
++                m_new = r_n
++                kv_bf_in = kv_raw.reshape(r_n, c.head_dim)
++                if cos is None or sin is None:
++                    cos, sin = _cos_sin_nb(c, True, tree["positions"])
++                cos_k, sin_k = cos, sin
++            else:
++                if verify_state is not None:
++                    verify_state["tree_compressor"] = (kv_raw, gate_raw)
++                pairs = tree["r2_pairs"]
++                m_new = len(pairs)
++                if m_new > 0:
++                    rem = start % 2
++                    pend_kv = cache[4][:, :rem].astype(mx.float32) if rem else None
++                    pend_gate = cache[5][:, :rem].astype(mx.float32) if rem else None
++                    kv_inter, gate_inter = [], []
++                    for first_src, second_node, _ in pairs:
++                        kv_inter.append(pend_kv if first_src < 0 else kv_raw[:, first_src : first_src + 1])
++                        kv_inter.append(kv_raw[:, second_node : second_node + 1])
++                        gate_inter.append(pend_gate if first_src < 0 else gate_raw[:, first_src : first_src + 1])
++                        gate_inter.append(gate_raw[:, second_node : second_node + 1])
++                    kv_f32_in = mx.concatenate(kv_inter, 1).reshape(2 * m_new, c.head_dim)
++                    gate_f32_in = mx.concatenate(gate_inter, 1).reshape(2 * m_new, c.head_dim)
++                    pair_pos = tuple(p[2] for p in pairs)
++                    cs_k_key = ("_cos_sin_tree_r2", pair_pos)
++                    cs_k_pair = shared.get(cs_k_key)
++                    if cs_k_pair is None:
++                        cs_k_pair = _cos_sin_nb(c, True, pair_pos)
++                        shared[cs_k_key] = cs_k_pair
++                    cos_k, sin_k = cs_k_pair
++            if cache[2] is None:
++                cache[2] = pack_activation(
++                    mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True
++                )
++            prev_kv = cache[2][:, :n_old]
++            prev_ik = cache[3]
++            prev_ik = (
++                prev_ik[:, :n_old]
++                if prev_ik is not None
++                else pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
++            )
++            kv_new = ik_new = None
++            if m_new > 0:
++                kv_new, ik_new = _fused_pool_pack_both(
++                    kv_bf_in, kv_f32_in, gate_f32_in, att, cos_k, sin_k, c, ratio, m_new
++                )
++                shared["tree_kv"] = cache[2] = growth.append(cache, 2, prev_kv, kv_new, n_old)
++                prev_ik = growth.append(cache, 3, prev_ik, ik_new, n_old)
++            else:
++                shared["tree_kv"] = prev_kv
++            if verify_state is not None:
++                verify_state["tree_kv_new"] = kv_new
++                verify_state["tree_ik_new"] = ik_new
++            shared["tree_index_k"] = cache[3] = prev_ik
++        if index_source:
++            shared["tree_idx"] = _index_tree_finish(
++                att.indexer, x3, qr.reshape(1, r_n, -1), shared, start, ratio, tree,
++                weights=weights, qrq=qrq, cos=cos, sin=sin,
++            )
++        kv, idx = shared["tree_kv"], shared["tree_idx"]
++        if isinstance(idx, list):
++            shared["tree_parts"] = [(kv, idx[j]) for j in range(r_n)]
++        else:
++            shared["tree_parts"] = [(kv, idx[:, j : j + 1]) for j in range(r_n)]
++        return shared["tree_parts"]
++    latent, pair_positions = None, []
+     if kv_source:
+         latent, pair_positions = _compress_tree(att.compressor, x3, cache, start, tree)
+         if cache[2] is None:
+@@ -848,7 +1362,7 @@
+     return shared["tree_parts"]
+ 
+ 
+-def attention_core(att, x, qr, q, packed, cache, shared, start, cos, sin, c):
++def attention_core(att, x, qr, q, packed, cache, shared, start, cos, sin, c, *, qrq=None):
+     """One request's attention after its projections: window KV update, compressor, indexer,
+     sparse attention and o epilogue. x: [dim] bf16, qr: [q_lora] bf16, q: [H*D] bf16 (RoPE'd),
+     packed: the new window row. Returns act_quant(o) [H*D] fp32 (the wo_a input)."""
+@@ -858,7 +1372,7 @@
+     kv = mx.concatenate([old[:, :old_len], new], 1) if old_len else new
+     cache[1] = kv[:, -c.window_size:]
+     idx = _window_idx(c.window_size, start, old_len)
+-    pooled, ci = compress_index(att, x, qr, cache, shared, start, c)
++    pooled, ci = compress_index(att, x, qr, cache, shared, start, c, qrq=qrq, cos=cos, sin=sin)
+     return split_attention(q.reshape(-1), kv, pooled, idx, ci, att.attn_sink, cos, sin, c)
+ 
+ 
+@@ -874,7 +1388,7 @@
+     cos, sin = cs_pair
+     qr, qrq, packed = attn_mid(att, qa, kv_in, cos, sin, c)
+     q = wqb_rope(att, qrq, cos, sin, c, tiles)
+-    oq = attention_core(att, x, qr, q, packed, cache, shared, start, cos, sin, c)
++    oq = attention_core(att, x, qr, q, packed, cache, shared, start, cos, sin, c, qrq=qrq)
+     yq = woa(att, oq, c, tiles)
+     return gemv_fp8(yq, att.wo_b, tiles=tiles)[0]
+ 
+@@ -1068,7 +1582,7 @@
+     return a
+ 
+ 
+-def batched_attention(att, q, packed, x, qr, caches, shareds, starts, cos, sin, c):
++def batched_attention(att, q, packed, x, qr, caches, shareds, starts, cos, sin, c, *, qrq=None):
+     """Attention for B requests whose windows are full (start >= window_size): one window
+     shift for the batch, per-request compressor / indexer, then the split attention with a
+     request grid axis. Each request's keys, their order and the arithmetic are those of
+@@ -1086,8 +1600,16 @@
+     parts = None
+     if c.compress_ratios[att._layer]:
+         xs, qrs = mx.split(x, b_n), mx.split(qr, b_n)
+-        parts = [compress_index(att, xs[r].reshape(-1), qrs[r].reshape(-1), caches[r], shareds[r], starts[r], c)
+-                 for r in range(b_n)]
++        qrqs = mx.split(qrq, b_n) if qrq is not None else [None] * b_n
++        cs, ss = mx.split(cos, b_n), mx.split(sin, b_n)
++        parts = [
++            compress_index(
++                att, xs[r].reshape(-1), qrs[r].reshape(-1), caches[r], shareds[r], starts[r], c,
++                qrq=(qrqs[r].reshape(-1) if qrqs[r] is not None else None),
++                cos=cs[r].reshape(-1), sin=ss[r].reshape(-1),
++            )
++            for r in range(b_n)
++        ]
+     return window_attention_bq(att, q, win, parts, shareds[0], cos, sin, c)
+ 
+ 
+@@ -1212,12 +1734,13 @@
+     cos, sin = _cos_sin_nb(c, bool(ratio), starts)
+     qr, qrq, packed = attn_mid_nb(att, qa, kv_in, cos, sin, c)
+     q = wqb_rope_nb(att, qrq, cos, sin, c, DM.use_mma(b_n))
+-    oq = batched_attention(att, q, packed, x, qr, caches, shareds, starts, cos, sin, c)
++    oq = batched_attention(att, q, packed, x, qr, caches, shareds, starts, cos, sin, c, qrq=qrq)
+     if oq is None:   # a request still filling its window: per-request attention
+-        xs, qrs, qs, ps = mx.split(x, b_n), mx.split(qr, b_n), mx.split(q, b_n), mx.split(packed, b_n)
++        xs, qrs, qrqs, qs, ps = mx.split(x, b_n), mx.split(qr, b_n), mx.split(qrq, b_n), mx.split(q, b_n), mx.split(packed, b_n)
+         cs, ss = mx.split(cos, b_n), mx.split(sin, b_n)
+         oq = mx.concatenate([attention_core(att, xs[r].reshape(-1), qrs[r].reshape(-1), qs[r].reshape(-1), ps[r].reshape(-1),
+-                                            caches[r], shareds[r], starts[r], cs[r].reshape(-1), ss[r].reshape(-1), c)[None]
++                                            caches[r], shareds[r], starts[r], cs[r].reshape(-1), ss[r].reshape(-1), c,
++                                            qrq=qrqs[r].reshape(-1))[None]
+                              for r in range(b_n)])
+     tiles = DM.use_mma(b_n) or getattr(blk, "_omlx_verify_exact", False)
+     yq = woa_nb(att, oq, c, tiles)
+@@ -1288,7 +1811,7 @@
+         if old_len != w:
+             raise ValueError("Tree verify requires a full sliding window")
+         old_w = old[:, :w]
+-        parts = compress_index_tree(att, x, qr, cache, tokens[0], start, c, tree) if ratio else None
++        parts = compress_index_tree(att, x, qr, cache, tokens[0], start, c, tree, qrq=qrq, cos=cos, sin=sin) if ratio else None
+         pooling = False
+         if _flash_blk_ok(c):
+             oq = window_attention_bq(
+@@ -1310,12 +1833,13 @@
+         parts = None
+         if ratio and block_index_ok(c, start):
+             # Records the compressor's verify state itself.
+-            parts = compress_index_block(att, x, qr, cache, tokens[0], start, c)
++            parts = compress_index_block(att, x, qr, cache, tokens[0], start, c, qrq=qrq, cos=cos, sin=sin)
+             pooling = False
+         elif ratio:
+             parts = []
+             for j in range(r_n):
+-                parts.append(compress_index(att, x[j], qr[j], cache, tokens[j], start + j, c))
++                parts.append(compress_index(att, x[j], qr[j], cache, tokens[j], start + j, c,
++                                            qrq=qrq[j], cos=cos[j], sin=sin[j]))
+                 if pooling:
+                     # Compressor.__call__ recorded (pending rows + this token's projection).
+                     kv, gate = state["compressor"]
+@@ -1328,7 +1852,8 @@
+     else:
+         oq = []
+         for j in range(r_n):
+-            oq.append(attention_core(att, x[j], qr[j], q[j], packed[j], cache, tokens[j], start + j, cos[j], sin[j], c))
++            oq.append(attention_core(att, x[j], qr[j], q[j], packed[j], cache, tokens[j], start + j, cos[j], sin[j], c,
++                                     qrq=qrq[j]))
+             if pooling:
+                 kv, gate = state["compressor"]
+                 pending.append((kv[:, -1:], gate[:, -1:]))
+@@ -1397,21 +1922,53 @@
+         index_source = bool(ratio) and layer in c.index_source_layers
+         all_block_ok = bool(ratio) and all(block_index_ok(c, s) for s in starts)
+         comp_kv_all = comp_gate_all = idx_q_all = idx_w_all = None
++        use_fused_pool = False
++        use_fused_wqb = False
+         if all_block_ok and (kv_source or index_source):
+-            if kv_source:
+-                if ratio == 1:
+-                    comp_kv_all = _rows(att.compressor.wkv, x[None])
+-                else:
+-                    x32_all = x[None].astype(mx.float32)
+-                    comp_kv_all = _rows(att.compressor.wkv, x32_all)
+-                    comp_gate_all = _rows(att.compressor.wgate, x32_all)
+-            if index_source:
+-                idx_q_all = _rows(att.indexer.wq_b, qr[None]).reshape(
+-                    1, r_tot, c.index_n_heads, c.index_head_dim
++            no_guard = all(getattr(cb, "_ds41_resume_guard", None) is None for cb in caches)
++            use_fused_pool = (
++                no_guard
++                and kv_source
++                and 1 <= r_tot <= MAX_BATCH
++                and x.dtype == mx.bfloat16
++                and _comp_triple_ok(att, c, kv_source, index_source)
++                and _pool_pack_ok(att, c)
++            )
++            use_fused_triple = use_fused_pool
++            use_fused_wqb = (
++                no_guard
++                and index_source
++                and 1 <= r_tot <= MAX_BATCH
++                and qr.dtype == mx.bfloat16
++                and _idx_wqb_rope_ok(att.indexer, c)
++                and (use_fused_pool or not kv_source)
++            )
++            if use_fused_triple:
++                comp_kv_all, comp_gate_all, idx_w_all = _fused_comp_triple(
++                    x, att.compressor, att.indexer if index_source else None, c, ratio, index_source
+                 )
+-                idx_w_all = _rows(att.indexer.weights_proj, x[None]).astype(mx.float32) * (
+-                    c.index_head_dim**-0.5 * c.index_n_heads**-0.5
+-                )
++            else:
++                if kv_source:
++                    if ratio == 1:
++                        comp_kv_all = _rows(att.compressor.wkv, x[None])
++                    else:
++                        x32_all = x[None].astype(mx.float32)
++                        comp_kv_all = _rows(att.compressor.wkv, x32_all)
++                        comp_gate_all = _rows(att.compressor.wgate, x32_all)
++                if index_source:
++                    if no_guard and not kv_source and 1 <= r_tot <= MAX_BATCH and x.dtype == mx.bfloat16 and _idx_wproj_ok(att.indexer, c):
++                        idx_w_all = _fused_idx_wproj(x, att.indexer, c)
++                    else:
++                        idx_w_all = _rows(att.indexer.weights_proj, x[None]).astype(mx.float32) * (
++                            c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++                        )
++            if index_source:
++                if use_fused_wqb:
++                    idx_q_all = _fused_idx_wqb_rope_fp4(qrq, att.indexer, cos, sin, c)
++                else:
++                    idx_q_all = _rows(att.indexer.wq_b, qr[None]).reshape(
++                        1, r_tot, c.index_n_heads, c.index_head_dim
++                    )
+         row_off = 0
+         for b in range(b_cnt):
+             r_b = int(row_counts[b])
+@@ -1436,7 +1993,67 @@
+                         from .language import rope as _rope
+ 
+                         latent_b = None
+-                        if kv_source:
++                        if kv_source and use_fused_pool:
++                            first_b = start_b // ratio
++                            end_ent_b = (start_b + r_b) // ratio
++                            m_new_b = end_ent_b - first_b
++                            kv_b = comp_kv_all[:, row_off : row_off + r_b]
++                            kv_bf_b = kv_f32_b = gate_f32_b = None
++                            if ratio == 1:
++                                kv_bf_b = kv_b.reshape(r_b, c.head_dim)
++                            else:
++                                gate_b = comp_gate_all[:, row_off : row_off + r_b]
++                                rem = start_b % ratio
++                                if rem:
++                                    kv_b = mx.concatenate([cache_b[4][:, :rem].astype(mx.float32), kv_b], 1)
++                                    gate_b = mx.concatenate([cache_b[5][:, :rem].astype(mx.float32), gate_b], 1)
++                                if state_b is not None:
++                                    state_b["compressor"] = (kv_b, gate_b)
++                                cutoff = kv_b.shape[1] // ratio * ratio
++                                cache_b[4], cache_b[5] = kv_b[:, cutoff:], gate_b[:, cutoff:]
++                                if cutoff:
++                                    kv_f32_b = kv_b[:, :cutoff].reshape(cutoff, c.head_dim)
++                                    gate_f32_b = gate_b[:, :cutoff].reshape(cutoff, c.head_dim)
++                            if cache_b[2] is None:
++                                cache_b[2] = pack_activation(
++                                    mx.zeros((1, 0, c.head_dim), x.dtype),
++                                    bits=4,
++                                    group_size=16,
++                                    e4m3_scale=True,
++                                )
++                            prev_kv_b = cache_b[2][:, :first_b]
++                            prev_k = cache_b[3]
++                            prev_k = (
++                                prev_k[:, :first_b]
++                                if prev_k is not None
++                                else pack_activation(
++                                    mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4
++                                )
++                            )
++                            if m_new_b > 0:
++                                if ratio == 1:
++                                    cos_kb = cos[row_off : row_off + r_b]
++                                    sin_kb = sin[row_off : row_off + r_b]
++                                else:
++                                    cs_kb_key = ("_cos_sin_k", ratio, first_b, m_new_b)
++                                    cs_kb_pair = batch_shared.get(cs_kb_key)
++                                    if cs_kb_pair is None:
++                                        cs_kb_pair = _cos_sin_nb(
++                                            c, True, range(first_b * ratio, end_ent_b * ratio, ratio)
++                                        )
++                                        batch_shared[cs_kb_key] = cs_kb_pair
++                                    cos_kb, sin_kb = cs_kb_pair
++                                comp_b, key_b = _fused_pool_pack_both(
++                                    kv_bf_b, kv_f32_b, gate_f32_b, att, cos_kb, sin_kb, c, ratio, m_new_b
++                                )
++                                tok0["block_kv"] = cache_b[2] = growth.append(
++                                    cache_b, 2, prev_kv_b, comp_b, first_b
++                                )
++                                prev_k = growth.append(cache_b, 3, prev_k, key_b, first_b)
++                            else:
++                                tok0["block_kv"] = prev_kv_b
++                            tok0["block_index_k"] = cache_b[3] = prev_k
++                        elif kv_source:
+                             kv_b = comp_kv_all[:, row_off : row_off + r_b]
+                             if ratio == 1:
+                                 latent_b = att.compressor.norm(kv_b)
+@@ -1473,7 +2090,7 @@
+                         if index_source:
+                             idx_m = att.indexer
+                             end_b = start_b + r_b
+-                            if kv_source:
++                            if kv_source and not use_fused_pool:
+                                 prev_k = cache_b[3]
+                                 prev_k = (
+                                     prev_k[:, : start_b // ratio]
+@@ -1497,13 +2114,16 @@
+                                     )
+                                 tok0["block_index_k"] = cache_b[3] = prev_k
+                             key_b = tok0["block_index_k"]
+-                            q_b = _rope(
+-                                idx_q_all[:, row_off : row_off + r_b],
+-                                range(start_b, end_b),
+-                                c,
+-                                True,
+-                                quantize="fp4",
+-                            )
++                            if use_fused_wqb:
++                                q_b = idx_q_all[:, row_off : row_off + r_b]
++                            else:
++                                q_b = _rope(
++                                    idx_q_all[:, row_off : row_off + r_b],
++                                    range(start_b, end_b),
++                                    c,
++                                    True,
++                                    quantize="fp4",
++                                )
+                             w_b = idx_w_all[:, row_off : row_off + r_b]
+                             if not 0 <= c.candidate_source_layer < layer:
+                                 ids_b, blks_b = packed_index_topk(
+@@ -1566,6 +2186,9 @@
+                             tokens_b[0],
+                             start_b,
+                             c,
++                            qrq=qrq[row_off : row_off + r_b],
++                            cos=cos[row_off : row_off + r_b],
++                            sin=sin[row_off : row_off + r_b],
+                         )
+                     else:
+                         if pooling_b:
+@@ -1582,6 +2205,9 @@
+                                     tokens_b[j],
+                                     start_b + j,
+                                     c,
++                                    qrq=qrq[row_off + j],
++                                    cos=cos[row_off + j],
++                                    sin=sin[row_off + j],
+                                 )
+                             )
+                             if pooling_b:
+@@ -1625,6 +2251,7 @@
+                         cos[rj],
+                         sin[rj],
+                         c,
++                        qrq=qrq[rj],
+                     )
+                 )
+                 if pooling_b:

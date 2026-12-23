@@ -1,0 +1,329 @@
+--- a/omlx/patches/deepseek_v41/decode_layer.py
++++ b/omlx/patches/deepseek_v41/decode_layer.py
+@@ -93,6 +93,87 @@
+     if (lane == 0) red[sg][MIX + 1] = s2;
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+     if (tid < uint(MIX + 2)) partial[tid * NPART + tg] = red[0][tid] + red[1][tid];
++"""
++
++# K1-shared: 256-thread/TG shared-fn mix_partial (Overlay #30: hc-cross-layer-fused).
++# Splits MIX=24 across 4 quarters of 64 threads (6 rows each) and streams fn ONCE per
++# 8-row chunk (grid.y = ceil(R/8), runtime nbp). Preserves exact 64-thread lane split,
++# no-FMA hc_post_value, and red[0]+red[1] sum order -> 0-bit identical to _MIX_PARTIAL.
++_MIX_PARTIAL_SHARED_256 = r"""
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup, tg = threadgroup_position_in_grid.x;
++    const uint chunk = threadgroup_position_in_grid.y;
++    const int nb_tot = nbp[0];
++    const int b0 = int(chunk * 8u);
++    const int nb = min(8, nb_tot - b0);
++    if (nb <= 0) return;
++    static_assert(HC == 4 && MIX == 24, "256 threads = 4 quarters x 64 threads over MIX=24");
++    const uint qid = tid >> 6u;
++    const uint ltid = tid & 63u;
++    const uint lsg = sg & 1u;
++    const uint i = ltid / 16u, dl = (ltid % 16u) * 4u, d = tg * 64u + dl, col = i * uint(DIM) + d;
++    threadgroup float hv[8][HC][64];
++    threadgroup float red[2][8][MIX + 2];
++    for (int bi = int(qid); bi < nb; bi += 4) {
++        const size_t brow = size_t(b0 + bi);
++        const device bfloat16_t* res_b = res_all + brow * size_t(HC * DIM);
++        float4 v;
++        if (POST) {
++            auto sub_b = sub_all + brow * size_t(DIM);
++            auto post_b = post_all + brow * size_t(HC);
++            auto comb_b = comb_all + brow * size_t(HC * HC);
++            auto hout_b = hout_all + brow * size_t(HC * DIM);
++            {
++                #pragma clang fp contract(off)
++                float4 s = 0.0f;
++                for (uint j = 0; j < uint(HC); ++j) s += comb_b[j * HC + i] * float4(*(const device packed_bfloat4*)(res_b + j * DIM + d));
++                const float4 px = post_b[i] * float4(*(const device packed_bfloat4*)(sub_b + d));
++                const packed_bfloat4 hb = packed_bfloat4(px + s);
++                *(device packed_bfloat4*)(hout_b + col) = hb;
++                v = float4(hb);
++            }
++        } else {
++            v = float4(*(const device packed_bfloat4*)(res_b + col));
++        }
++        hv[bi][i][dl + 0u] = v.x;
++        hv[bi][i][dl + 1u] = v.y;
++        hv[bi][i][dl + 2u] = v.z;
++        hv[bi][i][dl + 3u] = v.w;
++        const float sq = simd_sum(v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w);
++        if (lane == 0u) red[lsg][bi][MIX] = sq;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint r_beg = qid * 6u;
++    for (uint r = r_beg; r < r_beg + 6u; ++r) {
++        const float4 w = *(const device float4*)(fn + r * uint(HC * DIM) + col);
++        for (int bi = 0; bi < nb; ++bi) {
++            const float p = simd_sum(
++                hv[bi][i][dl + 0u] * w.x + hv[bi][i][dl + 1u] * w.y +
++                hv[bi][i][dl + 2u] * w.z + hv[bi][i][dl + 3u] * w.w
++            );
++            if (lane == 0u) red[lsg][bi][r] = p;
++        }
++    }
++    for (int bi = int(qid); bi < nb; bi += 4) {
++        const size_t brow = size_t(b0 + bi);
++        auto pre_b = pre_in_all + brow * size_t(HC);
++        auto xpre_b = xpre_all + brow * size_t(DIM);
++        float y = 0.0f;
++        for (uint j = 0; j < uint(HC); ++j) y += pre_b[j] * hv[bi][j][ltid];
++        const float yb = float(bfloat16_t(y));
++        xpre_b[tg * 64u + ltid] = bfloat16_t(yb);
++        const float s2 = simd_sum(yb * yb);
++        if (lane == 0u) red[lsg][bi][MIX + 1] = s2;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint tot_out = uint(nb * (MIX + 2));
++    for (uint idx = tid; idx < tot_out; idx += 256u) {
++        const uint bi = idx / uint(MIX + 2);
++        const uint r = idx % uint(MIX + 2);
++        const size_t brow = size_t(b0 + int(bi));
++        partial_all[brow * size_t(NPART * (MIX + 2)) + r * uint(NPART) + tg] =
++            red[0][bi][r] + red[1][bi][r];
++    }
+ """
+ 
+ # K2: threadgroup 0 finalizes the mixes -> pre/post/comb (hc_split_sinkhorn); threadgroup
+@@ -1252,6 +1333,11 @@
+     weight formats (decode_moe.weight_format) for the roles A, B (gemv pair) or W (wq_b)."""
+     specs = {
+         "mix_partial": (["res", "fn", "sub", "post", "comb", "pre_in"], ["partial", "hout", "xpre"], _MIX_PARTIAL),
++        "mix_partial_shared_256": (
++            ["res_all", "fn", "sub_all", "post_all", "comb_all", "pre_in_all", "nbp"],
++            ["partial_all", "hout_all", "xpre_all"],
++            _MIX_PARTIAL_SHARED_256,
++        ),
+         "mix_final": (["partial", "y", "norm_w", "scale", "base", "eps", "hc_eps"], ["mix_out", "xn", "xq"], _MIX_FINAL),
+         "gemv_fp8": (["x", "wa", "sa", "ba", "wb", "sb", "bb"], ["ya", "yb"], _GEMV_FP8),
+         "attn_mid": (["qa", "kv", "qnw", "kvnw", "cosv", "sinv", "eps"], ["qr", "qrq", "packed"], _ATTN_MID),
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -1408,13 +1408,32 @@
+     eps, hc_eps = _scalars(c)
+     dummy = _dummy(mx.float32)
+     posted = sub is not None
+-    partial, hout, xpre = DL.kernel("mix_partial_b")(
+-        inputs=[res, blk[f"hc_{kind}_fn"], sub if posted else dummy, post if posted else dummy,
+-                comb if posted else dummy, pre_in],
+-        template=[("HC", hc), ("DIM", dim), ("MIX", mixw), ("NPART", nparts), ("POST", posted)],
+-        grid=(nparts * 64, b_n, 1), threadgroup=(64, 1, 1),
+-        output_shapes=[(b_n * nparts * (mixw + 2),), (b_n * n if posted else 1,), (b_n * dim,)],
+-        output_dtypes=[mx.float32, mx.bfloat16, mx.bfloat16])
++    if (b_n == 1 or b_n >= 9) and hc == 4 and mixw == 24 and mx.default_device() == mx.gpu:
++        chunks = (b_n + 7) // 8
++        partial, hout, xpre = DL.kernel("mix_partial_shared_256")(
++            inputs=[
++                res,
++                blk[f"hc_{kind}_fn"],
++                sub if posted else _dummy(mx.bfloat16),
++                post if posted else dummy,
++                comb if posted else dummy,
++                pre_in,
++                _const((b_n,) * 8, mx.int32),
++            ],
++            template=[("HC", hc), ("DIM", dim), ("MIX", mixw), ("NPART", nparts), ("POST", posted)],
++            grid=(nparts * 256, chunks, 1),
++            threadgroup=(256, 1, 1),
++            output_shapes=[(b_n * nparts * (mixw + 2),), (b_n * n if posted else 1,), (b_n * dim,)],
++            output_dtypes=[mx.float32, mx.bfloat16, mx.bfloat16],
++        )
++    else:
++        partial, hout, xpre = DL.kernel("mix_partial_b")(
++            inputs=[res, blk[f"hc_{kind}_fn"], sub if posted else dummy, post if posted else dummy,
++                    comb if posted else dummy, pre_in],
++            template=[("HC", hc), ("DIM", dim), ("MIX", mixw), ("NPART", nparts), ("POST", posted)],
++            grid=(nparts * 64, b_n, 1), threadgroup=(64, 1, 1),
++            output_shapes=[(b_n * nparts * (mixw + 2),), (b_n * n if posted else 1,), (b_n * dim,)],
++            output_dtypes=[mx.float32, mx.bfloat16, mx.bfloat16])
+     h = hout.reshape(b_n, n) if posted else res
+     norm = blk.attn_norm if kind == "attn" else blk.ffn_norm
+     need_xq = kind == "attn"
+@@ -1776,7 +1795,18 @@
+     layer = att._layer
+     ratio = c.compress_ratios[layer]
+     hf = h.reshape(r_n, hc * dim)
+-    coef_a, x, xq, _ = mix_nb(blk, "attn", c, hf, pre.reshape(r_n, hc))
++    deferred = shared.pop("_deferred_hc_post", None)
++    if deferred is not None:
++        prev_f, prev_fo, prev_fc = deferred
++        coef_a, x, xq, h_in = mix_nb(
++            blk, "attn", c, hf, pre.reshape(r_n, hc),
++            sub=prev_f, post=prev_fo, comb=prev_fc,
++        )
++        hf = h_in
++        if shared.pop("_need_h_in", False):
++            shared["_captured_h_in"] = h_in.reshape(1, r_n, hc, dim)
++    else:
++        coef_a, x, xq, _ = mix_nb(blk, "attn", c, hf, pre.reshape(r_n, hc))
+     ap, ao, ac = coef_a[:, :hc], coef_a[:, hc:2 * hc], coef_a[:, 2 * hc:]
+     tiles = bool(getattr(blk, "_omlx_verify_exact", False))
+     all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
+@@ -1872,6 +1902,9 @@
+     coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
+     fp, fo, fc = coef_f[:, :hc], coef_f[:, hc:2 * hc], coef_f[:, 2 * hc:]
+     f = _sum_ranks(blk, DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=(tiles or all_mma))[0])
++    if shared.get("_defer_hc_post_allow", False):
++        shared["_deferred_hc_post"] = (f, fo, fc)
++        return h2.reshape(1, r_n, hc, dim), fp.reshape(1, r_n, hc)
+     h3 = hc_post_nb(f, h2, fo, fc, c)
+     return h3.reshape(1, r_n, hc, dim), fp.reshape(1, r_n, hc)
+ 
+@@ -1895,7 +1928,18 @@
+     layer = att._layer
+     ratio = c.compress_ratios[layer]
+     hf = h.reshape(r_tot, hc * dim)
+-    coef_a, x, xq, _ = mix_nb(blk, "attn", c, hf, pre.reshape(r_tot, hc))
++    deferred = batch_shared.pop("_deferred_hc_post", None)
++    if deferred is not None:
++        prev_f, prev_fo, prev_fc = deferred
++        coef_a, x, xq, h_in = mix_nb(
++            blk, "attn", c, hf, pre.reshape(r_tot, hc),
++            sub=prev_f, post=prev_fo, comb=prev_fc,
++        )
++        hf = h_in
++        if batch_shared.pop("_need_h_in", False):
++            batch_shared["_captured_h_in"] = h_in.reshape(1, r_tot, hc, dim)
++    else:
++        coef_a, x, xq, _ = mix_nb(blk, "attn", c, hf, pre.reshape(r_tot, hc))
+     ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
+     tiles = bool(getattr(blk, "_omlx_verify_exact", False))
+     all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
+@@ -2274,6 +2318,9 @@
+     coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
+     fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
+     f = _sum_ranks(blk, DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=(tiles or all_mma))[0])
++    if batch_shared.get("_defer_hc_post_allow", False):
++        batch_shared["_deferred_hc_post"] = (f, fo, fc)
++        return h2.reshape(1, r_tot, hc, dim), fp.reshape(1, r_tot, hc)
+     h3 = hc_post_nb(f, h2, fo, fc, c)
+     return h3.reshape(1, r_tot, hc, dim), fp.reshape(1, r_tot, hc)
+ 
+@@ -2308,7 +2355,18 @@
+     """Block.__call__ for one token. h: [1, 1, hc, dim] bf16, pre: [1, 1, hc] fp32."""
+     hc, dim = c.hc_mult, c.dim
+     hf = h.reshape(-1)
+-    coef_a, x, xq, _ = mix(blk, "attn", c, hf, pre.reshape(-1))
++    deferred = shared.pop("_deferred_hc_post", None)
++    if deferred is not None:
++        prev_f, prev_fo, prev_fc = deferred
++        coef_a, x, xq, h_in = mix(
++            blk, "attn", c, hf, pre.reshape(-1),
++            sub=prev_f, post=prev_fo, comb=prev_fc,
++        )
++        hf = h_in
++        if shared.pop("_need_h_in", False):
++            shared["_captured_h_in"] = h_in.reshape(1, 1, hc, dim)
++    else:
++        coef_a, x, xq, _ = mix(blk, "attn", c, hf, pre.reshape(-1))
+     ap, ao, ac = coef_a[:hc], coef_a[hc:2 * hc], coef_a[2 * hc:]
+     tiles = bool(getattr(blk, "_omlx_verify_exact", False))
+     all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
+@@ -2321,5 +2379,8 @@
+     else:
+         f = DM.fused_decode_moe(blk.ffn, x2.reshape(1, 1, -1), c)[0].reshape(-1)
+     f = _sum_ranks(blk, f)
++    if shared.get("_defer_hc_post_allow", False):
++        shared["_deferred_hc_post"] = (f, fo, fc)
++        return h2.reshape(1, 1, hc, dim), fp.reshape(1, 1, hc)
+     h3 = hc_post(f, h2, fo, fc, c)
+     return h3.reshape(1, 1, hc, dim), fp.reshape(1, 1, hc)
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -1334,6 +1334,19 @@
+             # CED tail and 2047/2048 chunk widths, so size classes never
+             # reuse). Decode/verify widths stay lazy for latency.
+             prefill_backpressure = end - begin >= 256
++            _can_defer_hc = bool(
++                ced_tail is None
++                and image_mask is None
++                and h.dtype == mx.bfloat16
++                and (
++                    shared.get("_verify_rows", False)
++                    or (
++                        verify_states is None
++                        and end - begin == 1
++                        and all(decode_fused.supported(layer, c) for layer in self.layers)
++                    )
++                )
++            )
+             new_end = start + end - begin
+             end_arr = mx.array([new_end], mx.int32)
+             with prefetch.forward() if prefetch is not None else nullcontext():
+@@ -1351,8 +1364,18 @@
+                             prefetch.submit(
+                                 next_layer.engram.embed, hashes[:, :, ix + 1]
+                             )
++                    shared["_defer_hc_post_allow"] = (
++                        _can_defer_hc
++                        and i + 1 < len(self.layers)
++                        and "engram" not in self.layers[i + 1]
++                    )
++                    defer_capture = False
+                     if capture and i in c.dspark_target_layer_ids:
+-                        captured[i] = mx.mean(h, axis=2)
++                        if "_deferred_hc_post" in shared:
++                            shared["_need_h_in"] = True
++                            defer_capture = True
++                        else:
++                            captured[i] = mx.mean(h, axis=2)
+                     query_start = start
+                     if ced_tail is not None and i > ced_mid:
+                         # The midpoint layer already advanced h to the tail.
+@@ -1366,6 +1389,8 @@
+                         image_mask,
+                         ced_tail=ced_tail if ced_tail is not None and i >= ced_mid else None,
+                     )
++                    if defer_capture:
++                        captured[i] = mx.mean(shared.pop("_captured_h_in"), axis=2)
+                     if i == 0 and shared.get("_verify_rows") and not prefill_backpressure:
+                         # Kick Layer 0 onto Metal immediately while CPU builds Layers 1..39.
+                         mx.async_eval(h, pre)
+@@ -1394,6 +1419,8 @@
+                                 mx.zeros((1, 0), mx.int64) if slot == 6 else empty
+                             )
+                     rows[i].append(rc[i])
++            if "_deferred_hc_post" in shared:
++                raise RuntimeError("Unconsumed deferred hc_post after layer loop")
+             if (
+                 return_argmax_only
+                 and input_ids.shape[0] == 1
+@@ -1533,8 +1560,16 @@
+                     if prefetch is not None and ix + 1 < len(c.engram_layer_ids):
+                         next_layer = self.layers[c.engram_layer_ids[ix + 1]]
+                         prefetch.submit(next_layer.engram.embed, hashes[:, :, ix + 1])
++                batch_shared["_defer_hc_post_allow"] = (
++                    i + 1 < len(self.layers) and "engram" not in self.layers[i + 1]
++                )
++                defer_capture = False
+                 if return_dspark_hidden and i in c.dspark_target_layer_ids:
+-                    captured[i] = mx.mean(h, axis=2)
++                    if "_deferred_hc_post" in batch_shared:
++                        batch_shared["_need_h_in"] = True
++                        defer_capture = True
++                    else:
++                        captured[i] = mx.mean(h, axis=2)
+                 h, pre = decode_fused.decode_block_ragged_verify(
+                     layer,
+                     h,
+@@ -1546,6 +1581,8 @@
+                     row_counts,
+                     c,
+                 )
++                if defer_capture:
++                    captured[i] = mx.mean(batch_shared.pop("_captured_h_in"), axis=2)
+                 if i == 0:
+                     mx.async_eval(h, pre)
+                 if prefetch is not None and "engram" in layer:
+@@ -1571,6 +1608,8 @@
+                             rc_bi[slot] = (
+                                 mx.zeros((1, 0), mx.int64) if slot == 6 else empty
+                             )
++        if "_deferred_hc_post" in batch_shared:
++            raise RuntimeError("Unconsumed deferred hc_post after ragged layer loop")
+ 
+         for b in range(b_cnt):
+             r_b = row_counts[b]
