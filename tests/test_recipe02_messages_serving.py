@@ -500,3 +500,62 @@ def test_ordinary_http_native_transport(monkeypatch, stream, thinking, inventory
         backend.close()
         os.environ.clear()
         os.environ.update(previous)
+
+
+@pytest.mark.parametrize('controls,mode,effort,expected_header', [
+    ({}, False, None, None),
+    ({'output_config': {'effort': 'none'}}, False, None, None),
+    ({'thinking': {'type': 'disabled'}}, False, None, None),
+    ({'output_config': {'effort': 'minimal'}}, True, 'low', 'Reasoning Effort: 50'),
+    ({'output_config': {'effort': 'low'}}, True, 'low', 'Reasoning Effort: 50'),
+    ({'output_config': {'effort': 'medium'}}, True, 'high', 'Reasoning Effort: 75'),
+    ({'output_config': {'effort': 'high'}}, True, 'high', 'Reasoning Effort: 75'),
+    ({'output_config': {'effort': 'xhigh'}}, True, 'high', 'Reasoning Effort: 75'),
+    ({'thinking': {'type': 'enabled'}}, True, 'high', 'Reasoning Effort: 75'),
+    ({'thinking': {'type': 'adaptive'}}, True, 'high', 'Reasoning Effort: 75'),
+    ({'thinking': {'type': 'adaptive'}, 'output_config': {'effort': 'low'}}, True, 'low', 'Reasoning Effort: 50'),
+    ({'output_config': {'effort': 'ultra'}}, True, 'max', 'Reasoning Effort: 100'),
+    ({'output_config': {'effort': 'max'}}, True, 'max', 'Reasoning Effort: 100'),
+])
+def test_messages_effort_matrix_and_chat_prompt_parity(controls, mode, effort, expected_header):
+    from ds41f_mlx.serving.generation_policy import reasoning_policy
+    from ds41f_mlx.serving.ordinary_admission import convert_ordinary
+    msg_body = dict(model='deepseek-flash', max_tokens=128,
+                    messages=[dict(role='user', content='Hello')]) | controls
+    msg_conv = convert_messages(json.dumps(msg_body).encode(), default_reasoning_effort='none')[0]
+    assert reasoning_policy(msg_conv) == dict(thinking_mode=mode, reasoning_effort=effort)
+    tok = d.Tokenizer.from_file(str(TOKENIZER))
+    enc = d.DeepseekV41Encoding().with_tokenizer(tok)
+    msg_prompt = enc.render_conversation(msg_conv.conversation).prompt
+    if mode:
+        assert expected_header in msg_prompt and msg_prompt.endswith('<think>')
+    else:
+        assert 'Reasoning Effort:' not in msg_prompt and msg_prompt.endswith('</think>')
+    # Verify exact rendered-prompt parity with Chat Completions for the same effective effort.
+    chat_ctrl = {'reasoning_effort': effort if mode else 'none'}
+    chat_body = dict(model='deepseek-flash', messages=[dict(role='user', content='Hello')]) | chat_ctrl
+    chat_conv = convert_ordinary(json.dumps(chat_body).encode(), default_reasoning_effort='none')[0]
+    assert msg_prompt == enc.render_conversation(chat_conv.conversation).prompt
+
+
+@pytest.mark.parametrize('controls', [
+    {},
+    {'output_config': {}},
+    {'output_config': None},
+    {'output_config': {'effort': None}},
+    {'thinking': None},
+    {'thinking': None, 'output_config': {}},
+])
+def test_messages_null_and_empty_controls_preserve_default_reasoning_effort(controls):
+    from ds41f_mlx.serving.generation_policy import reasoning_policy
+    msg_body = dict(model='deepseek-flash', max_tokens=128,
+                    messages=[dict(role='user', content='Hello')]) | controls
+    converted = convert_messages(json.dumps(msg_body).encode(), default_reasoning_effort='max')[0]
+    assert reasoning_policy(converted) == dict(thinking_mode=True, reasoning_effort='max')
+    assert converted.conversation.reasoning_effort == 'max'
+
+
+def test_messages_invalid_default_reasoning_effort_rejected():
+    msg_body = dict(model='deepseek-flash', max_tokens=128, messages=[dict(role='user', content='Hello')])
+    with pytest.raises(ValueError, match='unsupported default reasoning effort'):
+        convert_messages(json.dumps(msg_body).encode(), default_reasoning_effort='invalid')

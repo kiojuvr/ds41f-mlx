@@ -106,5 +106,6 @@ def capability_contract(default_reasoning_effort='none'):
                                efforts=['none', 'low', 'high', 'xhigh', 'max'],
                                effective_efforts=['none', 'low', 'high', 'max'],
                                compatibility_aliases={'xhigh': 'high'},
+                               recipe_wire_aliases={'minimal': 'low', 'medium': 'high', 'xhigh': 'high', 'ultra': 'max'},
                                effective_authority='ds41f_mlx.serving.generation_policy.reasoning_policy',
                                change='reject', thinking_budget_tokens=False))

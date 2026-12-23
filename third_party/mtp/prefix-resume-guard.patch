@@ -1,0 +1,148 @@
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -298,25 +298,44 @@
+                 end
+                 if latent_start is None
+                 else kv_start + (0 if latent is None else latent.shape[1])
+-            )
+-            previous = cache[3]
+-            previous = (
+-                (previous if previous.shape[1] == kv_start // ratio
+-                 else previous[:, : kv_start // ratio])
+-                if previous is not None
+-                else pack_activation(
+-                    mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4
+-                )
+             )
+-            if latent is not None:
+-                pos = range(
+-                    kv_start // ratio * ratio, kv_end // ratio * ratio, ratio
+-                )
+-                key = pack_activation(
+-                    rope(self.k_norm(self.wk(latent)), pos, c, True), bits=4
++            guard = getattr(cache, "_ds41_resume_guard", None)
++            pos_start = kv_start // ratio
++            if guard is not None and pos_start < guard[1]:
++                _, keep_ent, _d_kv, d_ik = guard
++                pos_end = kv_end // ratio
++                if latent is not None and pos_end > keep_ent:
++                    pos = range(pos_start * ratio, pos_end * ratio, ratio)
++                    key = pack_activation(
++                        rope(self.k_norm(self.wk(latent)), pos, c, True), bits=4
++                    )
++                    previous = mx.concatenate(
++                        [d_ik, key[:, max(0, keep_ent - pos_start) :]], axis=1
++                    )
++                else:
++                    previous = d_ik
++                buffers = getattr(cache, "_ds41_buffers", None)
++                if isinstance(buffers, dict):
++                    buffers.pop(3, None)
++                    buffers.pop("index_certs", None)
++                shared["index_k"] = cache[3] = previous
++            else:
++                previous = cache[3]
++                previous = (
++                    (previous if previous.shape[1] == pos_start
++                     else previous[:, :pos_start])
++                    if previous is not None
++                    else pack_activation(
++                        mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4
++                    )
+                 )
+-                previous = growth.append(cache, 3, previous, key, kv_start // ratio)
+-            shared["index_k"] = cache[3] = previous
++                if latent is not None:
++                    pos = range(pos_start * ratio, kv_end // ratio * ratio, ratio)
++                    key = pack_activation(
++                        rope(self.k_norm(self.wk(latent)), pos, c, True), bits=4
++                    )
++                    previous = growth.append(cache, 3, previous, key, pos_start)
++                shared["index_k"] = cache[3] = previous
+             if layer != c.candidate_source_layer and csa2_ball_prune_enabled():
+                 shared["index_certs"] = update_index_certs(cache, previous)
+             else:
+@@ -452,6 +471,7 @@
+         ci = mx.zeros((1, length, 0), mx.int32)
+         if ratio:
+             latent = None
++            guard = getattr(cache, "_ds41_resume_guard", None)
+             if layer in c.kv_source_layers:
+                 # CED: global KV projects the full encoder-final hidden state
+                 # (ced_kv) even though queries only attend from the tail.
+@@ -465,28 +485,58 @@
+                         group_size=16,
+                         e4m3_scale=True,
+                     )
+-                shared["kv"] = cache[2][:, : kv_start // ratio]
++                if guard is not None and kv_start // ratio < guard[1]:
++                    shared["kv"] = guard[2]
++                else:
++                    shared["kv"] = cache[2][:, : kv_start // ratio]
+             if layer in c.index_source_layers:
+                 shared["idx"] = self.indexer(
+                     x, qr, latent, cache, shared, start, ratio, latent_start=ced_kv_start
+                 )
+             if latent is not None:
+-                compressed = rope(
+-                    latent,
+-                    range(
+-                        kv_start // ratio * ratio,
+-                        (kv_start + kv_x.shape[1]) // ratio * ratio,
+-                        ratio,
+-                    ),
+-                    c,
+-                    True,
+-                )
+-                compressed = pack_activation(
+-                    compressed, bits=4, group_size=16, e4m3_scale=True
+-                )
+-                shared["kv"] = cache[2] = growth.append(
+-                    cache, 2, shared["kv"], compressed, kv_start // ratio
+-                )
++                pos_start = kv_start // ratio
++                pos_end = (kv_start + kv_x.shape[1]) // ratio
++                if guard is not None and pos_start < guard[1]:
++                    _, keep_ent, d_kv, _d_ik = guard
++                    if pos_end > keep_ent:
++                        compressed = rope(
++                            latent,
++                            range(pos_start * ratio, pos_end * ratio, ratio),
++                            c,
++                            True,
++                        )
++                        compressed = pack_activation(
++                            compressed, bits=4, group_size=16, e4m3_scale=True
++                        )
++                        merged = mx.concatenate(
++                            [d_kv, compressed[:, max(0, keep_ent - pos_start) :]],
++                            axis=1,
++                        )
++                    else:
++                        merged = d_kv
++                    buffers = getattr(cache, "_ds41_buffers", None)
++                    if isinstance(buffers, dict):
++                        buffers.pop(2, None)
++                    shared["kv"] = cache[2] = merged
++                else:
++                    compressed = rope(
++                        latent,
++                        range(pos_start * ratio, pos_end * ratio, ratio),
++                        c,
++                        True,
++                    )
++                    compressed = pack_activation(
++                        compressed, bits=4, group_size=16, e4m3_scale=True
++                    )
++                    shared["kv"] = cache[2] = growth.append(
++                        cache, 2, shared["kv"], compressed, pos_start
++                    )
++            elif (
++                guard is not None
++                and layer in c.kv_source_layers
++                and kv_start // ratio < guard[1]
++            ):
++                shared["kv"] = cache[2] = guard[2]
+             ci, pooled = shared["idx"], shared["kv"]
+         if use_two_stage_prefill:
+             cos, sin = _rope_cos_sin(rope_positions, c, bool(ratio))

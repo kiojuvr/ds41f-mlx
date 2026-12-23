@@ -1,0 +1,18 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "csa2-layer20-shared",
+  "base": "lmhead-g16-target",
+  "scope": "CSA2 Layer 20 (block_count>0, block_size=8, visible>=8192) 4-query shared packed FP4 decode indexer with register-level 8-key block-max fusion + fused 3-pass radix (vals, ids) selection for tree verify (return_scores=True on both Layer 20 and Layers 2/8/14 visible>=4096). 0-ULP exact vs legacy packed_index_topk, -1.00 to -1.22 ms/cycle at 200K.",
+  "patch_sha256": "7a63fbe6176b6c4012feafaa9ecddecf8b994686ec6b83e643294584566a05f7",
+  "files": {
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "f2433ebe3cd0871682e641e7a5a34a7e10112e23a17a37c4801fc1fbf299eb5c",
+      "after": "055ea8ae7d9c5f464df0e970a72aa19a8bd25cabb5a171559eda3156ea8bd326"
+    }
+  },
+  "retained": [
+    "100% 0-ULP identical top-k key IDs, candidate block IDs, and tree-verify merged scores across L=1..16, force_latest=True/False, return_scores=True/False, non-multiples of 8/32, and massive ties",
+    "Preserves decode_block == decode_block_verify (L=1 token-0 == L=6 token-0 bit-identical)",
+    "Short-context (<8K tokens) and non-8 block_size / prefill (L>16) paths remain untouched"
+  ]
+}

@@ -78,28 +78,54 @@ class OmlxV41SuffixMath:
         x = lang.hc_pre_norm(h_full, pre_full, layer.attn_norm.weight, layer.attn_norm.eps)
         latent = attn.compressor(x, cache, absolute_start)
         # ratio=1 compressor leaves pending slots 4/5 untouched, exactly as upstream.
-        previous = cache[2]
-        if previous is None:
-            previous = lang.pack_activation(mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True)
-        previous = previous[:, :absolute_start // ratio]
-        if latent is not None:
-            pos = (
-                range((absolute_start // ratio) * ratio, ((absolute_start + rows) // ratio) * ratio, ratio)
-                if hasattr(lang, "_rope_table")
-                else mx.arange(absolute_start // ratio, (absolute_start + rows) // ratio) * ratio
-            )
-            compressed = lang.pack_activation(lang.rope(latent, pos, c, True), bits=4, group_size=16, e4m3_scale=True)
-            previous = mx.concatenate([previous, compressed], 1)
-        shared["kv"] = cache[2] = previous
-        indexer = attn.indexer
-        previous = cache[3]
-        if previous is None:
-            previous = lang.pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
-        previous = previous[:, :absolute_start // ratio]
-        if latent is not None:
-            key = lang.pack_activation(lang.rope(indexer.k_norm(indexer.wk(latent)), pos, c, True), bits=4)
-            previous = mx.concatenate([previous, key], 1)
-        shared["index_k"] = cache[3] = previous
+        guard = getattr(cache, "_ds41_resume_guard", None)
+        pos_start = absolute_start // ratio
+        pos_end = (absolute_start + rows) // ratio
+        if guard is not None and pos_start < guard[1]:
+            _, keep_ent, d_kv, d_ik = guard
+            if latent is not None and pos_end > keep_ent:
+                pos = (
+                    range(pos_start * ratio, pos_end * ratio, ratio)
+                    if hasattr(lang, "_rope_table")
+                    else mx.arange(pos_start, pos_end) * ratio
+                )
+                skip = max(0, keep_ent - pos_start)
+                compressed = lang.pack_activation(lang.rope(latent, pos, c, True), bits=4, group_size=16, e4m3_scale=True)
+                shared["kv"] = cache[2] = mx.concatenate([d_kv, compressed[:, skip:]], 1)
+                indexer = attn.indexer
+                key = lang.pack_activation(lang.rope(indexer.k_norm(indexer.wk(latent)), pos, c, True), bits=4)
+                shared["index_k"] = cache[3] = mx.concatenate([d_ik, key[:, skip:]], 1)
+            else:
+                shared["kv"] = cache[2] = d_kv
+                shared["index_k"] = cache[3] = d_ik
+            buffers = getattr(cache, "_ds41_buffers", None)
+            if isinstance(buffers, dict):
+                buffers.pop(2, None)
+                buffers.pop(3, None)
+                buffers.pop("index_certs", None)
+        else:
+            previous = cache[2]
+            if previous is None:
+                previous = lang.pack_activation(mx.zeros((1, 0, c.head_dim), x.dtype), bits=4, group_size=16, e4m3_scale=True)
+            previous = previous[:, :pos_start]
+            if latent is not None:
+                pos = (
+                    range(pos_start * ratio, pos_end * ratio, ratio)
+                    if hasattr(lang, "_rope_table")
+                    else mx.arange(pos_start, pos_end) * ratio
+                )
+                compressed = lang.pack_activation(lang.rope(latent, pos, c, True), bits=4, group_size=16, e4m3_scale=True)
+                previous = mx.concatenate([previous, compressed], 1)
+            shared["kv"] = cache[2] = previous
+            indexer = attn.indexer
+            previous = cache[3]
+            if previous is None:
+                previous = lang.pack_activation(mx.zeros((1, 0, c.index_head_dim), x.dtype), bits=4)
+            previous = previous[:, :pos_start]
+            if latent is not None:
+                key = lang.pack_activation(lang.rope(indexer.k_norm(indexer.wk(latent)), pos, c, True), bits=4)
+                previous = mx.concatenate([previous, key], 1)
+            shared["index_k"] = cache[3] = previous
         # No q_norm, index queries, top-k, candidates or full-prompt idx here.
         self.full_source_generation_count += 1
 

@@ -50,6 +50,10 @@ DSPARK_MARKOV_TREE: bool = True
 # "q4" = opt-in 4-bit affine gs=64 MMA8/MMA16; None = unmodified BF16). Target verification
 # guarantees TVD=0 lossless output distribution and 0-bit identical greedy tokens.
 DSPARK_DRAFT_HEAD_MODE: str | None = "int8"
+# Target greedy argmax LM head mode ("g16" = 2-stage 4-bit group-16 CertG16 v3,
+# 0-bit exact vs BF16, ~0.35 GiB compact table, -0.28 ms/cycle on Flash-1214;
+# "int8" = Per-Row Symmetric INT8 CertINT8; "bf16" = direct BF16 MMA).
+DSPARK_TARGET_HEAD_MODE: str = "g16"
 # Opt-in lossless 0-bit stride-8 1-bit/2-bit UE8M0 routed MoE scale repacking in decode_moe.
 # Disabled by default: real Flash-1214 has 103/120 routed MoE projections needing HAS_RAW=True
 # (+7.05 GiB permanent GPU RAM, higher register pressure at cnt>=2, and 12 lazy shader variants).
@@ -659,92 +663,55 @@ class OMLXMTPGenerationSession:
         if hasattr(self.language_model, "configure_mtp"):
             cfg = getattr(self.language_model, "_config", object())
             depth = int(getattr(cfg, "dspark_block_size", 0) or getattr(cfg, "n_mtp_layers", 5) or 5)
-            try:
-                self.language_model.configure_mtp(
-                    True,
-                    depth,
-                    confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                    confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                    confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
-                    suffix_graft=DSPARK_SUFFIX_GRAFT,
-                    markov_tree=DSPARK_MARKOV_TREE,
-                    tree_cost_curve=DSPARK_TREE_COST_CURVE,
-                    draft_head_mode=DSPARK_DRAFT_HEAD_MODE,
-                    pack_moe_scales=DSPARK_PACK_MOE_SCALES,
-                    shared_gumbel=DSPARK_SHARED_GUMBEL,
-                    shared_gumbel_top16_switch=DSPARK_SHARED_GUMBEL_TOP16,
-                    adaptive_km_depth=DSPARK_ADAPTIVE_KM_DEPTH,
-                    dual_conf_cutoff=DSPARK_DUAL_CONF_CUTOFF,
-                    stochastic_pld=DSPARK_STOCHASTIC_PLD,
-                )
-            except TypeError:
+            base_kwargs = {
+                "confidence_threshold": DSPARK_CONFIDENCE_THRESHOLD,
+                "confidence_min_depth": DSPARK_CONFIDENCE_MIN_DEPTH,
+                "confidence_cost_curve": DSPARK_CONFIDENCE_COST_CURVE,
+                "suffix_graft": DSPARK_SUFFIX_GRAFT,
+                "markov_tree": DSPARK_MARKOV_TREE,
+                "tree_cost_curve": DSPARK_TREE_COST_CURVE,
+                "draft_head_mode": DSPARK_DRAFT_HEAD_MODE,
+                "target_head_mode": DSPARK_TARGET_HEAD_MODE,
+                "pack_moe_scales": DSPARK_PACK_MOE_SCALES,
+                "shared_gumbel": DSPARK_SHARED_GUMBEL,
+                "shared_gumbel_top16_switch": DSPARK_SHARED_GUMBEL_TOP16,
+                "adaptive_km_depth": DSPARK_ADAPTIVE_KM_DEPTH,
+                "dual_conf_cutoff": DSPARK_DUAL_CONF_CUTOFF,
+                "stochastic_pld": DSPARK_STOCHASTIC_PLD,
+            }
+            drop_groups = (
+                (),
+                ("target_head_mode",),
+                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld"),
+                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales"),
+                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+                 "draft_head_mode"),
+                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+                 "draft_head_mode", "markov_tree", "tree_cost_curve"),
+                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+                 "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft"),
+                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+                 "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft",
+                 "confidence_cost_curve"),
+            )
+            for dropped in drop_groups:
                 try:
                     self.language_model.configure_mtp(
                         True,
                         depth,
-                        confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                        confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                        confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
-                        suffix_graft=DSPARK_SUFFIX_GRAFT,
-                        markov_tree=DSPARK_MARKOV_TREE,
-                        tree_cost_curve=DSPARK_TREE_COST_CURVE,
-                        draft_head_mode=DSPARK_DRAFT_HEAD_MODE,
-                        pack_moe_scales=DSPARK_PACK_MOE_SCALES,
+                        **{k: v for k, v in base_kwargs.items() if k not in dropped},
                     )
+                    break
                 except TypeError:
-                    try:
-                        self.language_model.configure_mtp(
-                            True,
-                            depth,
-                            confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                            confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                            confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
-                            suffix_graft=DSPARK_SUFFIX_GRAFT,
-                            markov_tree=DSPARK_MARKOV_TREE,
-                            tree_cost_curve=DSPARK_TREE_COST_CURVE,
-                            draft_head_mode=DSPARK_DRAFT_HEAD_MODE,
-                        )
-                    except TypeError:
-                        try:
-                            self.language_model.configure_mtp(
-                                True,
-                                depth,
-                                confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                                confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                                confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
-                                suffix_graft=DSPARK_SUFFIX_GRAFT,
-                                markov_tree=DSPARK_MARKOV_TREE,
-                                tree_cost_curve=DSPARK_TREE_COST_CURVE,
-                            )
-                        except TypeError:
-                            try:
-                                self.language_model.configure_mtp(
-                                    True,
-                                    depth,
-                                    confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                                    confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                                    confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
-                                    suffix_graft=DSPARK_SUFFIX_GRAFT,
-                                )
-                            except TypeError:
-                                try:
-                                    self.language_model.configure_mtp(
-                                        True,
-                                        depth,
-                                        confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                                        confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                                        confidence_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
-                                    )
-                                except TypeError:
-                                    try:
-                                        self.language_model.configure_mtp(
-                                            True,
-                                            depth,
-                                            confidence_threshold=DSPARK_CONFIDENCE_THRESHOLD,
-                                            confidence_min_depth=DSPARK_CONFIDENCE_MIN_DEPTH,
-                                        )
-                                    except TypeError:
-                                        self.language_model.configure_mtp(True, depth)
+                    continue
+            else:
+                self.language_model.configure_mtp(True, depth)
         self.sampler = self.sampler or (lambda logits: self.mx.argmax(logits, axis=-1))
         ids = np.asarray(self.initial_token_ids, dtype=np.int64).reshape(1, -1)
         self.prefix_tokens = [int(x) for x in ids[0].tolist()]

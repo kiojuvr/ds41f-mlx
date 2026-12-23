@@ -41,6 +41,9 @@ class QualificationSession:
     consumed_sequence: int = 0
     reconstruction_body: Any = None
     reconstruction_tokenizer: Any = None
+    provenance: Any = None
+    resume_plan: Any = None
+    resume_guard: Any = None
     # Sole in-process delivery owner; socket progress is not canonical ACK.
     # Serialized before a worker completion can be lost to cancellation.
     # Backed by an append-only list to avoid O(G^2) tuple concatenation during
@@ -227,6 +230,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                 rec.guard.close()
             elif rec.processor is not None:
                 rec.processor.close()
+            if rec.resume_guard is not None and rec.cache is not None:
+                rec.resume_guard.detach(rec.cache)
+            rec.resume_guard = rec.resume_plan = rec.provenance = None
             rec.processor = None
             rec.cache = rec.rings = None
             if self._model is not None:
@@ -300,13 +306,32 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             # The ordinary path retains a paired prompt checkpoint with one
             # prefill token still to execute. Exact reuse therefore needs no
             # recurrent trim and still reaches P5 through a real sealed append.
-            ends = [len(ids)-1] if checkpoint_capture is None else [len(ids)-2, len(ids)-1]
-            # Production may run a qualified deferred prefix without hidden
-            # taps, then initialize bounded DSpark rings from a full ordinary
-            # tail. Deferred decoder cones do not produce all late-layer rows.
-            tap_start = self._prefill_tap_start(ids, C, rec.rings) if checkpoint_capture is not None else C
-            if tap_start > C:
-                ends.insert(0, tap_start)
+            from .prefix_resume import advance_provenance_for_plan, provenance_for_cold
+            if rec.provenance is None and C == 0:
+                rec.provenance = provenance_for_cold()
+            resume_plan = getattr(rec, 'resume_plan', None)
+            if resume_plan is not None and getattr(resume_plan, 'found', False):
+                cold_tap_start = self._prefill_tap_start(ids, 0, rec.rings) if checkpoint_capture is not None else C
+                tap_start = cold_tap_start if cold_tap_start > C else C
+                b1 = int(resume_plan.replay_start) + int(resume_plan.first_chunk)
+                raw_ends = []
+                if b1 < tap_start:
+                    raw_ends.append(b1)
+                if tap_start > C:
+                    raw_ends.append(tap_start)
+                raw_ends.extend([len(ids)-1] if checkpoint_capture is None else [len(ids)-2, len(ids)-1])
+                ends = []
+                for e in raw_ends:
+                    if e > C and e not in ends:
+                        ends.append(e)
+            else:
+                ends = [len(ids)-1] if checkpoint_capture is None else [len(ids)-2, len(ids)-1]
+                # Production may run a qualified deferred prefix without hidden
+                # taps, then initialize bounded DSpark rings from a full ordinary
+                # tail. Deferred decoder cones do not produce all late-layer rows.
+                tap_start = self._prefill_tap_start(ids, C, rec.rings) if checkpoint_capture is not None else C
+                if tap_start > C:
+                    ends.insert(0, tap_start)
             app = None
             phase(self, trace, 'SUFFIX_APPEND')
             append_t0 = perf_counter()
@@ -325,6 +350,10 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                         if plan is not None:
                             trace['p6_segments'] = trace.get('p6_segments', 0) + len(plan.segments)
                         app.execute_all()
+                        if plan is not None and rec.provenance is not None:
+                            rec.provenance = advance_provenance_for_plan(
+                                rec.provenance, plan, prompt_prefill_end=len(ids) - 2
+                            )
                         if observed:
                             hidden = mx.concatenate([mx.concatenate(taps[i], axis=1) for i in taps], axis=-1)
                             if hidden.shape[1] != end - C:
@@ -339,6 +368,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                             # their slots via native absolute-offset initialization.
                             rec.rings = lm.make_mtp_cache()
                         C = end
+                        if rec.resume_guard is not None and C >= rec.resume_guard.keep_len:
+                            rec.resume_guard.detach(rec.cache)
+                            rec.resume_guard = None
                         mx.synchronize(generation_stream)
                     if checkpoint_capture is not None and end == len(ids)-2:
                         phase(self, trace, 'CHECKPOINT_CAPTURE')
@@ -348,6 +380,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                         phase(self, trace, 'SUFFIX_APPEND')
             finally:
                 for i, layer in original.items(): lm.layers[i] = layer
+                if rec.resume_guard is not None and rec.cache is not None:
+                    rec.resume_guard.detach(rec.cache)
+                    rec.resume_guard = None
                 # No more suffix segments consume sparse image rows. P6 drops
                 # its own input reference on seal/failure; worker graph/retirement
                 # ownership still covers any pending MLX work on failure.

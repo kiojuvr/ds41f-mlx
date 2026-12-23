@@ -1,0 +1,18 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "prefix-resume-guard",
+  "base": "csa2-layer20-shared",
+  "scope": "Write-time compressed KV/index_k redirect guard (_ds41_resume_guard) in DeepSeek-V4.1 Indexer.__call__ and Attention.__call__ so SWA/CED cone Prefix Resume preserves exact donor compressed entries [0, keep_len // ratio) before downstream attention layers read shared[kv]/shared[index_k]. Zero overhead when inactive.",
+  "patch_sha256": "2066ebe5f43961ab6a246180a2df2c91327458e33479d753edd625bd4c94fda0",
+  "files": {
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "adf07dde65a0b31e00359f43d2858b9aaab3923ee5b414ab43f4a1b1703a94aa",
+      "after": "813a33a3647c05ab318b69e325e1cddadb3e767673e2a1ff406f0dfa615f892d"
+    }
+  },
+  "retained": [
+    "When cache._ds41_resume_guard is absent (all cold, exact-hit, session, and decode paths), behavior is 0-bit identical with a single attribute check",
+    "Compressor partial-pair tail state (slots 4/5) continues updating normally across guarded chunks",
+    "Clears stale _ds41_buffers on slots 2/3/index_certs whenever a guarded splice occurs"
+  ]
+}

@@ -60,11 +60,11 @@ def resolve_output_budget(request):
 
 
 def with_reasoning_default(payload, effort):
-    """Only fill omitted controls; explicit recipe controls retain authority."""
+    """Only fill omitted or null controls; explicit recipe controls retain authority."""
     from ds41f_mlx.config import REASONING_EFFORTS
     if effort not in REASONING_EFFORTS:
         raise ValueError('unsupported default reasoning effort')
-    if not any(key in payload for key in ('reasoning_effort', 'thinking')):
+    if isinstance(payload, dict) and payload.get('reasoning_effort') is None and payload.get('thinking') is None:
         return payload | {'reasoning_effort': effort}
     return payload
 

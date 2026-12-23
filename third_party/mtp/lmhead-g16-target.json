@@ -1,0 +1,27 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "lmhead-g16-target",
+  "base": "dspark-stochastic-opt",
+  "scope": "Target 2-Stage 4-bit Group-16 Certified LM Head (CertG16 v3, 6-dispatch Metal, 0-bit exact greedy argmax for BF16 nq=1..16, width%256==0; ~0.35 GiB compact 2-plane Q4 table, -0.28 ms/cycle on Flash-1214) via opt-in configure_mtp(target_head_mode=\"g16\"), keeping existing CertINT8 default and DSpark draft_head_mode=\"int8\" untouched.",
+  "patch_sha256": "32fba40f60421d1d094b73b9dac4ac9bc488e14e3a2b6e399e7dbcba5b0f9738",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "d71de0f62bd0f6836623c8ba203ba7ad0b3cd82fe038b2b854c2713fb0f7032b",
+      "after": "edec302ee3c2b6b77cf2fff87291df8869242e2a8a992c88ea64b843f469baed"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "e95dc9458ad62f3cefcf0495cb5c1dad038e0dd9d8a5fb184ba8d6cb5cb019e6",
+      "after": "adf07dde65a0b31e00359f43d2858b9aaab3923ee5b414ab43f4a1b1703a94aa"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "4e9433c2b0abc633a1392feb6bece9826bf18ab28e99ae17b105fa5186dafa89",
+      "after": "e766d5a01959dd8a94192ee9e3b46e2d82d38ba1334ee0ebeebe6faf6be86b99"
+    }
+  },
+  "retained": [
+    "100% 0-bit identical target greedy argmax vs mx.argmax(project_logits(x, weight)) across nq=1..16, ties, zeros, outliers, subnormals, and non-finite inputs",
+    "Unmodified official BF16 lm_head.weight; 2-plane Q4/group-16 certified tables built in memory on GPU at startup",
+    "configure_mtp() defaults to target_head_mode=\"int8\" so existing tests remain unchanged; production opts in via mtp_lifecycle.DSPARK_TARGET_HEAD_MODE=\"g16\"",
+    "DSpark drafter head continues using shared Per-Row INT8 (draft_head_mode=\"int8\") with zero acceptance regression"
+  ]
+}

@@ -99,3 +99,64 @@ def test_constraints_are_not_backend_enforcement(codec, constraint):
     _, prepare, _, _ = codec
     with pytest.raises(ValueError, match='does not support constrained'):
         prepare(body(response_format=constraint))
+
+
+@pytest.mark.parametrize('stream,include_usage', [(False, None), (True, None), (True, False), (True, True)])
+@pytest.mark.parametrize('case,controls,gen_text,finish,cached,expected_rt', [
+    ('thinking_normal', {'reasoning_effort': 'low'}, 'First add 2 and 2 to get 4.</think>The answer is 4.', 'stop', 0, 12),
+    ('thinking_length_mid', {'reasoning_effort': 'high'}, 'Still reasoning without closing think', 'length', 0, None),
+    ('thinking_empty', {'reasoning_effort': 'high'}, '</think>4', 'stop', 0, 0),
+    ('thinking_tool_cached', {'reasoning_effort': 'high'},
+     'Check weather.</think>\n\n<｜DSML｜tool_calls><｜DSML｜invoke name="f">'
+     '<｜DSML｜parameter name="x" string="true">Tokyo</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>',
+     'stop', 10, None),
+    ('nonthinking_none', {'reasoning_effort': 'none'}, 'The answer is 4.', 'stop', 0, None),
+])
+def test_chat_usage_completion_tokens_details_reasoning_tokens(
+    codec, stream, include_usage, case, controls, gen_text, finish, cached, expected_rt,
+):
+    tok, prepare, _, _ = codec
+    payload = body(stream=stream, **controls)
+    if stream and include_usage is not None:
+        payload['stream_options'] = {'include_usage': include_usage}
+    req = prepare(payload)
+    gen = d.ChatCompletionRequest.chunk_generator(req.converted, 'chatcmpl-rt', req.model)
+    guard = RecipeSemanticGuard(
+        d.ChatCompletionSemanticSession(gen, req.converted.parsing_options, tok),
+        control_token_ids=req.stop_token_ids,
+        frontier=len(req.token_ids),
+        response=d.ChatCompletionResponse('chatcmpl-rt', req.model, 0, 0, 0),
+    )
+    guard._push(d.InferenceChunk.ready(prompt_usage=d.PromptUsage(
+        prompt_tokens=len(req.token_ids), prompt_cache_hit_tokens=cached)))
+    ids = encode(tok, gen_text)
+    feed(guard, ids)
+    if not guard.finished:
+        guard.finish_backend(finish)
+    wire = [json.loads(e.to_json()) for e in guard.events]
+    resp = json.loads(guard.response.to_json())
+    guard.close()
+
+    usage_chunks = [e['usage'] for e in wire if e.get('usage') is not None]
+    assert len(usage_chunks) == 1
+    assert usage_chunks[0] == resp['usage']
+    assert ('usage' in wire[0]) == (bool(include_usage) or not stream)
+    usage = resp['usage']
+    assert usage['prompt_tokens'] == len(req.token_ids)
+    assert usage['completion_tokens'] == len(ids)
+    assert usage['prompt_tokens_details']['cached_tokens'] == cached
+
+    if case == 'nonthinking_none':
+        assert 'completion_tokens_details' not in usage
+    else:
+        assert 'completion_tokens_details' in usage
+        rt = usage['completion_tokens_details']['reasoning_tokens']
+        if expected_rt is not None:
+            assert rt == expected_rt
+        elif case == 'thinking_length_mid':
+            assert rt == len(ids)
+            assert resp['choices'][0]['finish_reason'] == 'length'
+        elif case == 'thinking_tool_cached':
+            close_id = tok.encode('</think>')[0]
+            assert rt == ids.index(close_id)
+            assert resp['choices'][0]['finish_reason'] == 'tool_calls'

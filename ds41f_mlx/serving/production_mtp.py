@@ -101,7 +101,14 @@ class ProductionScheduler(Scheduler):
         primary_failed = False
         restored = None
         def capture(target, rings, tokens):
-            request.prompt_checkpoint = self.checkpoints.capture(target, rings, tokens, request.image_identities)
+            from .prefix_resume import freeze_provenance
+            if isinstance(self.checkpoints, PairedCheckpointAuthority):
+                prov = freeze_provenance(getattr(rec, 'provenance', None), kind='prompt_end')
+                request.prompt_checkpoint = self.checkpoints.capture(
+                    target, rings, tokens, request.image_identities, provenance=prov
+                )
+            else:
+                request.prompt_checkpoint = self.checkpoints.capture(target, rings, tokens, request.image_identities)
         try:
             phase(self.backend, trace, 'CACHE_LOOKUP')
             logical = getattr(request, 'logical_session', None)
@@ -158,8 +165,51 @@ class ProductionScheduler(Scheduler):
             else:
                 restored = self.checkpoints.acquire(request.prompt_token_ids, timings=trace, observe=observe,
                                                     images=request.image_identities, admit=admit)
+            from .prefix_resume import (
+                LEVEL_OFF,
+                configured_prefix_resume_level,
+                provenance_for_cold,
+                provenance_for_exact_restore,
+                provenance_for_resume,
+            )
             if restored is not None:
                 rec.cache, rec.rings, rec.canonical = restored
+                rec.provenance = provenance_for_exact_restore(
+                    getattr(self.checkpoints, 'last_restored_provenance', None),
+                    len(rec.canonical),
+                )
+            elif logical is None and request.prepared.multimodal is None:
+                resume_level = configured_prefix_resume_level()
+                resumed = None
+                if resume_level != LEVEL_OFF and hasattr(self.checkpoints, 'acquire_prefix_resume'):
+                    lm = getattr(getattr(self.backend, '_model', None), 'language_model', None)
+                    hasher = getattr(lm, '_hasher', None)
+                    resumed = self.checkpoints.acquire_prefix_resume(
+                        request.prompt_token_ids,
+                        level=resume_level,
+                        images=request.image_identities,
+                        hasher=hasher,
+                    )
+                if resumed is not None:
+                    plan, donor_ckpt, rec.cache, rec.rings, guard = resumed
+                    rec.canonical = list(request.prompt_token_ids[:plan.replay_start])
+                    rec.resume_plan = plan
+                    rec.resume_guard = guard
+                    donor_prov = getattr(donor_ckpt, 'provenance', None)
+                    rec.provenance = provenance_for_resume(donor_prov, plan)
+                    trace.update(
+                        prefix_resume_level=plan.level,
+                        prefix_resume_replay_start=plan.replay_start,
+                        prefix_resume_keep_len=plan.keep_len,
+                        prefix_resume_saved_rows=plan.saved_rows,
+                        prefix_resume_donor_kind=(
+                            donor_prov.kind if donor_prov is not None else 'unknown'
+                        ),
+                    )
+                else:
+                    rec.provenance = provenance_for_cold()
+            else:
+                rec.provenance = provenance_for_cold()
             logical = getattr(request, 'logical_session', None)
             if logical is not None and logical.canonical and tuple(rec.canonical) != logical.canonical:
                 raise RuntimeError('canonical session pair unavailable or mismatched; prompt replay forbidden')
@@ -187,7 +237,9 @@ class ProductionScheduler(Scheduler):
                 # state. Preparation already decoded these immutable bytes.
                 trace['failure_stage'] = 'vision_preparation'
                 request.prepared.multimodal.validate_sources(len(rec.canonical))
-            request.cached_tokens = trace['cached_tokens'] = len(rec.canonical)
+            request.cached_tokens = trace['cached_tokens'] = (
+                0 if getattr(rec, 'resume_plan', None) is not None else len(rec.canonical)
+            )
             request.remaining_tokens = request.prompt_token_ids[len(rec.canonical):]
             trace['remaining_suffix_tokens'] = len(request.remaining_tokens)
             metrics(self.backend, trace)
@@ -273,9 +325,12 @@ class ProductionScheduler(Scheduler):
                     trace['failure_stage'] = 'publication'
                     t_cap = perf_counter()
                     if len(rec.canonical) + 3 <= self.checkpoints.context_tokens:
+                        from .prefix_resume import freeze_provenance
                         if isinstance(self.checkpoints, PairedCheckpointAuthority):
+                            prov = freeze_provenance(getattr(rec, 'provenance', None), kind='finish_end')
                             final = self.checkpoints.capture(
-                                rec.cache, rec.rings, rec.canonical, request.image_identities, transfer=True
+                                rec.cache, rec.rings, rec.canonical, request.image_identities,
+                                transfer=True, provenance=prov,
                             )
                             rec.cache = rec.rings = None
                         else:
@@ -433,6 +488,9 @@ class ProductionScheduler(Scheduler):
             output.recipe_response = trace.get('response')
             output.serving_trace = trace
             self._completed.append(output)
+            if getattr(rec, 'resume_guard', None) is not None and rec.cache is not None:
+                rec.resume_guard.detach(rec.cache)
+            rec.resume_guard = rec.resume_plan = rec.provenance = None
             rec.guard = rec.processor = rec.owner = None
             rec.cache = rec.rings = None
             rec.canonical.clear()

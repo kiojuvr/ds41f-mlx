@@ -8,6 +8,7 @@ from ds41f_mlx.runtime.mtp_lifecycle import (
     CanonicalTransportHistory,
     DSPARK_DRAFT_HEAD_MODE,
     DSPARK_PACK_MOE_SCALES,
+    DSPARK_TARGET_HEAD_MODE,
     DSparkCommittedContext,
     MTPLifecycleError,
     canonical_quiesce_native_singleton,
@@ -178,4 +179,5 @@ def test_dspark_context_validates_offsets():
 
 def test_dspark_lifecycle_defaults_avoid_flash_1214_regressions():
     assert DSPARK_DRAFT_HEAD_MODE == "int8"
+    assert DSPARK_TARGET_HEAD_MODE == "g16"
     assert DSPARK_PACK_MOE_SCALES is False

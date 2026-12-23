@@ -83,9 +83,16 @@ def convert_messages(raw, *, default_reasoning_effort='none', _resolved_payload=
     # Harness inventory is non-semantic metadata, not a Recipe extension.
     # Remove only after bounded, strict JSON admission has checked the full body.
     payload.pop('dsh_plugin_packages', None)
+    from ds41f_mlx.config import REASONING_EFFORTS
+    if default_reasoning_effort not in REASONING_EFFORTS:
+        raise ValueError('unsupported default reasoning effort')
     recipe_payload = with_sampling_defaults(payload)
-    if 'thinking' not in payload and 'output_config' not in payload:
-        recipe_payload['output_config'] = {'effort': default_reasoning_effort}
+    if payload.get('thinking') is None:
+        output_config = payload.get('output_config')
+        if output_config is None:
+            recipe_payload['output_config'] = {'effort': default_reasoning_effort}
+        elif isinstance(output_config, dict) and output_config.get('effort') is None:
+            recipe_payload['output_config'] = output_config | {'effort': default_reasoning_effort}
     automatic = payload.get('max_tokens') == 'auto'
     if automatic:
         recipe_payload['max_tokens'] = 1

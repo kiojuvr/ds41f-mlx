@@ -162,15 +162,28 @@ def image_ranges(identities):
 
 
 @dataclass(frozen=True)
+class PrefixProvenance:
+    """Chunk/tile provenance of a PairedCheckpoint's compressed KV prefix."""
+
+    kind: str = 'unknown'       # 'prompt_end' | 'finish_end' | 'unknown'
+    strict_end: int = 0         # [0, strict_end) written by contiguous strict_chunk cold tiles
+    strict_chunk: int = 8192    # P6_ENCODER_TILE (8192)
+    strict_frozen: bool = False # True once a non-8192 chunk, tap tail, or decode step runs
+    relaxed_end: int = 0        # [0, relaxed_end) written in M >= 2048 prefill class
+
+
+@dataclass(frozen=True)
 class PairedCheckpoint:
     identity: str
     tokens: tuple[int, ...]
     target: tuple[Any, ...]
     rings: tuple[Any, ...]
     images: tuple = ()
+    provenance: PrefixProvenance = PrefixProvenance()
 
     @classmethod
-    def capture(cls, identity, target, rings, tokens, mx, images=(), *, transfer=False):
+    def capture(cls, identity, target, rings, tokens, mx, images=(), *, transfer=False, provenance=None):
+        prov = provenance if isinstance(provenance, PrefixProvenance) else PrefixProvenance()
         tokens = tuple(map(int, tokens))
         validate_pair(target, rings, tokens)
         if any(s['start'] < len(tokens) < s['start'] + s['length'] for s in images):
@@ -203,13 +216,13 @@ class PairedCheckpoint:
                         c.cache[idx] = None
             for c in rings:
                 c.keys = None
-            return cls(identity, tokens, target_snaps, ring_snaps, images)
+            return cls(identity, tokens, target_snaps, ring_snaps, images, prov)
         target, rings = clone_pair(target, rings, mx)
         validate_pair(target, rings, tokens)
         return cls(identity, tokens,
                    tuple(TargetSnapshot(type(c), tuple(c.cache), tuple(c.meta_state), c.compress_ratio,
                                         c.left_padding, c.lengths) for c in target),
-                   tuple(RingSnapshot(type(c), c.max_size, c.offset, c.keys) for c in rings), images)
+                   tuple(RingSnapshot(type(c), c.max_size, c.offset, c.keys) for c in rings), images, prov)
 
     def restore(self, identity, prompt, mx, images=()):
         old = tuple(s for s in images if s['start'] < len(self.tokens))
@@ -239,6 +252,7 @@ class PairedCheckpointAuthority:
         self.paged = PagedCacheManager(block_size=context_tokens, max_blocks=retained_checkpoints+1,
                                       initial_blocks=retained_checkpoints+1, model_name=identity)
         self._payloads = {}
+        self.last_restored_provenance = None
         self.paged.on_block_hash_dropped = self._drop_payload
         self.paged.on_hash_map_cleared = self._payloads.clear
 
@@ -247,10 +261,12 @@ class PairedCheckpointAuthority:
         if checkpoint is not None:
             self.paged.stats.total_tokens_cached -= len(checkpoint.tokens)
 
-    def capture(self, target, rings, tokens, images=(), *, transfer=False):
+    def capture(self, target, rings, tokens, images=(), *, transfer=False, provenance=None):
         if len(tokens) + 3 > self.context_tokens:
             raise ValueError('checkpoint cannot be extended within context envelope')
-        return PairedCheckpoint.capture(self.identity, target, rings, tokens, self.mx, images, transfer=transfer)
+        return PairedCheckpoint.capture(
+            self.identity, target, rings, tokens, self.mx, images, transfer=transfer, provenance=provenance
+        )
 
     def publish(self, checkpoint):
         if checkpoint.identity != self.identity or len(checkpoint.tokens) + 3 > self.context_tokens:
@@ -306,6 +322,7 @@ class PairedCheckpointAuthority:
     def acquire(self, prompt, *, timings=None, observe=None, images=(), admit=None):
         # Leave a genuine suffix append before P5's terminal holdout. In
         # particular, NEVER turn an exact N hit into N-1 by recurrent trimming.
+        self.last_restored_provenance = None
         lookup_t0 = perf_counter()
         restore_s = 0.
         outcome, candidate = NO_CANDIDATE, None
@@ -359,6 +376,7 @@ class PairedCheckpointAuthority:
                                                cache_lookup_s=perf_counter()-lookup_t0-restore_s)
                         if timings is not None:
                             timings['cache_outcome'] = RESTORED
+                        self.last_restored_provenance = checkpoint.provenance
                         return target, rings, tokens
                     except (ValueError, TypeError, AttributeError, IndexError):
                         outcome = RESTORE_FAILED
@@ -382,6 +400,7 @@ class PairedCheckpointAuthority:
         def note(outcome):
             if timings is not None:
                 timings['cache_outcome'] = outcome
+        self.last_restored_provenance = None
         t0 = perf_counter()
         if lease is None:
             note(RETAINED_LEASE_UNAVAILABLE)
@@ -413,6 +432,7 @@ class PairedCheckpointAuthority:
                 note(RETAINED_RESTORE_FAILED)
                 raise
             note(RESTORED)
+            self.last_restored_provenance = checkpoint.provenance
             if timings is not None:
                 timings.update(cache_lookup_s=restore_t0-t0, paired_restore_s=perf_counter()-restore_t0)
             return result
@@ -440,5 +460,33 @@ class PairedCheckpointAuthority:
         if block is not None and block.block_hash == key:
             self.paged.release_for_eviction([block_id])
 
+    def acquire_prefix_resume(self, prompt, *, level=1, chunk_size=8192, images=(), hasher=None):
+        """Lease the best provenance-qualified Prefix Resume donor and build child caches.
+
+        Never mutates or evicts the donor checkpoint; releases the upstream block lease
+        immediately after taking functional copies of protected compressed slots.
+        """
+        from .prefix_resume import find_best_prefix_resume, prepare_resume_state
+
+        plan, donor = find_best_prefix_resume(
+            self, prompt, images=images, level=level, chunk_size=chunk_size
+        )
+        if not plan.found or donor is None:
+            return None
+        block = self.paged.find_cached_block(list(donor.tokens), extra_keys=image_keys(donor.images))
+        if block is None or block.block_hash not in self._payloads:
+            return None
+        leased = self.paged.acquire_cached_block(block.block_id, block.block_hash)
+        if leased is None:
+            return None
+        try:
+            child_target, child_rings, guard = prepare_resume_state(
+                donor, plan, self.mx, hasher=hasher, attach_guard=True
+            )
+            return plan, donor, child_target, child_rings, guard
+        finally:
+            self.paged.release_for_eviction([block.block_id])
+
     def clear(self):
+        self.last_restored_provenance = None
         self.paged.clear()
