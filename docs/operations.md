@@ -422,13 +422,16 @@ export DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-1/models/deepseek-ai/DeepSeek-V4.1-F
 # Alternatively, omit the CLI option and export DS41F_DEFAULT_REASONING_EFFORT=max.
 ```
 
-For Chat Completions, the runtime fills omitted reasoning controls before recipe
-conversion. Explicit `reasoning_effort` or `thinking` controls take precedence,
-including explicit Off; this is a default, not forced reasoning. `/health`
-reports the effective `chat_defaults.reasoning_effort`. Retained-session reasoning
-still cannot change mid-session. The singleton qualification profile only permits
-`none`. These changes require updating the installed runtime before restarting it;
-a source checkout change does not update a running/provisioned environment.
+For Chat Completions, the runtime fills omitted or explicit-null reasoning
+controls before recipe conversion. Explicit non-null `reasoning_effort` or
+`thinking` controls take precedence, including explicit Off; this is a default,
+not forced reasoning. Messages applies the same default to a null `thinking`,
+`output_config: {}` and a null `output_config.effort`. `/health` reports the
+effective `chat_defaults.reasoning_effort` and the Recipe wire aliases.
+Retained-session reasoning still cannot change mid-session. The singleton
+qualification profile only permits `none`. These changes require updating the
+installed runtime before restarting it; a source checkout change does not update
+a running or provisioned environment.
 
 Read [operator console](operator-chat.md) and [live observability](operator-live-observability.md)
 for keys, readiness and metric meanings. Stop/transport
@@ -619,6 +622,14 @@ ordinary MTP; historical OFF/R1 semantic evidence is retained, not relabeled as
 new OFF deployment acceptance. Subsequent local MTP default publication and its
 exact payload identity are recorded in the runtime closure; no OFF package was
 republished for that decision.
+
+Ordinary MTP also enables provenance-qualified strict Prefix Resume by default
+(`DS41F_PREFIX_RESUME`, default `strict`; set `off` for the rollback/A-B kill
+switch). It applies only to a non-session, text-only prompt when a donor
+checkpoint has qualifying P6 8192-tile provenance; the write-time
+`prefix-resume-guard` redirect preserves donor compressed KV/index_k entries.
+The 36K edited-prefix qualification measured 17.389 s TTFT vs 43.958 s cold with
+identical SSE. This is separate from the decode-only E11 pipeline above.
 
 ## Bounded production acceptance
 

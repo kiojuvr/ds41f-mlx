@@ -196,12 +196,14 @@ No thinking token-budget control is supported.
 For Chat Completions, `--default-reasoning-effort` overrides
 `DS41F_DEFAULT_REASONING_EFFORT` (headless fallback `none`). The TUI passes its
 saved preference as that CLI option; the environment overrides the saved preference
-on TUI startup, and Settings can change it for the next launch. Omitted reasoning
-controls use the Runtime default; explicit `reasoning_effort` or `thinking`,
-including Off, takes precedence. `/health` advertises the effective default in
+on TUI startup, and Settings can change it for the next launch. Omitted or
+explicit-null reasoning controls use the Runtime default; explicit non-null
+`reasoning_effort` or `thinking`, including Off, takes precedence. The same null
+fallback covers Messages `thinking` and `output_config.effort`. `/health`
+advertises the effective default and the Recipe wire aliases in
 `chat_defaults.reasoning_effort` and `generation_policy.reasoning`. This option
-does not change Responses/Messages reasoning conversion or the singleton's
-thinking-off contract. See [operations](operations.md).
+does not change the singleton's thinking-off contract. See
+[operations](operations.md).
 DeepInfer ordinary Recipe 0.2 additionally resolves nonthinking `top_p=1` and
 thinking temperature `1` / minimum `top_p=.95`; these are official converted
 settings, not a change to the retained original-Flash release's default evidence.
