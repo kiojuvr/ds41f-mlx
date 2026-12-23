@@ -2,21 +2,22 @@
   "schema": "ds41f.mtp-overlay.v1",
   "label": "compress-index-fused",
   "base": "prefix-resume-guard",
-  "scope": "Fused multi-row Metal kernels for DeepSeek-V4.1 decode compressor and indexer stages (comp_triple_nb, idx_wproj_nb, idx_wqb_rope_fp4 reusing attn_mid qrq, and comp_pool_pack_both fusing ratio=1/2 pooling + comp.norm + comp_kv RoPE/FP4-pack + idx.wk/k_norm/RoPE/FP4-pack) wired consistently across decode_block (R=1), decode_block_verify (R=1..16), compress_index_tree, and decode_block_ragged_verify with 100% R-invariance.",
-  "patch_sha256": "15d4b74fd213002f2ffcd51e937c34e153abd7152c51504cc27dbc4f84dcd5f2",
+  "scope": "0-bit exact fused multi-row Metal kernels for DeepSeek-V4.1 decode compressor and indexer stages (comp_triple_nb, idx_wproj_nb, idx_wqb_rope_fp4 with on-the-fly exact FP8 activation quant into threadgroup memory and v41_qdot8 accumulation, and comp_pool_pack_both fusing ratio=1/2 exact softmax pooling + MLX row_reduce comp.norm + comp_kv RoPE/FP4-pack + MLX-exact idx.wk/k_norm/RoPE/FP4-pack) wired consistently across decode_block (R=1), decode_block_verify (R=1..16), compress_index_tree, and decode_block_ragged_verify with 100% 0-bit parity vs v28 and 0-bit R-invariance.",
+  "patch_sha256": "11be3bd63d033f95418232ed6be965f67b24fc6b690cdfc20e4cbcac1ded81f6",
   "files": {
     "omlx/patches/deepseek_v41/decode_layer.py": {
       "before": "22f0c1ca91c5a23d06d9edb51020ec5b64cc1af3edca17ee2aebac286772ad84",
-      "after": "5baa32da2e8a01074eaa80ef7f03476002a3dff4596101766037b680f368dc33"
+      "after": "9768275859112288a9f41541e04b20682507a947da9232b31cf91b41b9d61d69"
     },
     "omlx/patches/deepseek_v41/decode_fused.py": {
       "before": "cb4da0c4e52dd54ff870814ec29b9ce04865d5456d67625a61a00c93a15c148c",
-      "after": "6a19aab682fdb07e8cdb9bdc30ddc5dff83992881c00486e43ec80e506ff5131"
+      "after": "1af71ce93701ea8376a2a97e84d876cd1f47eda70f8b99948c98f547b03984bf"
     }
   },
   "retained": [
+    "100% 0-bit identical (mx.array_equal) to v28 (prefix-resume-guard) on every compressor/indexer tensor, logits, and cache slot across R=1..16",
     "0-bit R-invariance across R=1..16: decode_block(R=1) == decode_block_verify(R=1..16) == compress_index_tree == decode_block_ragged_verify",
-    "Preserves verify_state['compressor'], verify_state['tree_compressor'], verify_state['tree_kv_new'], verify_state['tree_ik_new'], csa2_ball_prune_enabled() index certs, and ratio=2 rollback boundaries",
+    "Preserves verify_state[\"compressor\"], verify_state[\"tree_compressor\"], verify_state[\"tree_kv_new\"], verify_state[\"tree_ik_new\"], csa2_ball_prune_enabled() index certs, and ratio=2 rollback boundaries",
     "Leaves existing decode_layer._HEADER unchanged so pre-existing compiled Metal shader hashes are preserved; falls back cleanly to unfused paths on CPU, non-bf16, affine, or non-divisible test shapes"
   ]
 }

@@ -1,26 +1,89 @@
 --- a/omlx/patches/deepseek_v41/decode_layer.py
 +++ b/omlx/patches/deepseek_v41/decode_layer.py
-@@ -968,7 +968,284 @@
+@@ -967,6 +967,457 @@
+                  "qr": "QR", "qrq": "QR", "packed": "HD + HD / 32"},
      "hc_post": {"sub": "DIM", "res": "HC * DIM", "post": "HC", "comb": "HC * HC", "out": "HC * DIM"},
  }
- 
++
 +# ---- fused compressor / indexer decode kernels (Overlay #29: compress-index-fused) ----------
++# Every kernel matches MLX 0.32.2's exact 1-row Metal reduction order bit-for-bit:
++#   - comp.wkv / comp.wgate / idx.wk (N >= 128): BN=32, TN=4 strided + simd_shuffle_down(16..1)
++#   - idx.weights_proj (N <= 64, K >= 1024): BN=256, TN=4 strided + simd_shuffle_down + red[0..7]
++#   - idx.wq_b (MXFP8): exact mxfp8_gemv_each (v41_qdot8) + quantize_fp8_activation + RoPE(contract off) + FP4
++#   - ratio=2 softmax pool + RMSNorm (nr=4 strided 32-lane simd_sum) + packed_kv exact packing
 +_COMP_IDX_HEADER = _HEADER + r"""
++inline float mlx_simd_reduce32(float v) {
++    v += simd_shuffle_down(v, 16u);
++    v += simd_shuffle_down(v, 8u);
++    v += simd_shuffle_down(v, 4u);
++    v += simd_shuffle_down(v, 2u);
++    v += simd_shuffle_down(v, 1u);
++    return v;
++}
++inline float v41_ci_fp8_e4m3(uchar bits) {
++    ushort v = (bits & 127) << 7;
++    half converted = as_type<half>(v);
++    converted *= 256.0;
++    return static_cast<float>((bits & 128) ? -converted : converted);
++}
++inline float v41_ci_e8m0(uchar bits) {
++    uint32_t out = (bits == 0 ? 0x400000 : (static_cast<uint16_t>(bits) << 23));
++    return as_type<float>(out);
++}
++inline void fp8_quant_lane8_exact(thread float (&v)[8]) {
++    float amax = 0.0f;
++    #pragma unroll
++    for (int i = 0; i < 8; ++i) amax = max(amax, abs(v[i]));
++    amax = max(amax, simd_shuffle_xor(amax, 1u));
++    amax = max(amax, simd_shuffle_xor(amax, 2u));
++    amax = max(amax, 0x1.cp-118f);
++    const uint sb = as_type<uint>(amax / 448.0f);
++    const int se = max(int((sb >> 23) & 0xFFu) - 127 + int((sb & 0x7FFFFFu) != 0u), -126);
++    const float sc = as_type<float>(uint(se + 127) << 23);
++    #pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        const float scaled = clamp(v[i] / sc, -448.0f, 448.0f);
++        const float a = abs(scaled);
++        const int ste = max(int((as_type<uint>(a) >> 23) & 0xFFu) - 127 - 3, -9);
++        const float step = as_type<float>(uint(ste + 127) << 23);
++        const float q = sign(scaled) * min(rint(a / step) * step, 448.0f);
++        v[i] = float(bfloat16_t(q * sc));
++    }
++}
++inline float v41_ci_qdot8_wv(const thread float* wv, const thread float* x_thread, float scale) {
++    float accum = 0.0f;
++    #pragma unroll
++    for (int i = 0; i < 8; ++i) accum += x_thread[i] * wv[i];
++    return scale * accum;
++}
++inline float rope_bf16_nocontract(float a, float b, float cs, float sn, bool odd) {
++#pragma clang fp contract(off)
++    const float res = odd ? (a * sn + b * cs) : (a * cs - b * sn);
++    return float(bfloat16_t(res));
++}
++inline float ratio2_softmax_pool_bf16(float k0, float k1, float g0, float g1) {
++#pragma clang fp contract(off)
++    const float gm = max(g0, g1);
++    const float e0 = metal::precise::exp(g0 - gm);
++    const float e1 = metal::precise::exp(g1 - gm);
++    const float s = e0 + e1;
++    return float(bfloat16_t(k0 * (e0 / s) + k1 * (e1 / s)));
++}
 +inline float fp4_act_quant_lane(float v) {
-+    float amax = max(simd_max(abs(v)), 6.0f * 0x1p-126f);
-+    const uint pb = as_type<uint>(amax * (1.0f / 6.0f));
++    const float amax = max(simd_max(abs(v)), 0x1.8p-124f);
++    const uint pb = as_type<uint>(amax / 6.0f);
 +    const int e = max(int((pb >> 23) & 0xFFu) - 127 + int((pb & 0x7FFFFFu) != 0u), -126);
 +    const float scale = as_type<float>(uint(e + 127) << 23);
 +    const float scaled = clamp(v / scale, -6.0f, 6.0f);
 +    const float a = abs(scaled);
 +    float q = 0.0f;
-+    q = (a > 0.25f) ? 0.5f : q;
-+    q = (a >= 0.75f) ? 1.0f : q;
-+    q = (a > 1.25f) ? 1.5f : q;
-+    q = (a >= 1.75f) ? 2.0f : q;
-+    q = (a > 2.5f) ? 3.0f : q;
-+    q = (a >= 3.5f) ? 4.0f : q;
-+    q = (a > 5.0f) ? 6.0f : q;
++    if (a > 5.0f) q = 6.0f;
++    else if (a >= 3.5f) q = 4.0f;
++    else if (a > 2.5f) q = 3.0f;
++    else if (a >= 1.75f) q = 2.0f;
++    else if (a > 1.25f) q = 1.5f;
++    else if (a >= 0.75f) q = 1.0f;
++    else if (a > 0.25f) q = 0.5f;
 +    const float sgn = float(int(scaled > 0.0f) - int(scaled < 0.0f));
 +    return float(bfloat16_t(sgn * q * scale));
 +}
@@ -47,99 +110,206 @@
 +    return uchar(s | uchar(((e - 120u) << 3) | ((b >> 20) & 7u)));
 +}
 +"""
- 
-+# Fused BF16-weight multi-row GEMV for KV-source layers: reads x [R, K] bf16, comp.wkv,
-+# optional comp.wgate (NB_ROWS > 0), and idx.weights_proj ONCE across R = 1..16 (runtime nbp).
-+# Every row b uses identical 32-lane stride-8 fp32 accumulation -> 100% R-invariant (R=1..16).
++
++# Fused BF16-weight multi-row GEMV for KV-source layers (256 threads/TG, grid.y = ceil(R/NB)):
++#   - TGs 0 .. (NA+NB_ROWS)/8 - 1: 8 rows/TG, 1 SG per row (BN=32, TN=4 strided + simd_shuffle_down)
++#     matching MLX 0.32.2 1-row mv bit-for-bit for comp.wkv and comp.wgate.
++#   - TGs (NA+NB_ROWS)/8 .. +NC_ROWS - 1: 1 row/TG, 8 SGs per row (BN=256, TN=4 strided + linear red[0..7])
++#     matching MLX 0.32.2 1-row mv bit-for-bit for idx.weights_proj (N <= 64, K % 1024 == 0).
 +_COMP_TRIPLE_NB = r"""
-+    const uint lane = thread_index_in_simdgroup;
-+    const uint row = threadgroup_position_in_grid.x * 2u + simdgroup_index_in_threadgroup;
-+    constexpr uint TOTAL = uint(NA + NB_ROWS + NC_ROWS);
-+    if (row >= TOTAL) return;
-+    const int nb = nbp[0];
-+    const uint kind = (row < uint(NA)) ? 0u : ((row < uint(NA + NB_ROWS)) ? 1u : 2u);
-+    const uint r_loc = (kind == 0u) ? row : ((kind == 1u) ? (row - uint(NA)) : (row - uint(NA + NB_ROWS)));
-+    const device bfloat16_t* wr = ((kind == 0u) ? wa : ((kind == 1u) ? wb : wc)) + size_t(r_loc) * uint(K);
-+    float acc[16];
-+    for (int b = 0; b < nb; ++b) acc[b] = 0.0f;
-+    for (uint k = lane * 8u; k < uint(K); k += 256u) {
-+        const float4 w0 = float4(*(const device packed_bfloat4*)(wr + k));
-+        const float4 w1 = float4(*(const device packed_bfloat4*)(wr + k + 4u));
-+        for (int b = 0; b < nb; ++b) {
-+            const device bfloat16_t* xb = x + size_t(b) * uint(K) + k;
-+            const float4 x0 = float4(*(const device packed_bfloat4*)(xb));
-+            const float4 x1 = float4(*(const device packed_bfloat4*)(xb + 4u));
-+            acc[b] += dot(w0, x0) + dot(w1, x1);
-+        }
-+    }
-+    const float wscale = wscale_arr[0];
-+    for (int b = 0; b < nb; ++b) {
-+        const float s = simd_sum(acc[b]);
-+        if (lane == 0u) {
-+            if (kind == 0u) {
-+                if (OUT_A_BF16) ya_bf[size_t(b) * uint(NA) + r_loc] = bfloat16_t(s);
-+                else ya_f32[size_t(b) * uint(NA) + r_loc] = s;
-+            } else if (kind == 1u) {
-+                yb[size_t(b) * uint(NB_ROWS) + r_loc] = s;
-+            } else {
-+                yc[size_t(b) * uint(NC_ROWS) + r_loc] = float(bfloat16_t(s)) * wscale;
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint tg = threadgroup_position_in_grid.x;
++    const uint chunk = threadgroup_position_in_grid.y;
++    const int nb_tot = nbp[0];
++    const int b0 = int(chunk * uint(NB));
++    const int nb = FULL ? NB : min(NB, nb_tot - b0);
++    if (nb <= 0) return;
++    constexpr uint N_COMP_TGS = uint(NA + NB_ROWS) / 8u;
++    if (tg < N_COMP_TGS) {
++        const uint row = tg * 8u + sg;
++        const bool is_b = row >= uint(NA);
++        const uint r_loc = is_b ? (row - uint(NA)) : row;
++        const device bfloat16_t* wr = (is_b ? wb : wa) + size_t(r_loc) * uint(K);
++        float acc[NB];
++        #pragma unroll
++        for (int b = 0; b < NB; ++b) acc[b] = 0.0f;
++        for (uint k = lane * 4u; k < uint(K); k += 128u) {
++            const float4 w0 = float4(*(const device packed_bfloat4*)(wr + k));
++            #pragma unroll
++            for (int b = 0; b < NB; ++b) {
++                if (FULL || b < nb) {
++                    const float4 x0 = float4(*(const device packed_bfloat4*)(x + size_t(b0 + b) * uint(K) + k));
++                    acc[b] += w0.x * x0.x;
++                    acc[b] += w0.y * x0.y;
++                    acc[b] += w0.z * x0.z;
++                    acc[b] += w0.w * x0.w;
++                }
 +            }
 +        }
++        #pragma unroll
++        for (int b = 0; b < NB; ++b) {
++            if (FULL || b < nb) {
++                const float s = mlx_simd_reduce32(acc[b]);
++                if (lane == 0u) {
++                    const size_t brow = size_t(b0 + b);
++                    if (!is_b) {
++                        if (OUT_A_BF16) ya_bf[brow * uint(NA) + r_loc] = bfloat16_t(s);
++                        else ya_f32[brow * uint(NA) + r_loc] = s;
++                    } else {
++                        yb[brow * uint(NB_ROWS) + r_loc] = s;
++                    }
++                }
++            }
++        }
++        return;
++    }
++    const uint r_loc = tg - N_COMP_TGS;
++    if (r_loc >= uint(NC_ROWS)) return;
++    threadgroup float red[8][NB];
++    const device bfloat16_t* wr = wc + size_t(r_loc) * uint(K);
++    float acc[NB];
++    #pragma unroll
++    for (int b = 0; b < NB; ++b) acc[b] = 0.0f;
++    for (uint k = tid * 4u; k < uint(K); k += 1024u) {
++        const float4 w0 = float4(*(const device packed_bfloat4*)(wr + k));
++        #pragma unroll
++        for (int b = 0; b < NB; ++b) {
++            if (FULL || b < nb) {
++                const float4 x0 = float4(*(const device packed_bfloat4*)(x + size_t(b0 + b) * uint(K) + k));
++                acc[b] += w0.x * x0.x;
++                acc[b] += w0.y * x0.y;
++                acc[b] += w0.z * x0.z;
++                acc[b] += w0.w * x0.w;
++            }
++        }
++    }
++    #pragma unroll
++    for (int b = 0; b < NB; ++b) {
++        if (FULL || b < nb) {
++            const float s = mlx_simd_reduce32(acc[b]);
++            if (lane == 0u) red[sg][b] = s;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0u && int(lane) < nb) {
++        float tot = 0.0f;
++        #pragma unroll
++        for (uint s = 0u; s < 8u; ++s) tot += red[s][lane];
++        yc[size_t(b0 + int(lane)) * uint(NC_ROWS) + r_loc] = float(bfloat16_t(tot)) * wscale_arr[0];
 +    }
 +"""
 +
 +# Fused BF16-weight multi-row idx.weights_proj [NC_ROWS, K] for downstream indexer layers
-+# (KS=4 K-split over K % 1024 == 0, runtime nbp, R = 1..16, 100% R-invariant).
++# (BN=256, TN=4 strided + simd_shuffle_down + linear red[0..7]: 0-bit identical to MLX 0.32.2 mv).
 +_IDX_WPROJ_NB = r"""
-+    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
 +    const uint r = threadgroup_position_in_grid.x;
 +    if (r >= uint(NC_ROWS)) return;
-+    const int nb = nbp[0];
-+    threadgroup float red[4][16];
++    const uint chunk = threadgroup_position_in_grid.y;
++    const int nb_tot = nbp[0];
++    const int b0 = int(chunk * uint(NB));
++    const int nb = FULL ? NB : min(NB, nb_tot - b0);
++    if (nb <= 0) return;
++    threadgroup float red[8][NB];
 +    const device bfloat16_t* wr = wc + size_t(r) * uint(K);
-+    float acc[16];
-+    for (int b = 0; b < nb; ++b) acc[b] = 0.0f;
-+    constexpr uint K_PER_SG = uint(K) / 4u;
-+    const uint k_beg = sg * K_PER_SG + lane * 8u;
-+    const uint k_end = (sg + 1u) * K_PER_SG;
-+    for (uint k = k_beg; k < k_end; k += 256u) {
++    float acc[NB];
++    #pragma unroll
++    for (int b = 0; b < NB; ++b) acc[b] = 0.0f;
++    for (uint k = tid * 4u; k < uint(K); k += 1024u) {
 +        const float4 w0 = float4(*(const device packed_bfloat4*)(wr + k));
-+        const float4 w1 = float4(*(const device packed_bfloat4*)(wr + k + 4u));
-+        for (int b = 0; b < nb; ++b) {
-+            const device bfloat16_t* xb = x + size_t(b) * uint(K) + k;
-+            const float4 x0 = float4(*(const device packed_bfloat4*)(xb));
-+            const float4 x1 = float4(*(const device packed_bfloat4*)(xb + 4u));
-+            acc[b] += dot(w0, x0) + dot(w1, x1);
++        #pragma unroll
++        for (int b = 0; b < NB; ++b) {
++            if (FULL || b < nb) {
++                const float4 x0 = float4(*(const device packed_bfloat4*)(x + size_t(b0 + b) * uint(K) + k));
++                acc[b] += w0.x * x0.x;
++                acc[b] += w0.y * x0.y;
++                acc[b] += w0.z * x0.z;
++                acc[b] += w0.w * x0.w;
++            }
 +        }
 +    }
-+    for (int b = 0; b < nb; ++b) {
-+        const float s = simd_sum(acc[b]);
-+        if (lane == 0u) red[sg][b] = s;
++    #pragma unroll
++    for (int b = 0; b < NB; ++b) {
++        if (FULL || b < nb) {
++            const float s = mlx_simd_reduce32(acc[b]);
++            if (lane == 0u) red[sg][b] = s;
++        }
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
 +    if (sg == 0u && int(lane) < nb) {
-+        const float tot = (red[0][lane] + red[1][lane]) + (red[2][lane] + red[3][lane]);
-+        yc[size_t(lane) * uint(NC_ROWS) + r] = float(bfloat16_t(tot)) * wscale_arr[0];
++        float tot = 0.0f;
++        #pragma unroll
++        for (uint s = 0u; s < 8u; ++s) tot += red[s][lane];
++        yc[size_t(b0 + int(lane)) * uint(NC_ROWS) + r] = float(bfloat16_t(tot)) * wscale_arr[0];
 +    }
 +"""
 +
-+# Fused MXFP8 idx.wq_b (fp8_mma8<K, 2>) + compressed RoPE + 32-group FP4 E2M1 act_quant.
-+# Reuses already-quantized qrq from attn_mid_nb; handles R = 1..16 via grid.y = ceil(R / 8).
++# Fused FP8 input quant (once per TG into threadgroup memory) + exact mxfp8_gemv_each (v41_qdot8) +
++# compressed RoPE (contract off) + 32-group FP4 E2M1 act_quant. Reads weights ONCE per <=8 tokens;
++# 0-bit identical to v28 (quantize_activation + mxfp8_gemv_each + rope_activation(quantize='fp4')).
 +_IDX_WQB_ROPE_FP4 = r"""
-+    threadgroup float red[4][2 * 64], tl[4][64], yb[8][32];
++    threadgroup bfloat16_t xq_all[NB][K];
++    threadgroup float yb[NB][32];
 +    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
-+    const uint t = sg / 2u, ks = sg % 2u;
 +    const uint base_row = threadgroup_position_in_grid.x * 32u;
 +    const uint chunk = threadgroup_position_in_grid.y;
 +    const int nb_tot = nbp[0];
-+    const int b0 = int(chunk * 8u);
-+    const int nb = min(8, nb_tot - b0);
++    const int b0 = int(chunk * uint(NB));
++    const int nb = FULL ? NB : min(NB, nb_tot - b0);
 +    if (nb <= 0) return;
-+    fp8_mma8<K, 2>(w, sc, base_row + t * 8u, x + size_t(b0) * uint(K), uint(K), lane, ks, nb, red[t], tl[t]);
-+    if (ks == 0u) {
-+        for (uint idx = lane; idx < uint(8 * nb); idx += 32u) {
-+            const uint r = idx % 8u, b = idx / 8u;
-+            yb[b][t * 8u + r] = float(bfloat16_t(tl[t][r * 8u + b]));
++    constexpr uint G = uint(K) / 32u;
++    if (int(sg) < nb) {
++        const device bfloat16_t* xb0 = x + size_t(b0 + int(sg)) * uint(K) + lane * 8u;
++        for (uint k = 0u; k < uint(K); k += 256u) {
++            const float4 x0 = float4(*(const device packed_bfloat4*)(xb0 + k));
++            const float4 x1 = float4(*(const device packed_bfloat4*)(xb0 + k + 4u));
++            float xt[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
++            fp8_quant_lane8_exact(xt);
++            *(threadgroup packed_bfloat4*)(&xq_all[sg][k + lane * 8u]) = packed_bfloat4(
++                bfloat16_t(xt[0]), bfloat16_t(xt[1]), bfloat16_t(xt[2]), bfloat16_t(xt[3]));
++            *(threadgroup packed_bfloat4*)(&xq_all[sg][k + lane * 8u + 4u]) = packed_bfloat4(
++                bfloat16_t(xt[4]), bfloat16_t(xt[5]), bfloat16_t(xt[6]), bfloat16_t(xt[7]));
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint r_sub = 0u; r_sub < 4u; ++r_sub) {
++        const uint r_loc = sg * 4u + r_sub;
++        const uint out_row = base_row + r_loc;
++        const device uchar* ws = reinterpret_cast<const device uchar*>(w) + size_t(out_row) * uint(K) + lane * 8u;
++        const device uchar* sl = sc + size_t(out_row) * G + (lane >> 2);
++        float acc[NB];
++        #pragma unroll
++        for (int b = 0; b < NB; ++b) acc[b] = 0.0f;
++        for (uint k = 0u; k < uint(K); k += 256u) {
++            const float s = v41_ci_e8m0(sl[0]);
++            const uint2 wraw = *(const device uint2*)ws;
++            float wv[8];
++            wv[0] = v41_ci_fp8_e4m3(uchar(wraw.x));
++            wv[1] = v41_ci_fp8_e4m3(uchar(wraw.x >> 8));
++            wv[2] = v41_ci_fp8_e4m3(uchar(wraw.x >> 16));
++            wv[3] = v41_ci_fp8_e4m3(uchar(wraw.x >> 24));
++            wv[4] = v41_ci_fp8_e4m3(uchar(wraw.y));
++            wv[5] = v41_ci_fp8_e4m3(uchar(wraw.y >> 8));
++            wv[6] = v41_ci_fp8_e4m3(uchar(wraw.y >> 16));
++            wv[7] = v41_ci_fp8_e4m3(uchar(wraw.y >> 24));
++            #pragma unroll
++            for (int b = 0; b < NB; ++b) {
++                if (FULL || b < nb) {
++                    const float4 x0 = float4(*(threadgroup packed_bfloat4*)(&xq_all[b][k + lane * 8u]));
++                    const float4 x1 = float4(*(threadgroup packed_bfloat4*)(&xq_all[b][k + lane * 8u + 4u]));
++                    const float xt[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
++                    acc[b] += v41_ci_qdot8_wv(wv, xt, s);
++                }
++            }
++            ws += 256u;
++            sl += 8u;
++        }
++        #pragma unroll
++        for (int b = 0; b < NB; ++b) {
++            if (FULL || b < nb) {
++                const float r = simd_sum(acc[b]);
++                if (lane == 0u) yb[b][r_loc] = float(bfloat16_t(r));
++            }
 +        }
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -155,26 +325,24 @@
 +            const float sn = sinv[brow * (uint(RD) / 2u) + p];
 +            const float a = (lane & 1u) ? partner : v;
 +            const float c = (lane & 1u) ? v : partner;
-+            v = float(bfloat16_t((lane & 1u) ? (a * sn + c * cs) : (a * cs - c * sn)));
++            v = rope_bf16_nocontract(a, c, cs, sn, (lane & 1u) != 0u);
 +        }
 +        const float qv = fp4_act_quant_lane(v);
 +        y[brow * uint(N) + base_row + lane] = bfloat16_t(qv);
 +    }
 +"""
 +
-+# Fused pool(ratio=1/2) + comp.norm + parallel (role=0: comp_kv RoPE+FP4 gs=16 E4M3 pack,
-+# role=1: idx.wk + k_norm + RoPE + FP4 gs=32 UE8M0 pack). Threadgroup = HD threads (HD % 128 == 0).
++# Fused pool(ratio=1/2) + exact MLX comp.norm + parallel (role=0: comp_kv RoPE+FP4 gs=16 E4M3 pack,
++# role=1: exact MLX idx.wk + k_norm + RoPE + FP4 gs=32 UE8M0 pack). Threadgroup = HD threads.
 +_COMP_POOL_PACK_BOTH = r"""
 +    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
 +    const uint role = threadgroup_position_in_grid.x;
 +    const uint m = threadgroup_position_in_grid.y;
 +    constexpr uint N_SG = uint(HD) / 32u;
-+    constexpr uint IK_SG = uint(IKD) / 32u;
-+    constexpr uint ELEMS = uint(HD) / 32u;
 +    auto cs_m = cosv + size_t(m) * (uint(RD) / 2u);
 +    auto sn_m = sinv + size_t(m) * (uint(RD) / 2u);
 +
-+    threadgroup float sq_c[32];
++    threadgroup float sq_c[1];
 +    threadgroup float lat_s[HD];
 +    float x_pre;
 +    if (RATIO == 1) {
@@ -182,24 +350,26 @@
 +    } else {
 +        const size_t r0 = size_t(2u * m) * uint(HD) + tid;
 +        const size_t r1 = size_t(2u * m + 1u) * uint(HD) + tid;
-+        const float k0 = kv_f32[r0], k1 = kv_f32[r1];
-+        const float g0 = gate_f32[r0], g1 = gate_f32[r1];
-+        const float gm = max(g0, g1);
-+        const float e0 = exp(g0 - gm), e1 = exp(g1 - gm);
-+        const float inv_s = 1.0f / (e0 + e1);
-+        x_pre = float(bfloat16_t(k0 * (e0 * inv_s) + k1 * (e1 * inv_s)));
++        x_pre = ratio2_softmax_pool_bf16(kv_f32[r0], kv_f32[r1], gate_f32[r0], gate_f32[r1]);
 +    }
-+    const float s_sg = simd_sum(x_pre * x_pre);
-+    if (lane == 0u) sq_c[sg] = s_sg;
++    lat_s[tid] = x_pre;
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
++    // Exact MLX row_reduce (32 lanes x 4 contiguous strided, simd_sum): 0-bit match to language.norm!
 +    if (sg == 0u) {
-+        float t = (lane < N_SG) ? sq_c[lane] : 0.0f;
-+        t = simd_sum(t);
-+        if (lane == 0u) sq_c[0] = t;
++        float s = 0.0f;
++        for (uint base = lane * 4u; base < uint(HD); base += 128u) {
++            #pragma unroll
++            for (uint j = 0u; j < 4u; ++j) {
++                const float v = lat_s[base + j];
++                s += v * v;
++            }
++        }
++        s = simd_sum(s);
++        if (lane == 0u) sq_c[0] = s;
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
-+    const float inv_c = rsqrt_mean_eps(sq_c[0], float(HD), eps[0]);
-+    const float lat_v = float(bfloat16_t(float(cnw[tid]) * (x_pre * inv_c)));
++    const float inv_c = rsqrt(sq_c[0] / float(HD) + eps[0]);
++    const float lat_v = float(bfloat16_t((x_pre * inv_c) * float(cnw[tid])));
 +
 +    if (role == 0u) {
 +        float v = lat_v;
@@ -209,7 +379,7 @@
 +            const float cs = cs_m[p], sn = sn_m[p];
 +            const float a = (lane & 1u) ? partner : v;
 +            const float b = (lane & 1u) ? v : partner;
-+            v = float(bfloat16_t((lane & 1u) ? (a * sn + b * cs) : (a * cs - b * sn)));
++            v = rope_bf16_nocontract(a, b, cs, sn, (lane & 1u) != 0u);
 +        }
 +        float amax = abs(v);
 +        amax = max(amax, simd_shuffle_xor(amax, 8u));
@@ -230,41 +400,46 @@
 +    }
 +
 +    threadgroup float k_vec[IKD];
-+    threadgroup float sq_red[32];
 +    lat_s[tid] = lat_v;
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
++    // Exact MLX 0.32.2 mv (BN=32, TN=4 strided, scalar acc += w*x, simd_shuffle_down) for idx.wk!
 +    for (uint r = sg; r < uint(IKD); r += N_SG) {
-+        const device bfloat16_t* wr = wk + size_t(r) * uint(HD) + lane * ELEMS;
++        const device bfloat16_t* wr = wk + size_t(r) * uint(HD);
 +        float acc = 0.0f;
-+        #pragma unroll
-+        for (uint j = 0; j < ELEMS / 4u; ++j) {
-+            const float4 wf = float4(*(const device packed_bfloat4*)(wr + j * 4u));
-+            const uint xoff = lane * ELEMS + j * 4u;
-+            const float4 xf = float4(lat_s[xoff + 0u], lat_s[xoff + 1u], lat_s[xoff + 2u], lat_s[xoff + 3u]);
-+            acc += dot(wf, xf);
++        for (uint k = lane * 4u; k < uint(HD); k += 128u) {
++            const float4 wf = float4(*(const device packed_bfloat4*)(wr + k));
++            acc += wf.x * lat_s[k + 0u];
++            acc += wf.y * lat_s[k + 1u];
++            acc += wf.z * lat_s[k + 2u];
++            acc += wf.w * lat_s[k + 3u];
 +        }
-+        const float s = simd_sum(acc);
++        const float s = mlx_simd_reduce32(acc);
 +        if (lane == 0u) k_vec[r] = float(bfloat16_t(s));
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
-+    if (tid < uint(IKD)) {
-+        const float v0 = k_vec[tid];
-+        const float s = simd_sum(v0 * v0);
-+        if (lane == 0u) sq_red[sg] = s;
++    if (sg == 0u) {
++        float s = 0.0f;
++        for (uint base = lane * 4u; base < uint(IKD); base += 128u) {
++            #pragma unroll
++            for (uint j = 0u; j < 4u; ++j) {
++                const float v = k_vec[base + j];
++                s += v * v;
++            }
++        }
++        s = simd_sum(s);
++        if (lane == 0u) sq_c[0] = s;
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
 +    if (tid < uint(IKD)) {
-+        float sumsq = 0.0f;
-+        for (uint s = 0; s < IK_SG; ++s) sumsq += sq_red[s];
-+        const float inv = rsqrt_mean_eps(sumsq, float(IKD), eps[0]);
-+        float v = float(bfloat16_t(float(knw[tid]) * (k_vec[tid] * inv)));
++        const float inv = rsqrt(sq_c[0] / float(IKD) + eps[0]);
++        float v = float(bfloat16_t((k_vec[tid] * inv) * float(knw[tid])));
 +        if (tid >= uint(IKD - RD)) {
 +            const float partner = simd_shuffle_xor(v, 1u);
 +            const uint p = (tid - uint(IKD - RD)) / 2u;
 +            const float cs = cs_m[p], sn = sn_m[p];
 +            const float a = (lane & 1u) ? partner : v;
 +            const float b = (lane & 1u) ? v : partner;
-+            v = float(bfloat16_t((lane & 1u) ? (a * sn + b * cs) : (a * cs - b * sn)));
++            v = rope_bf16_nocontract(a, b, cs, sn, (lane & 1u) != 0u);
 +        }
 +        float amax = max(simd_max(abs(v)), as_type<float>(uint(MIN_BITS_IK)));
 +        const uint pb = as_type<uint>(amax / 6.0f);
@@ -280,12 +455,10 @@
 +        if (lane == 0u) index_k[size_t(m) * WIDTH_IK + BYTES_IK + tid / 32u] = sb;
 +    }
 +"""
-+
-+
+ 
+ 
  @cache
- def kernel(name, formats=()):
-     """The decode kernel ``name``; kernels that read attention projections take their
-@@ -1009,6 +1286,26 @@
+@@ -1009,6 +1460,26 @@
              ["oq_all"],
              _O_MERGE_FLASH_B,
          ),
@@ -312,7 +485,7 @@
      }
      batched = name.endswith("_b") and name[:-2] in _BATCHED_STRIDES
      base = name[:-2] if batched else name
-@@ -1020,7 +1317,7 @@
+@@ -1020,7 +1491,7 @@
          inputs = [n + "_all" if n in strides else n for n in inputs]
          outputs = [n + "_all" if n in strides else n for n in outputs]
          source = prelude + source
@@ -331,7 +504,7 @@
  from .gemv import mxfp8_gemv_each
  from .kernels import (
      csa2_ball_prune_enabled,
-@@ -296,21 +297,333 @@
+@@ -296,21 +297,355 @@
          output_shapes=[(h * d,)], output_dtypes=[mx.float32])[0]
  
  
@@ -347,7 +520,9 @@
 +
 +
 +def _comp_triple_ok(att, c, kv_source, index_source):
-+    if mx.default_device() != mx.gpu or not kv_source or c.dim % 256 != 0:
++    if mx.default_device() != mx.gpu or not kv_source or c.dim % 1024 != 0:
++        return False
++    if c.head_dim < 128 or c.head_dim % 8 != 0:
 +        return False
 +    ratio = c.compress_ratios[att._layer]
 +    if ratio not in (1, 2) or not hasattr(att, "compressor"):
@@ -358,6 +533,8 @@
 +    if ratio == 2 and (not _bf16_linear_ok(comp.wgate) or comp.wgate.weight.shape != (c.head_dim, c.dim)):
 +        return False
 +    if index_source:
++        if not (1 <= c.index_n_heads <= 64):
++            return False
 +        if not hasattr(att, "indexer") or not _bf16_linear_ok(att.indexer.weights_proj):
 +            return False
 +        if att.indexer.weights_proj.weight.shape != (c.index_n_heads, c.dim):
@@ -368,6 +545,7 @@
 +def _idx_wproj_ok(idx, c):
 +    return (
 +        mx.default_device() == mx.gpu
++        and 1 <= c.index_n_heads <= 64
 +        and c.dim % 1024 == 0
 +        and _bf16_linear_ok(idx.weights_proj)
 +        and idx.weights_proj.weight.shape == (c.index_n_heads, c.dim)
@@ -380,12 +558,21 @@
 +        and isinstance(idx.wq_b, QuantizedProjection)
 +        and getattr(idx.wq_b, "quantize_input", False)
 +        and DM.weight_format(idx.wq_b) == DM.MXFP8
-+        and c.q_lora_rank % 64 == 0
++        and 256 <= c.q_lora_rank <= 1536
++        and c.q_lora_rank % 256 == 0
 +        and c.index_head_dim % 32 == 0
 +        and (c.index_n_heads * c.index_head_dim) % 32 == 0
 +        and c.rope_head_dim % 2 == 0
 +        and c.rope_head_dim <= c.index_head_dim
 +    )
++
++
++def _ci_chunk_spec(r_n: int) -> tuple[int, int, bool]:
++    if r_n <= 8:
++        return r_n, 1, True
++    chunks = (r_n + 7) // 8
++    nb_tpl = (r_n + chunks - 1) // chunks
++    return nb_tpl, chunks, (r_n == nb_tpl * chunks)
 +
 +
 +def _pool_pack_ok(att, c):
@@ -404,7 +591,8 @@
 +    return (
 +        128 <= c.head_dim <= 1024
 +        and c.head_dim % 128 == 0
-+        and c.index_head_dim % 32 == 0
++        and c.index_head_dim >= 128
++        and c.index_head_dim % 128 == 0
 +        and c.index_head_dim <= c.head_dim
 +        and c.rope_head_dim % 2 == 0
 +        and c.rope_head_dim <= c.index_head_dim
@@ -424,12 +612,16 @@
 +    wscale = c.index_head_dim**-0.5 * c.index_n_heads**-0.5
 +    wb = comp.wgate.weight if nb_rows else _dummy(mx.bfloat16)
 +    wc = idx.weights_proj.weight if nc_rows else _dummy(mx.bfloat16)
-+    total = na + nb_rows + nc_rows
++    n_tgs = (na + nb_rows) // 8 + nc_rows
++    nb_tpl, chunks, full = _ci_chunk_spec(r_n)
 +    ya_f32, ya_bf, yb, yc = DL.kernel("comp_triple_nb")(
 +        inputs=[x2d, comp.wkv.weight, wb, wc, _const((wscale,) * 8, mx.float32), _const((r_n,) * 8, mx.int32)],
-+        template=[("NA", na), ("NB_ROWS", nb_rows), ("NC_ROWS", nc_rows), ("K", c.dim), ("OUT_A_BF16", out_a_bf16)],
-+        grid=(((total + 1) // 2) * 64, 1, 1),
-+        threadgroup=(64, 1, 1),
++        template=[
++            ("NA", na), ("NB_ROWS", nb_rows), ("NC_ROWS", nc_rows),
++            ("K", c.dim), ("OUT_A_BF16", out_a_bf16), ("NB", nb_tpl), ("FULL", full),
++        ],
++        grid=(n_tgs * 256, chunks, 1),
++        threadgroup=(256, 1, 1),
 +        output_shapes=[
 +            (1 if out_a_bf16 else r_n * na,),
 +            (r_n * na if out_a_bf16 else 1,),
@@ -448,24 +640,28 @@
 +    r_n = int(x2d.shape[0])
 +    nc_rows = c.index_n_heads
 +    wscale = c.index_head_dim**-0.5 * c.index_n_heads**-0.5
++    nb_tpl, chunks, full = _ci_chunk_spec(r_n)
 +    yc = DL.kernel("idx_wproj_nb")(
 +        inputs=[x2d, idx.weights_proj.weight, _const((wscale,) * 8, mx.float32), _const((r_n,) * 8, mx.int32)],
-+        template=[("NC_ROWS", nc_rows), ("K", c.dim)],
-+        grid=(nc_rows * 128, 1, 1),
-+        threadgroup=(128, 1, 1),
++        template=[("NC_ROWS", nc_rows), ("K", c.dim), ("NB", nb_tpl), ("FULL", full)],
++        grid=(nc_rows * 256, chunks, 1),
++        threadgroup=(256, 1, 1),
 +        output_shapes=[(r_n * nc_rows,)],
 +        output_dtypes=[mx.float32],
 +    )[0]
 +    return yc.reshape(1, r_n, nc_rows)
 +
 +
-+def _fused_idx_wqb_rope_fp4(qrq2d, idx, cos2d, sin2d, c):
-+    r_n = int(qrq2d.shape[0])
++def _fused_idx_wqb_rope_fp4(qr2d, idx, cos2d, sin2d, c):
++    r_n = int(qr2d.shape[0])
 +    n = c.index_n_heads * c.index_head_dim
-+    chunks = (r_n + 7) // 8
++    nb_tpl, chunks, full = _ci_chunk_spec(r_n)
 +    y = DL.kernel("idx_wqb_rope_fp4")(
-+        inputs=[qrq2d, idx.wq_b.weight, idx.wq_b.scales, cos2d, sin2d, _const((r_n,) * 8, mx.int32)],
-+        template=[("N", n), ("K", c.q_lora_rank), ("HD", c.index_head_dim), ("RD", c.rope_head_dim)],
++        inputs=[qr2d, idx.wq_b.weight, idx.wq_b.scales, cos2d, sin2d, _const((r_n,) * 8, mx.int32)],
++        template=[
++            ("N", n), ("K", c.q_lora_rank), ("HD", c.index_head_dim), ("RD", c.rope_head_dim),
++            ("NB", nb_tpl), ("FULL", full),
++        ],
 +        grid=((n // 32) * 256, chunks, 1),
 +        threadgroup=(256, 1, 1),
 +        output_shapes=[(r_n * n,)],
@@ -643,8 +839,7 @@
 +                        cs_pair = _cos_sin(c, True, start)
 +                        shared[cs_key] = cs_pair
 +                    cos, sin = cs_pair
-+                qrq_in = qrq.reshape(1, -1) if qrq is not None else quantize_activation(qr.reshape(1, -1))
-+                q = _fused_idx_wqb_rope_fp4(qrq_in, idx, cos.reshape(1, -1), sin.reshape(1, -1), c)
++                q = _fused_idx_wqb_rope_fp4(qr.reshape(1, -1), idx, cos.reshape(1, -1), sin.reshape(1, -1), c)
 +            else:
 +                from .language import rope
 +
@@ -668,7 +863,7 @@
          shared["idx"] = att.indexer(x3, qr.reshape(1, 1, -1), latent, cache, shared, start, ratio)
      if latent is not None:
          from .language import rope
-@@ -449,7 +762,7 @@
+@@ -449,7 +784,7 @@
      return _index_select(scores, c.index_topk, candidates)
  
  
@@ -677,7 +872,7 @@
      """compress_index for the R tokens of a verify block at once (x: [R, dim], qr:
      [R, q_lora]; requires block_index_ok), with the cache updates and per-token indices of R
      compress_index calls. Returns per token (the block's compressed rows, its indices)."""
-@@ -461,6 +774,106 @@
+@@ -461,6 +796,105 @@
      if not (kv_source or index_source):
          return shared["block_parts"]
      r_n = x.shape[0]
@@ -767,8 +962,7 @@
 +            if _idx_wqb_rope_ok(idx, c):
 +                if cos is None or sin is None:
 +                    cos, sin = _cos_sin_nb(c, True, range(start, start + r_n))
-+                qrq_in = qrq if qrq is not None else quantize_activation(qr)
-+                q = _fused_idx_wqb_rope_fp4(qrq_in, idx, cos, sin, c)
++                q = _fused_idx_wqb_rope_fp4(qr, idx, cos, sin, c)
 +            else:
 +                q = _rows(idx.wq_b, qr.reshape(1, r_n, -1)).reshape(
 +                    1, r_n, c.index_n_heads, c.index_head_dim
@@ -784,7 +978,7 @@
      x3 = x.reshape(1, r_n, -1)
      latent = None
      if kv_source:
-@@ -652,6 +1065,16 @@
+@@ -652,6 +1086,16 @@
          if verify_state is not None:
              verify_state["tree_ik_new"] = ik_new
          shared["tree_index_k"] = cache[3] = previous
@@ -801,7 +995,7 @@
      ik_all = shared["tree_index_k"]
      n_all = int(ik_all.shape[1])
  
-@@ -690,11 +1113,22 @@
+@@ -690,11 +1134,21 @@
                  ci_list.append(mx.array(row, mx.int32)[None, None])
              return ci_list
  
@@ -814,8 +1008,7 @@
 +        if allow_fused_q and 1 <= r_n <= MAX_BATCH and qr.dtype == mx.bfloat16 and _idx_wqb_rope_ok(idx, c):
 +            if cos is None or sin is None:
 +                cos, sin = _cos_sin_nb(c, True, tree["positions"])
-+            qrq_in = qrq if qrq is not None else quantize_activation(qr[0])
-+            q = _fused_idx_wqb_rope_fp4(qrq_in, idx, cos, sin, c)
++            q = _fused_idx_wqb_rope_fp4(qr[0], idx, cos, sin, c)
 +        else:
 +            q = _rows(idx.wq_b, qr).reshape(1, r_n, c.index_n_heads, c.index_head_dim)
 +            q = rope(q, tree["positions_arr"], c, True, quantize="fp4")
@@ -829,7 +1022,7 @@
  
      if not 0 <= c.candidate_source_layer < layer:
          is_cand_src = layer == c.candidate_source_layer
-@@ -807,7 +1241,7 @@
+@@ -807,7 +1261,7 @@
      return _index_select(scores, c.index_topk, remapped)
  
  
@@ -838,12 +1031,11 @@
      """Branch-exact compress_index for all R tree nodes."""
      from .language import rope
  
-@@ -818,8 +1252,88 @@
+@@ -818,8 +1272,88 @@
          return shared["tree_parts"]
      r_n = x.shape[0]
      x3 = x.reshape(1, r_n, -1)
--    latent, pair_positions = None, []
-     n_old = start // ratio
++    n_old = start // ratio
 +    if (
 +        1 <= r_n <= MAX_BATCH
 +        and getattr(cache, "_ds41_resume_guard", None) is None
@@ -924,11 +1116,12 @@
 +        else:
 +            shared["tree_parts"] = [(kv, idx[:, j : j + 1]) for j in range(r_n)]
 +        return shared["tree_parts"]
-+    latent, pair_positions = None, []
+     latent, pair_positions = None, []
+-    n_old = start // ratio
      if kv_source:
          latent, pair_positions = _compress_tree(att.compressor, x3, cache, start, tree)
          if cache[2] is None:
-@@ -848,7 +1362,7 @@
+@@ -848,7 +1382,7 @@
      return shared["tree_parts"]
  
  
@@ -937,7 +1130,7 @@
      """One request's attention after its projections: window KV update, compressor, indexer,
      sparse attention and o epilogue. x: [dim] bf16, qr: [q_lora] bf16, q: [H*D] bf16 (RoPE'd),
      packed: the new window row. Returns act_quant(o) [H*D] fp32 (the wo_a input)."""
-@@ -858,7 +1372,7 @@
+@@ -858,7 +1392,7 @@
      kv = mx.concatenate([old[:, :old_len], new], 1) if old_len else new
      cache[1] = kv[:, -c.window_size:]
      idx = _window_idx(c.window_size, start, old_len)
@@ -946,7 +1139,7 @@
      return split_attention(q.reshape(-1), kv, pooled, idx, ci, att.attn_sink, cos, sin, c)
  
  
-@@ -874,7 +1388,7 @@
+@@ -874,7 +1408,7 @@
      cos, sin = cs_pair
      qr, qrq, packed = attn_mid(att, qa, kv_in, cos, sin, c)
      q = wqb_rope(att, qrq, cos, sin, c, tiles)
@@ -955,7 +1148,7 @@
      yq = woa(att, oq, c, tiles)
      return gemv_fp8(yq, att.wo_b, tiles=tiles)[0]
  
-@@ -1068,7 +1582,7 @@
+@@ -1068,7 +1602,7 @@
      return a
  
  
@@ -964,7 +1157,7 @@
      """Attention for B requests whose windows are full (start >= window_size): one window
      shift for the batch, per-request compressor / indexer, then the split attention with a
      request grid axis. Each request's keys, their order and the arithmetic are those of
-@@ -1086,8 +1600,16 @@
+@@ -1086,8 +1620,16 @@
      parts = None
      if c.compress_ratios[att._layer]:
          xs, qrs = mx.split(x, b_n), mx.split(qr, b_n)
@@ -983,7 +1176,7 @@
      return window_attention_bq(att, q, win, parts, shareds[0], cos, sin, c)
  
  
-@@ -1212,12 +1734,13 @@
+@@ -1212,12 +1754,13 @@
      cos, sin = _cos_sin_nb(c, bool(ratio), starts)
      qr, qrq, packed = attn_mid_nb(att, qa, kv_in, cos, sin, c)
      q = wqb_rope_nb(att, qrq, cos, sin, c, DM.use_mma(b_n))
@@ -1000,7 +1193,7 @@
                               for r in range(b_n)])
      tiles = DM.use_mma(b_n) or getattr(blk, "_omlx_verify_exact", False)
      yq = woa_nb(att, oq, c, tiles)
-@@ -1288,7 +1811,7 @@
+@@ -1288,7 +1831,7 @@
          if old_len != w:
              raise ValueError("Tree verify requires a full sliding window")
          old_w = old[:, :w]
@@ -1009,7 +1202,7 @@
          pooling = False
          if _flash_blk_ok(c):
              oq = window_attention_bq(
-@@ -1310,12 +1833,13 @@
+@@ -1310,12 +1853,13 @@
          parts = None
          if ratio and block_index_ok(c, start):
              # Records the compressor's verify state itself.
@@ -1025,7 +1218,7 @@
                  if pooling:
                      # Compressor.__call__ recorded (pending rows + this token's projection).
                      kv, gate = state["compressor"]
-@@ -1328,7 +1852,8 @@
+@@ -1328,7 +1872,8 @@
      else:
          oq = []
          for j in range(r_n):
@@ -1035,7 +1228,7 @@
              if pooling:
                  kv, gate = state["compressor"]
                  pending.append((kv[:, -1:], gate[:, -1:]))
-@@ -1397,21 +1922,53 @@
+@@ -1397,21 +1942,53 @@
          index_source = bool(ratio) and layer in c.index_source_layers
          all_block_ok = bool(ratio) and all(block_index_ok(c, s) for s in starts)
          comp_kv_all = comp_gate_all = idx_q_all = idx_w_all = None
@@ -1045,13 +1238,6 @@
 -            if kv_source:
 -                if ratio == 1:
 -                    comp_kv_all = _rows(att.compressor.wkv, x[None])
--                else:
--                    x32_all = x[None].astype(mx.float32)
--                    comp_kv_all = _rows(att.compressor.wkv, x32_all)
--                    comp_gate_all = _rows(att.compressor.wgate, x32_all)
--            if index_source:
--                idx_q_all = _rows(att.indexer.wq_b, qr[None]).reshape(
--                    1, r_tot, c.index_n_heads, c.index_head_dim
 +            no_guard = all(getattr(cb, "_ds41_resume_guard", None) is None for cb in caches)
 +            use_fused_pool = (
 +                no_guard
@@ -1073,10 +1259,7 @@
 +            if use_fused_triple:
 +                comp_kv_all, comp_gate_all, idx_w_all = _fused_comp_triple(
 +                    x, att.compressor, att.indexer if index_source else None, c, ratio, index_source
-                 )
--                idx_w_all = _rows(att.indexer.weights_proj, x[None]).astype(mx.float32) * (
--                    c.index_head_dim**-0.5 * c.index_n_heads**-0.5
--                )
++                )
 +            else:
 +                if kv_source:
 +                    if ratio == 1:
@@ -1094,15 +1277,25 @@
 +                        )
 +            if index_source:
 +                if use_fused_wqb:
-+                    idx_q_all = _fused_idx_wqb_rope_fp4(qrq, att.indexer, cos, sin, c)
-+                else:
++                    idx_q_all = _fused_idx_wqb_rope_fp4(qr, att.indexer, cos, sin, c)
+                 else:
+-                    x32_all = x[None].astype(mx.float32)
+-                    comp_kv_all = _rows(att.compressor.wkv, x32_all)
+-                    comp_gate_all = _rows(att.compressor.wgate, x32_all)
+-            if index_source:
+-                idx_q_all = _rows(att.indexer.wq_b, qr[None]).reshape(
+-                    1, r_tot, c.index_n_heads, c.index_head_dim
+-                )
+-                idx_w_all = _rows(att.indexer.weights_proj, x[None]).astype(mx.float32) * (
+-                    c.index_head_dim**-0.5 * c.index_n_heads**-0.5
+-                )
 +                    idx_q_all = _rows(att.indexer.wq_b, qr[None]).reshape(
 +                        1, r_tot, c.index_n_heads, c.index_head_dim
 +                    )
          row_off = 0
          for b in range(b_cnt):
              r_b = int(row_counts[b])
-@@ -1436,7 +1993,67 @@
+@@ -1436,7 +2013,67 @@
                          from .language import rope as _rope
  
                          latent_b = None
@@ -1171,7 +1364,7 @@
                              kv_b = comp_kv_all[:, row_off : row_off + r_b]
                              if ratio == 1:
                                  latent_b = att.compressor.norm(kv_b)
-@@ -1473,7 +2090,7 @@
+@@ -1473,7 +2110,7 @@
                          if index_source:
                              idx_m = att.indexer
                              end_b = start_b + r_b
@@ -1180,7 +1373,7 @@
                                  prev_k = cache_b[3]
                                  prev_k = (
                                      prev_k[:, : start_b // ratio]
-@@ -1497,13 +2114,16 @@
+@@ -1497,13 +2134,16 @@
                                      )
                                  tok0["block_index_k"] = cache_b[3] = prev_k
                              key_b = tok0["block_index_k"]
@@ -1204,7 +1397,7 @@
                              w_b = idx_w_all[:, row_off : row_off + r_b]
                              if not 0 <= c.candidate_source_layer < layer:
                                  ids_b, blks_b = packed_index_topk(
-@@ -1566,6 +2186,9 @@
+@@ -1566,6 +2206,9 @@
                              tokens_b[0],
                              start_b,
                              c,
@@ -1214,7 +1407,7 @@
                          )
                      else:
                          if pooling_b:
-@@ -1582,6 +2205,9 @@
+@@ -1582,6 +2225,9 @@
                                      tokens_b[j],
                                      start_b + j,
                                      c,
@@ -1224,7 +1417,7 @@
                                  )
                              )
                              if pooling_b:
-@@ -1625,6 +2251,7 @@
+@@ -1625,6 +2271,7 @@
                          cos[rj],
                          sin[rj],
                          c,

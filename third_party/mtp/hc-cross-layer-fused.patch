@@ -88,7 +88,7 @@
  """
  
  # K2: threadgroup 0 finalizes the mixes -> pre/post/comb (hc_split_sinkhorn); threadgroup
-@@ -1252,6 +1333,11 @@
+@@ -1426,6 +1507,11 @@
      weight formats (decode_moe.weight_format) for the roles A, B (gemv pair) or W (wq_b)."""
      specs = {
          "mix_partial": (["res", "fn", "sub", "post", "comb", "pre_in"], ["partial", "hout", "xpre"], _MIX_PARTIAL),
@@ -102,7 +102,7 @@
          "attn_mid": (["qa", "kv", "qnw", "kvnw", "cosv", "sinv", "eps"], ["qr", "qrq", "packed"], _ATTN_MID),
 --- a/omlx/patches/deepseek_v41/decode_fused.py
 +++ b/omlx/patches/deepseek_v41/decode_fused.py
-@@ -1408,13 +1408,32 @@
+@@ -1428,13 +1428,32 @@
      eps, hc_eps = _scalars(c)
      dummy = _dummy(mx.float32)
      posted = sub is not None
@@ -142,7 +142,7 @@
      h = hout.reshape(b_n, n) if posted else res
      norm = blk.attn_norm if kind == "attn" else blk.ffn_norm
      need_xq = kind == "attn"
-@@ -1776,7 +1795,18 @@
+@@ -1796,7 +1815,18 @@
      layer = att._layer
      ratio = c.compress_ratios[layer]
      hf = h.reshape(r_n, hc * dim)
@@ -162,7 +162,7 @@
      ap, ao, ac = coef_a[:, :hc], coef_a[:, hc:2 * hc], coef_a[:, 2 * hc:]
      tiles = bool(getattr(blk, "_omlx_verify_exact", False))
      all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
-@@ -1872,6 +1902,9 @@
+@@ -1892,6 +1922,9 @@
      coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
      fp, fo, fc = coef_f[:, :hc], coef_f[:, hc:2 * hc], coef_f[:, 2 * hc:]
      f = _sum_ranks(blk, DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=(tiles or all_mma))[0])
@@ -172,7 +172,7 @@
      h3 = hc_post_nb(f, h2, fo, fc, c)
      return h3.reshape(1, r_n, hc, dim), fp.reshape(1, r_n, hc)
  
-@@ -1895,7 +1928,18 @@
+@@ -1915,7 +1948,18 @@
      layer = att._layer
      ratio = c.compress_ratios[layer]
      hf = h.reshape(r_tot, hc * dim)
@@ -192,7 +192,7 @@
      ap, ao, ac = coef_a[:, :hc], coef_a[:, hc : 2 * hc], coef_a[:, 2 * hc :]
      tiles = bool(getattr(blk, "_omlx_verify_exact", False))
      all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
-@@ -2274,6 +2318,9 @@
+@@ -2294,6 +2338,9 @@
      coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
      fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
      f = _sum_ranks(blk, DM.fused_decode_moe_nb(blk.ffn, x2, c, mma=(tiles or all_mma))[0])
@@ -202,7 +202,7 @@
      h3 = hc_post_nb(f, h2, fo, fc, c)
      return h3.reshape(1, r_tot, hc, dim), fp.reshape(1, r_tot, hc)
  
-@@ -2308,7 +2355,18 @@
+@@ -2328,7 +2375,18 @@
      """Block.__call__ for one token. h: [1, 1, hc, dim] bf16, pre: [1, 1, hc] fp32."""
      hc, dim = c.hc_mult, c.dim
      hf = h.reshape(-1)
@@ -222,7 +222,7 @@
      ap, ao, ac = coef_a[:hc], coef_a[hc:2 * hc], coef_a[2 * hc:]
      tiles = bool(getattr(blk, "_omlx_verify_exact", False))
      all_mma = bool(getattr(blk, "_omlx_verify_exact_all_mma", False))
-@@ -2321,5 +2379,8 @@
+@@ -2341,5 +2399,8 @@
      else:
          f = DM.fused_decode_moe(blk.ffn, x2.reshape(1, 1, -1), c)[0].reshape(-1)
      f = _sum_ranks(blk, f)
