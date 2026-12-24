@@ -8,6 +8,7 @@ not provide a whole-prefix `for layer in layers` execution loop, does not export
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 import importlib
@@ -24,6 +25,11 @@ from ds41f_mlx.prefill_fp8_mlx.p8_optimizer import P8ExecutionOptimizer, _dtype,
 
 class BlockExecutionError(RuntimeError):
     """Invalid command-driven block execution transition."""
+
+
+# Hardware-optimal crossover on M3 Ultra Flash-1214 (<=2 chunks of MAX_BATCH=16:
+# L=16 is ~87 ms vs ~215 ms prefill; L=32 is ~174 ms vs ~225 ms; L>=40 breaks even).
+P6_SHORT_SUFFIX_FUSED_MAX_ROWS = 32
 
 
 @dataclass(frozen=True)
@@ -107,6 +113,8 @@ class OfficialFP8MLXBlockRunner:
     execution_revoked: bool = False
     scheduling_coordinator: SchedulingCoordinator | None = None
     p8_optimizer: P8ExecutionOptimizer | None = None
+    used_short_suffix_fused: bool = False
+    short_suffix_fused_chunks: int = 0
 
     def __post_init__(self) -> None:
         if self.suffix_math is None:
@@ -126,6 +134,196 @@ class OfficialFP8MLXBlockRunner:
                 if result is not None:
                     batch_values.append(result)
             self.eval_policy.maybe_eval_batch(batch_values, mx=self.mx)
+        finally:
+            assert_no_reference_hot_path()
+
+    def can_execute_short_suffix_fused(self, arena: RequestArena, segment: Any) -> bool:
+        """Return True when a warm ORDINARY_COMPLETE_RANGE segment can run via decode_block_verify."""
+        if self.closed or self.execution_revoked or self.handoff_reserved or self.handoff_transferred:
+            return False
+        if self.image_mask is not None:
+            return False
+        if self.p8_optimizer is not None and self.p8_optimizer.enabled:
+            return False
+        count = int(getattr(segment, "count", 0))
+        start = int(getattr(segment, "start", -1))
+        if not (2 <= count <= P6_SHORT_SUFFIX_FUSED_MAX_ROWS):
+            return False
+        lm = self.language_model
+        c = getattr(lm, "_config", None)
+        layers = getattr(lm, "layers", None)
+        if c is None or not layers or self.working_cache is None or len(self.working_cache) != len(layers):
+            return False
+        window_size = int(getattr(c, "window_size", 0) or 0)
+        if window_size <= 0 or start < window_size:
+            return False
+        mx = self.mx
+        if mx is None:
+            return False
+        default_device = getattr(mx, "default_device", None)
+        gpu_device = getattr(mx, "gpu", None)
+        bf16 = getattr(mx, "bfloat16", None)
+        if not callable(default_device) or gpu_device is None or bf16 is None or default_device() != gpu_device:
+            return False
+        h_cur = arena.carry.current.value
+        pre_cur = arena.carry.pre.value
+        if (
+            h_cur is None
+            or pre_cur is None
+            or getattr(h_cur, "dtype", None) != bf16
+            or getattr(h_cur, "ndim", None) != 4
+            or tuple(getattr(h_cur, "shape", ())[:2]) != (1, count)
+        ):
+            return False
+        for item in self.working_cache:
+            if item is None or getattr(item, "_ds41_resume_guard", None) is not None:
+                return False
+            slot1 = _get_cache_slot(item, 1)
+            shape1 = getattr(slot1, "shape", None)
+            if slot1 is None or shape1 is None or len(shape1) < 2 or int(shape1[1]) != window_size:
+                return False
+        mod_name = type(lm).__module__
+        if "." not in mod_name:
+            return False
+        pkg_name = mod_name.rsplit(".", 1)[0]
+        try:
+            decode_fused = importlib.import_module(f"{pkg_name}.decode_fused")
+        except Exception:
+            return False
+        supported_fn = getattr(decode_fused, "supported", None)
+        max_batch = int(getattr(decode_fused, "MAX_BATCH", 0) or 0)
+        if not callable(supported_fn) or max_batch < 2 or not hasattr(decode_fused, "decode_block_verify"):
+            return False
+        for layer in layers:
+            raw_layer = getattr(layer, "layer", layer)
+            if not callable(layer):
+                return False
+            if not getattr(raw_layer, "_omlx_verify_exact_all_mma", False):
+                return False
+            if not supported_fn(raw_layer, c):
+                return False
+        return True
+
+    def execute_short_suffix_fused(self, arena: RequestArena, segment: Any) -> None:
+        """Execute a warm short ORDINARY_COMPLETE_RANGE suffix via <=MAX_BATCH fused verify chunks.
+
+        Matches sequential R=1 decode_block bit-for-bit across all 7 cache slots and
+        wrapped DSpark hidden Tap observers while avoiding prefill GEMM/two-stage overhead.
+        """
+        if self.closed or self.execution_revoked:
+            raise BlockExecutionError("prefill runner capability is closed/revoked")
+        self._assert_p6_cache_capability()
+        if self.handoff_reserved or self.handoff_transferred:
+            raise BlockExecutionError("prefill cache authority reserved/transferred to generation")
+        assert_no_reference_hot_path()
+        try:
+            lm = self.language_model
+            c = lm._config
+            mx = self.mx
+            pkg_name = type(lm).__module__.rsplit(".", 1)[0]
+            decode_fused = importlib.import_module(f"{pkg_name}.decode_fused")
+            max_batch = int(decode_fused.MAX_BATCH)
+
+            if segment.commands and segment.commands[0].kind is SweepCommandKind.BEGIN_INVALIDATE:
+                arena.apply_command(segment.commands[0])
+                self.publication_manager.begin_transaction()
+
+            total_len = int(segment.count)
+            private_start = getattr(arena, "p6_private_start", None)
+            base_start = int(arena.base_frontier if private_start is None else private_start)
+            h = arena.carry.current.value
+            pre = arena.carry.pre.value
+            hashes = arena.engram.hashes.value
+            layers = lm.layers
+            n_layers = len(layers)
+            engram_layer_ids = tuple(int(x) for x in getattr(c, "engram_layer_ids", ()))
+            engram_index = {lid: ix for ix, lid in enumerate(engram_layer_ids)}
+            prefetch = getattr(lm, "_engram_prefetch", None)
+            prefetch_ctx = (
+                prefetch.forward()
+                if (prefetch is not None and callable(getattr(prefetch, "forward", None)))
+                else nullcontext()
+            )
+
+            h_chunks: list[Any] = []
+            pre_chunks: list[Any] = []
+            chunk_count = 0
+            with prefetch_ctx:
+                for c_beg in range(0, total_len, max_batch):
+                    c_end = min(c_beg + max_batch, total_len)
+                    c_start = base_start + c_beg
+                    c_new_end = base_start + c_end
+                    h_c = h[:, c_beg:c_end]
+                    pre_c = pre[:, c_beg:c_end]
+                    shared_c: dict[str, Any] = {"_verify_rows": True}
+                    if prefetch is not None and engram_layer_ids and hashes is not None:
+                        first_raw = getattr(layers[engram_layer_ids[0]], "layer", layers[engram_layer_ids[0]])
+                        prefetch.submit(first_raw.engram.embed, hashes[:, c_beg:c_end, 0])
+                    for i, layer in enumerate(layers):
+                        raw_layer = getattr(layer, "layer", layer)
+                        invoked_engram = False
+                        if i in engram_index and hashes is not None and _layer_has_engram(raw_layer):
+                            ix = engram_index[i]
+                            if prefetch is not None:
+                                mx.async_eval(h_c, pre_c)
+                            h_c = raw_layer.engram(h_c, hashes[:, c_beg:c_end, ix], None)
+                            invoked_engram = True
+                            if prefetch is not None and ix + 1 < len(engram_layer_ids):
+                                next_eng_raw = getattr(
+                                    layers[engram_layer_ids[ix + 1]],
+                                    "layer",
+                                    layers[engram_layer_ids[ix + 1]],
+                                )
+                                prefetch.submit(next_eng_raw.engram.embed, hashes[:, c_beg:c_end, ix + 1])
+                        next_layer = layers[i + 1] if i + 1 < n_layers else None
+                        next_raw = getattr(next_layer, "layer", next_layer) if next_layer is not None else None
+                        # Disable cross-layer deferred hc_post before any wrapped layer (e.g. DSpark
+                        # hidden Tap) or Engram layer so both observe exact post-hc_post hidden states.
+                        shared_c["_defer_hc_post_allow"] = (
+                            next_layer is not None
+                            and next_layer is next_raw
+                            and not _layer_has_engram(next_raw)
+                        )
+                        cache = self._cache_for_layer(i)
+                        h_c, pre_c = layer(h_c, pre_c, cache, shared_c, c_start, None)
+                        if i == 0:
+                            mx.async_eval(h_c, pre_c)
+                        if prefetch is not None and invoked_engram:
+                            mx.async_eval(h_c, pre_c)
+                        self._advance_cache_layer(cache, c_new_end, arena=arena, layer=i)
+                    if "_deferred_hc_post" in shared_c:
+                        raise BlockExecutionError("unconsumed deferred hc_post after P6 short-suffix chunk")
+                    if c_end < total_len:
+                        mx.async_eval(h_c, pre_c)
+                    h_chunks.append(h_c)
+                    pre_chunks.append(pre_c)
+                    chunk_count += 1
+
+            arena.carry.current.value = h_chunks[0] if len(h_chunks) == 1 else mx.concatenate(h_chunks, axis=1)
+            arena.carry.pre.value = pre_chunks[0] if len(pre_chunks) == 1 else mx.concatenate(pre_chunks, axis=1)
+            self.used_short_suffix_fused = True
+            self.short_suffix_fused_chunks += chunk_count
+            self.records.append(
+                CommandExecutionRecord(
+                    command_index=0,
+                    kind="short_suffix_decode_fused",
+                    layer=None,
+                    offset=0,
+                    rows=total_len,
+                    absolute_start=base_start,
+                    invoked_block=True,
+                    invoked_engram=bool(engram_layer_ids and hashes is not None),
+                )
+            )
+            if self.scheduling_coordinator is not None:
+                self.scheduling_coordinator.telemetry.record(
+                    "short_suffix_decode_fused",
+                    start=base_start,
+                    rows=total_len,
+                    chunks=chunk_count,
+                )
+                self.scheduling_coordinator.seal_success()
+            self.eval_policy.maybe_eval_batch([arena.carry.current.value, arena.carry.pre.value], mx=mx)
         finally:
             assert_no_reference_hot_path()
 
@@ -476,6 +674,8 @@ class OfficialFP8MLXBlockRunner:
             "final_logits_suppressed": self.final_logits_suppressed,
             "prefill_continuation_exported": self.prefill_continuation_exported,
             "full_cache_repack_count": self.full_cache_repack_count,
+            "used_short_suffix_fused": self.used_short_suffix_fused,
+            "short_suffix_fused_chunks": self.short_suffix_fused_chunks,
         }
 
 

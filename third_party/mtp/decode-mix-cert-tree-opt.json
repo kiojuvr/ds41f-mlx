@@ -1,0 +1,31 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "decode-mix-cert-tree-opt",
+  "base": "short-suffix-decode-fused",
+  "scope": "Track A oMLX decode/head/tree optimizations: (1) enable 256-thread shared-fn mix_partial_shared_256 across all R >= 1 (including R=2..8) in decode_fused.mix_nb; (2) parallelize CertG16 Stage-1 overflow across G_S2=128 TGs x 2 workers x 8-row BF16 MMA in k_s2, accelerate k_fin exact scoring to 4 workers x 8 rows = 32 rows/round, and bound Stage-2 overflow to qualifying surv1_ids slabs; (3) extend LanguageModel._forward short-suffix fused decode cap from L <= 24 to L <= 32 (<= 2 chunks); (4) allow _plan_markov_tree / _select_markov_fork_candidate to compare linear chains on lin_cost_curve against branched trees on tree_cost_curve.",
+  "patch_sha256": "716f774621268842b37f0776259a5217a3ef0407766949c0058dd0c8d3d7214e",
+  "files": {
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "7f3e5668521d67723cb37d0e74e8a94c087939cf6bcf4e81a83a520be42d65e9",
+      "after": "0657328dc6ab1a83b5ef0fb88f9877116114e9c3d761f6e0808066d6e748efa0"
+    },
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "edec302ee3c2b6b77cf2fff87291df8869242e2a8a992c88ea64b843f469baed",
+      "after": "41e4513c4a7c01c2becf5f38be251434d25d5e47ef1e8e6ef061c87cab565130"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "23e570a4bf96c5a412fddf1dfe3852ccef575fc2432d147c91a33c30da387306",
+      "after": "297b96f55a002fe647f733cca7f61d16639db13cffde5070e37681d31d789353"
+    },
+    "omlx/patches/mlx_lm_mtp/batch_generator.py": {
+      "before": "ce224c87118b571e8b6fcb15b89c1b3c728b2facf68904ee987770ad1a77e038",
+      "after": "de4062495b5ad20d5867dc2efee3a0eacc349f80959f05b36f1107239c27e9d8"
+    }
+  },
+  "retained": [
+    "mix_partial_shared_256 is 0-bit identical to mix_partial_b across R=1..16 while saving 0.21-0.27 ms/cycle on R=2..8",
+    "CertG16 parallel s1_overflow and slab s2_overflow are 0-bit identical to BF16 MMA8 across all normal, overflow, zero, tiny, and non-finite inputs while reducing worst-case overflow stall from ~765 ms to ~3.3 ms with zero normal-path regression",
+    "LanguageModel._forward short-suffix fused path remains strictly gated on warm full-window bf16 GPU caches up to L=32 (strictly faster than prefill across L=2..32)",
+    "Markov-tree planner remains 100% backward compatible when lin_cost_curve is omitted, and models true linear vs tree verify cost differentials when both curves are supplied"
+  ]
+}

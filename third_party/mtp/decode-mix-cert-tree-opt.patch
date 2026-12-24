@@ -1,0 +1,551 @@
+diff --git a/omlx/patches/deepseek_v41/decode_fused.py b/omlx/patches/deepseek_v41/decode_fused.py
+index b8f2aaf..09a307e 100644
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -1428,7 +1428,7 @@ def mix_nb(blk, kind, c, res, pre_in, sub=None, post=None, comb=None):
+     eps, hc_eps = _scalars(c)
+     dummy = _dummy(mx.float32)
+     posted = sub is not None
+-    if (b_n == 1 or b_n >= 9) and hc == 4 and mixw == 24 and mx.default_device() == mx.gpu:
++    if b_n >= 1 and hc == 4 and mixw == 24 and mx.default_device() == mx.gpu:
+         chunks = (b_n + 7) // 8
+         partial, hout, xpre = DL.kernel("mix_partial_shared_256")(
+             inputs=[
+diff --git a/omlx/patches/deepseek_v41/head.py b/omlx/patches/deepseek_v41/head.py
+index dbb21ca..5fe7a4f 100644
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -2160,6 +2160,16 @@ inline float4 g16_unpack_bf16_4(uint2 raw) {
+     );
+ }
+ 
++inline void g16_reduce_fm8(thread float &bv, thread int &bi) {
++    float ov; int oi;
++    ov = simd_shuffle_xor(bv, 2u); oi = simd_shuffle_xor(bi, 2u);
++    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++    ov = simd_shuffle_xor(bv, 4u); oi = simd_shuffle_xor(bi, 4u);
++    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++    ov = simd_shuffle_xor(bv, 16u); oi = simd_shuffle_xor(bi, 16u);
++    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++}
++
+ inline uint g16_encode_group(const thread float w[16], thread float res[16], thread uchar nib[16]) {
+     float amax = 0.0f;
+     for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(w[i]));
+@@ -2634,7 +2644,79 @@ _CERT_G16_STAGE2_REFINE_SRC = r"""
+     const uint sg = simdgroup_index_in_threadgroup;
+ 
+     const uint cnt1 = surv1_cnt[q];
+-    if (cnt1 == 0u || cnt1 > uint(MAX_SURV1) || g >= cnt1) {
++    const bool s1_overflow = (cnt1 == 0u || cnt1 > uint(MAX_SURV1) || !isfinite(seed1_val[q]));
++    if (s1_overflow) {
++        // Cooperative G_S2-TG x 2-worker x 8-row exact BF16 MMA scan (0-bit identical to MMA8).
++        const uint worker = sg >> 1;
++        const uint ks = sg & 1u;
++        const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++        const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++        const device float* xq_f = x + size_t(q) * K;
++        constexpr uint BLOCKS = K / 32;
++        constexpr uint BPS = BLOCKS / 2;
++        const uint n_tiles = (uint(N) + 7u) >> 3;
++
++        threadgroup float red[2][2][8];
++        threadgroup float wk_bv[2];
++        threadgroup int   wk_bi[2];
++
++        float bv = -INFINITY;
++        int bi = 0x7fffffff;
++
++        for (uint base_tile = g * 2u; base_tile < n_tiles; base_tile += uint(G_S2) * 2u) {
++            const uint tile_id = base_tile + worker;
++            const uint row_idx = tile_id * 8u + fm;
++            const bool r_valid = row_idx < uint(N);
++            if (tile_id < n_tiles) {
++                const device bfloat16_t* _wrow = w_bf16 + size_t(r_valid ? row_idx : 0u) * K;
++                simdgroup_matrix<float, 8, 8> _acc, _a, _b;
++                _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
++                for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
++                    const uint _kbase = _blk * 32u;
++                    const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
++                    const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
++                    const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
++                    const float4 _xa = *reinterpret_cast<const device float4*>(xq_f + _kbase + 4u * fm);
++                    #pragma unroll
++                    for (int _j = 0; _j < 4; ++_j) {
++                        _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
++                        _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
++                        simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
++                    }
++                }
++                if (fn == 0u) red[worker][ks][fm] = _acc.thread_elements()[0];
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (tile_id < n_tiles && ks == 0u && fn == 0u && r_valid) {
++                const float exact = red[worker][0][fm] + red[worker][1][fm];
++                if (exact > bv || (exact == bv && int(row_idx) < bi)) {
++                    bv = exact;
++                    bi = int(row_idx);
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++        if (ks == 0u) {
++            g16_reduce_fm8(bv, bi);
++            if (fm == 0u && fn == 0u) {
++                wk_bv[worker] = bv;
++                wk_bi[worker] = bi;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid == 0u) {
++            float best_v = wk_bv[0]; int best_i = wk_bi[0];
++            if (wk_bv[1] > best_v || (wk_bv[1] == best_v && wk_bi[1] < best_i)) {
++                best_v = wk_bv[1];
++                best_i = wk_bi[1];
++            }
++            s2_pv[size_t(q) * uint(G_S2) + g] = best_v;
++            s2_pi[size_t(q) * uint(G_S2) + g] = best_i;
++        }
++        return;
++    }
++
++    if (cnt1 == 1u || g >= cnt1) {
+         if (tid == 0u) {
+             s2_pv[size_t(q) * uint(G_S2) + g] = -INFINITY;
+             s2_pi[size_t(q) * uint(G_S2) + g] = 0x7fffffff;
+@@ -2724,25 +2806,18 @@ _CERT_G16_S2_FINISH_SRC = r"""
+     threadgroup int   sg_idx[8];
+     threadgroup int   sm_seed2;
+     threadgroup float sm_thr2;
+-    threadgroup float red[4][2];
++    threadgroup float red8[4][2][8];
+     threadgroup float wk_bv[4];
+     threadgroup int   wk_bi[4];
+     threadgroup int   sm_surv2[MAX_SURV2];
+     threadgroup atomic_uint sm_cnt2;
+ 
+-    const device float* xq = x + size_t(q) * K;
+-    constexpr uint BLOCKS = K / 32;
+-    constexpr uint BPS = BLOCKS / 2;
+-
+     if (!s1_overflow && cnt1 == 1u) {
+         if (tid == 0u) out_tok[q] = surv1_ids[size_t(q) * uint(MAX_SURV1)];
+         return;
+     }
+ 
+-    uint total_rescore = 0u;
+-    bool full_fallback = s1_overflow;
+-
+-    if (!s1_overflow) {
++    {
+         float v = (tid < uint(G_S2)) ? s2_pv[size_t(q) * uint(G_S2) + tid] : -INFINITY;
+         int  ix = (tid < uint(G_S2)) ? s2_pi[size_t(q) * uint(G_S2) + tid] : 0x7fffffff;
+         for (uint off = 16u; off > 0u; off >>= 1) {
+@@ -2762,102 +2837,201 @@ _CERT_G16_S2_FINISH_SRC = r"""
+             }
+             if (lane == 0u) sm_seed2 = (ti >= 0 && ti < N) ? ti : 0;
+         }
+-        if (tid == 0u) atomic_store_explicit(&sm_cnt2, 0u, memory_order_relaxed);
++    }
++    if (s1_overflow) {
+         threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid == 0u) out_tok[q] = sm_seed2;
++        return;
++    }
+ 
+-        if (worker == 0u) {
+-            const device bfloat16_t* _wrow = w_bf16 + size_t(sm_seed2) * K;
+-            simdgroup_matrix<float, 8, 8> _acc, _a, _b;
+-            _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
+-            for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
+-                const uint _kbase = _blk * 32u;
+-                const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
+-                const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
+-                const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
+-                const float4 _xa = *reinterpret_cast<const device float4*>(xq + _kbase + 4u * fm);
+-                #pragma unroll
+-                for (int _j = 0; _j < 4; ++_j) {
+-                    _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
+-                    _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
+-                    simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
+-                }
++    const device float* xq = x + size_t(q) * K;
++    constexpr uint BLOCKS = K / 32;
++    constexpr uint BPS = BLOCKS / 2;
++
++    if (tid == 0u) atomic_store_explicit(&sm_cnt2, 0u, memory_order_relaxed);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (worker == 0u) {
++        const device bfloat16_t* _wrow = w_bf16 + size_t(sm_seed2) * K;
++        simdgroup_matrix<float, 8, 8> _acc, _a, _b;
++        _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
++        for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
++            const uint _kbase = _blk * 32u;
++            const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
++            const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
++            const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
++            const float4 _xa = *reinterpret_cast<const device float4*>(xq + _kbase + 4u * fm);
++            #pragma unroll
++            for (int _j = 0; _j < 4; ++_j) {
++                _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
++                _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
++                simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
+             }
+-            if (fm == 0u && fn == 0u) red[0][ks] = _acc.thread_elements()[0];
+-        }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
+-        if (tid == 0u) {
+-            const float exact_s2 = red[0][0] + red[0][1];
+-            const float thr1 = seed1_val[q];
+-            sm_thr2 = isfinite(exact_s2) ? fmax(thr1, exact_s2) : thr1;
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (fm == 0u && fn == 0u) red8[0][ks][0] = _acc.thread_elements()[0];
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) {
++        const float exact_s2 = red8[0][0][0] + red8[0][1][0];
++        const float thr1 = seed1_val[q];
++        sm_thr2 = isfinite(exact_s2) ? fmax(thr1, exact_s2) : thr1;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+-        const float thr2 = sm_thr2;
+-        const size_t s1_base = size_t(q) * uint(MAX_SURV1);
+-        for (uint s = tid; s < cnt1; s += 256u) {
+-            const float ub2 = surv1_ub2[s1_base + s];
+-            if (!(ub2 < thr2)) {
+-                const uint pos = atomic_fetch_add_explicit(&sm_cnt2, 1u, memory_order_relaxed);
+-                if (pos < uint(MAX_SURV2)) {
+-                    sm_surv2[pos] = surv1_ids[s1_base + s];
+-                }
++    const float thr2 = sm_thr2;
++    const size_t s1_base = size_t(q) * uint(MAX_SURV1);
++    for (uint s = tid; s < cnt1; s += 256u) {
++        const float ub2 = surv1_ub2[s1_base + s];
++        if (!(ub2 < thr2)) {
++            const uint pos = atomic_fetch_add_explicit(&sm_cnt2, 1u, memory_order_relaxed);
++            if (pos < uint(MAX_SURV2)) {
++                sm_surv2[pos] = surv1_ids[s1_base + s];
+             }
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
+-        const uint cnt2 = atomic_load_explicit(&sm_cnt2, memory_order_relaxed);
+-        if (cnt2 == 1u) {
+-            if (tid == 0u) out_tok[q] = sm_surv2[0];
+-            return;
+-        }
+-        if (cnt2 == 0u || cnt2 > uint(MAX_SURV2)) {
+-            full_fallback = true;
+-            total_rescore = uint(N);
+-        } else {
+-            total_rescore = cnt2;
+-        }
+-    } else {
+-        total_rescore = uint(N);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint cnt2 = atomic_load_explicit(&sm_cnt2, memory_order_relaxed);
++    if (cnt2 == 1u) {
++        if (tid == 0u) out_tok[q] = sm_surv2[0];
++        return;
+     }
+ 
+     float bv = -INFINITY;
+     int bi = 0x7fffffff;
+-    const uint n_rounds = (total_rescore + 3u) >> 2;
+-    for (uint rnd = 0u; rnd < n_rounds; ++rnd) {
+-        const uint idx = rnd * 4u + worker;
+-        if (idx < total_rescore) {
+-            const int row_idx = full_fallback ? int(idx) : sm_surv2[idx];
+-            const device bfloat16_t* _wrow = w_bf16 + size_t(row_idx) * K;
+-            simdgroup_matrix<float, 8, 8> _acc, _a, _b;
+-            _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
+-            for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
+-                const uint _kbase = _blk * 32u;
+-                const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
+-                const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
+-                const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
+-                const float4 _xa = *reinterpret_cast<const device float4*>(xq + _kbase + 4u * fm);
+-                #pragma unroll
+-                for (int _j = 0; _j < 4; ++_j) {
+-                    _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
+-                    _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
+-                    simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
++
++    // 4 workers x 8 rows/worker = 32 exact BF16 rows per round (0-bit identical to MMA8).
++    if (cnt2 >= 2u && cnt2 <= uint(MAX_SURV2)) {
++        const uint n_rounds = (cnt2 + 31u) >> 5;
++        for (uint rnd = 0u; rnd < n_rounds; ++rnd) {
++            const uint base_idx = rnd * 32u + worker * 8u;
++            const uint idx = base_idx + fm;
++            const bool valid = idx < cnt2;
++            const int row_idx = valid ? sm_surv2[idx] : 0;
++            if (base_idx < cnt2) {
++                const device bfloat16_t* _wrow = w_bf16 + size_t(row_idx) * K;
++                simdgroup_matrix<float, 8, 8> _acc, _a, _b;
++                _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
++                for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
++                    const uint _kbase = _blk * 32u;
++                    const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
++                    const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
++                    const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
++                    const float4 _xa = *reinterpret_cast<const device float4*>(xq + _kbase + 4u * fm);
++                    #pragma unroll
++                    for (int _j = 0; _j < 4; ++_j) {
++                        _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
++                        _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
++                        simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
++                    }
+                 }
++                if (fn == 0u) red8[worker][ks][fm] = _acc.thread_elements()[0];
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (valid && ks == 0u && fn == 0u) {
++                const float exact = red8[worker][0][fm] + red8[worker][1][fm];
++                if (exact > bv || (exact == bv && row_idx < bi)) {
++                    bv = exact;
++                    bi = row_idx;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++    } else if (cnt2 > uint(MAX_SURV2)) {
++        // Stage-2 overflow (!s1_overflow): stream qualifying surv1_ids in <= MAX_SURV2 slabs.
++        for (uint s_blk = 0u; s_blk < cnt1; s_blk += uint(MAX_SURV2)) {
++            if (tid == 0u) atomic_store_explicit(&sm_cnt2, 0u, memory_order_relaxed);
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint s_end = min(s_blk + uint(MAX_SURV2), cnt1);
++            for (uint s = s_blk + tid; s < s_end; s += 256u) {
++                const float ub2 = surv1_ub2[s1_base + s];
++                if (!(ub2 < thr2)) {
++                    const uint pos = atomic_fetch_add_explicit(&sm_cnt2, 1u, memory_order_relaxed);
++                    sm_surv2[pos] = surv1_ids[s1_base + s];
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint slab_cnt = atomic_load_explicit(&sm_cnt2, memory_order_relaxed);
++            const uint n_rounds = (slab_cnt + 31u) >> 5;
++            for (uint rnd = 0u; rnd < n_rounds; ++rnd) {
++                const uint base_idx = rnd * 32u + worker * 8u;
++                const uint idx = base_idx + fm;
++                const bool valid = idx < slab_cnt;
++                const int row_idx = valid ? sm_surv2[idx] : 0;
++                if (base_idx < slab_cnt) {
++                    const device bfloat16_t* _wrow = w_bf16 + size_t(row_idx) * K;
++                    simdgroup_matrix<float, 8, 8> _acc, _a, _b;
++                    _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
++                    for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
++                        const uint _kbase = _blk * 32u;
++                        const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
++                        const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
++                        const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
++                        const float4 _xa = *reinterpret_cast<const device float4*>(xq + _kbase + 4u * fm);
++                        #pragma unroll
++                        for (int _j = 0; _j < 4; ++_j) {
++                            _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
++                            _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
++                            simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
++                        }
++                    }
++                    if (fn == 0u) red8[worker][ks][fm] = _acc.thread_elements()[0];
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                if (valid && ks == 0u && fn == 0u) {
++                    const float exact = red8[worker][0][fm] + red8[worker][1][fm];
++                    if (exact > bv || (exact == bv && row_idx < bi)) {
++                        bv = exact;
++                        bi = row_idx;
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
+             }
+-            if (fm == 0u && fn == 0u) red[worker][ks] = _acc.thread_elements()[0];
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
+-        if (idx < total_rescore && ks == 0u && lane == 0u) {
+-            const int row_idx = full_fallback ? int(idx) : sm_surv2[idx];
+-            const float exact = red[worker][0] + red[worker][1];
+-            if (exact > bv || (exact == bv && row_idx < bi)) {
+-                bv = exact;
+-                bi = row_idx;
++    } else {
++        // Defensive fallback for unreachable cnt2 == 0u: scan all N rows at 32 rows/round.
++        const uint n_rounds = (uint(N) + 31u) >> 5;
++        for (uint rnd = 0u; rnd < n_rounds; ++rnd) {
++            const uint base_idx = rnd * 32u + worker * 8u;
++            const uint idx = base_idx + fm;
++            const bool valid = idx < uint(N);
++            const int row_idx = valid ? int(idx) : 0;
++            if (base_idx < uint(N)) {
++                const device bfloat16_t* _wrow = w_bf16 + size_t(row_idx) * K;
++                simdgroup_matrix<float, 8, 8> _acc, _a, _b;
++                _acc.thread_elements()[0] = 0.0f; _acc.thread_elements()[1] = 0.0f;
++                for (uint _blk = ks * BPS; _blk < (ks + 1u) * BPS; ++_blk) {
++                    const uint _kbase = _blk * 32u;
++                    const uint4 _wb = *reinterpret_cast<const device uint4*>(_wrow + _kbase + 4u * fn);
++                    const float4 _w0 = g16_unpack_bf16_4(_wb.xy);
++                    const float4 _w1 = g16_unpack_bf16_4(_wb.zw);
++                    const float4 _xa = *reinterpret_cast<const device float4*>(xq + _kbase + 4u * fm);
++                    #pragma unroll
++                    for (int _j = 0; _j < 4; ++_j) {
++                        _a.thread_elements()[0] = _w0[_j]; _a.thread_elements()[1] = _w1[_j];
++                        _b.thread_elements()[0] = _xa[_j]; _b.thread_elements()[1] = _xa[_j];
++                        simdgroup_multiply_accumulate(_acc, _a, _b, _acc);
++                    }
++                }
++                if (fn == 0u) red8[worker][ks][fm] = _acc.thread_elements()[0];
+             }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (valid && ks == 0u && fn == 0u) {
++                const float exact = red8[worker][0][fm] + red8[worker][1][fm];
++                if (exact > bv || (exact == bv && row_idx < bi)) {
++                    bv = exact;
++                    bi = row_idx;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
+-    if (ks == 0u && lane == 0u) {
+-        wk_bv[worker] = bv;
+-        wk_bi[worker] = bi;
++
++    if (ks == 0u) {
++        g16_reduce_fm8(bv, bi);
++        if (fm == 0u && fn == 0u) {
++            wk_bv[worker] = bv;
++            wk_bi[worker] = bi;
++        }
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+     if (tid == 0u) {
+@@ -2872,7 +3046,6 @@ _CERT_G16_S2_FINISH_SRC = r"""
+     }
+ """
+ 
+-
+ @cache
+ def _cert_g16_kernels():
+     k_build = mx.fast.metal_kernel(
+@@ -2905,7 +3078,7 @@ def _cert_g16_kernels():
+     )
+     k_s2 = mx.fast.metal_kernel(
+         name="deepseek_v41_cert_g16_stage2_refine",
+-        input_names=["x_bf", "x_norm", "a2_q4", "a2_sc", "row_b2", "coarse_s", "surv1_ids", "surv1_cnt"],
++        input_names=["x_bf", "x_norm", "a2_q4", "a2_sc", "row_b2", "coarse_s", "surv1_ids", "surv1_cnt", "x", "w_bf16", "seed1_val"],
+         output_names=["surv1_ub2", "s2_pv", "s2_pi"],
+         source=_CERT_G16_STAGE2_REFINE_SRC,
+         header=_CERT_G16_HEADER,
+@@ -3008,7 +3181,7 @@ def cert_g16_project_argmax(x, weight, cert_g16, *, max_surv1=8192, max_surv2=25
+         init_value=0,
+     )
+     surv1_ub2, s2_pv, s2_pi = k_s2(
+-        inputs=[x_bf, x_norm, a2_q4, a2_sc, row_b2, coarse_s, surv1_ids, surv1_cnt],
++        inputs=[x_bf, x_norm, a2_q4, a2_sc, row_b2, coarse_s, surv1_ids, surv1_cnt, x_fp32, weight, seed1_val],
+         template=[("N", rows), ("K", width), ("MAX_SURV1", max_surv1), ("G_S2", g_s2)],
+         grid=(g_s2 * 128, nq, 1),
+         threadgroup=(128, 1, 1),
+diff --git a/omlx/patches/deepseek_v41/language.py b/omlx/patches/deepseek_v41/language.py
+index d40a8cc..a87683f 100644
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -1321,7 +1321,7 @@ class LanguageModel(DSparkMixin, nn.Module):
+             )
+             ced_mid = c.n_layers // 2
+             prefetch = getattr(self, "_engram_prefetch", None)
+-            # Warm multi-turn short suffixes (2 <= L <= 24, full sliding window) route through
++            # Warm multi-turn short suffixes (2 <= L <= 32, full sliding window) route through
+             # decode_block_verify in <= MAX_BATCH (16) chunks with 37/40 deferred hc_post,
+             # matching sequential decode_block bit-for-bit while avoiding prefill overhead.
+             _short_suffix_fused = (
+@@ -1331,7 +1331,7 @@ class LanguageModel(DSparkMixin, nn.Module):
+                 and image_mask is None
+                 and ced_tail is None
+                 and h.dtype == mx.bfloat16
+-                and 2 <= end - begin <= 24
++                and 2 <= end - begin <= 32
+                 and start >= c.window_size
+                 and all(
+                     item[1] is not None and int(item[1].shape[1]) == c.window_size
+diff --git a/omlx/patches/mlx_lm_mtp/batch_generator.py b/omlx/patches/mlx_lm_mtp/batch_generator.py
+index b4ff72e..47e8e8a 100644
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -4399,6 +4399,7 @@ def _plan_markov_tree(
+     max_nodes: int = 8,
+     room_depth: int = 1000,
+     margin: float = 1.008,
++    lin_cost_curve: Optional[Tuple[float, ...]] = None,
+ ) -> Optional[Tuple[List[int], Tuple[int, ...]]]:
+     """Choose the globally optimal prefix-closed subtree (R <= max_nodes) maximizing E[tok]/T(R).
+ 
+@@ -4428,18 +4429,26 @@ def _plan_markov_tree(
+     if max_d < 1:
+         return None
+ 
+-    def cost_of(r_n: int) -> float:
++    lin_curve = cost_curve if lin_cost_curve is None else lin_cost_curve
++
++    def _lookup(curve: Tuple[float, ...], r_n: int) -> float:
+         idx = r_n - 1
+-        if idx < len(cost_curve):
+-            return cost_curve[idx]
+-        step = max(1e-3, cost_curve[-1] - cost_curve[-2])
+-        return cost_curve[-1] + step * (idx - (len(cost_curve) - 1))
++        if idx < len(curve):
++            return curve[idx]
++        step = max(1e-3, curve[-1] - curve[-2])
++        return curve[-1] + step * (idx - (len(curve) - 1))
++
++    def cost_of(r_n: int) -> float:
++        return _lookup(cost_curve, r_n)
++
++    def lin_cost_of(r_n: int) -> float:
++        return _lookup(lin_curve, r_n)
+ 
+     # 1. Best linear chain score (b1 = 0, b2 = 0)
+     best_lin_score = -1.0
+     for lt in range(min(min_k, max_d), max_d + 1):
+         exp_t = 1.0 + sum(surv[:lt])
+-        sc = exp_t / cost_of(1 + lt)
++        sc = exp_t / lin_cost_of(1 + lt)
+         if sc > best_lin_score:
+             best_lin_score = sc
+ 
+@@ -4528,6 +4537,7 @@ def _select_markov_fork_candidate(
+     max_nodes: int = 8,
+     room_depth: int = 1000,
+     margin: float = 1.008,
++    lin_cost_curve: Optional[Tuple[float, ...]] = None,
+ ) -> int:
+     """Fast CPU pre-filter: return best fork f_star in {0, 1, 2} only if an optimistic
+     2-step continuation (p_alt=0.90) could beat the best linear chain; else -1."""
+@@ -4557,6 +4567,7 @@ def _select_markov_fork_candidate(
+         _plan_markov_tree(
+             trunk_ids, opt_ints, opt_floats, depth, cost_curve, min_k,
+             max_nodes=max_nodes, room_depth=room_depth, margin=margin,
++            lin_cost_curve=lin_cost_curve,
+         )
+         is None
+     ):
+@@ -4703,7 +4714,7 @@ def _run_verify_cycle_chain(
+                 room_d = max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1)
+                 f_star = _select_markov_fork_candidate(
+                     trunk_ids, tok2_ids, t_probs, t_p2, t_depth, t_curve, min_k,
+-                    max_nodes=8, room_depth=room_d,
++                    max_nodes=8, room_depth=room_d, lin_cost_curve=lin_curve,
+                 )
+                 if f_star >= 0:
+                     alt0_tok = tok2_ids[f_star]
+@@ -4742,7 +4753,7 @@ def _run_verify_cycle_chain(
+                     t_floats = t_probs + t_p2 + [p_alt1, p_alt2]
+                     plan = _plan_markov_tree(
+                         trunk_ids, t_ints, t_floats, t_depth, t_curve, min_k,
+-                        max_nodes=8, room_depth=room_d,
++                        max_nodes=8, room_depth=room_d, lin_cost_curve=lin_curve,
+                     )
+                     if plan is not None:
+                         tree_draft_toks, tree_parents = plan

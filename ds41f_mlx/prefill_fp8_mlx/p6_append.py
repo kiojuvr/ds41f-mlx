@@ -294,7 +294,14 @@ class DeferredPrefillAppend:
             execn = self._make_segment_execution(segment)
             self.active_execution = execn
             e_before, d_before = self.E, self.D
-            execn.runner.execute_batch(segment.commands, execn.arena)
+            if (
+                self.image_embeddings is None
+                and segment.mode is SegmentMode.ORDINARY_COMPLETE_RANGE
+                and execn.runner.can_execute_short_suffix_fused(execn.arena, segment)
+            ):
+                execn.runner.execute_short_suffix_fused(execn.arena, segment)
+            else:
+                execn.runner.execute_batch(segment.commands, execn.arena)
             self._ack_segment(segment, execn.arena, e_before=e_before, d_before=d_before)
             self._release_consumed_images(segment.end)
             if segment.mode is SegmentMode.ENCODER_SOURCE_ONLY:

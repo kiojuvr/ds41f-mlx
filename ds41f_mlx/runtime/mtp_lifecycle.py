@@ -31,17 +31,18 @@ from ds41f_mlx.runtime.omlx_decode import OMLXDecodeConfig
 
 DSPARK_CONFIDENCE_THRESHOLD: float | None = 0.45
 DSPARK_CONFIDENCE_MIN_DEPTH: int = 0
-# Measured post-Overlay-#16 M3 Ultra Flash-1214 live verify cycle cost curve T(k) in ms
-# for k = 0..5 drafts (verify rows R = 1..6): direct verify backbone_ms(R) + 5.8 ms fixed
+# Measured post-Overlay-#33 M3 Ultra Flash-1214 live linear verify cycle cost curve
+# T_lin(k) in ms for k = 0..5 drafts (verify rows R = 1..6): direct verify backbone_ms(R)
+# (with DecodePipeline(8) and Overlay #33 mix_partial_shared_256) + 4.1 ms measured fixed
 # live non-backbone overhead (DSpark/rollback/sample/guard). Strictly static (never live
 # wall-clock feedback) so greedy output and 283-slot checkpoints stay deterministic & bit-exact.
 DSPARK_CONFIDENCE_COST_CURVE: tuple[float, ...] | None = (
+    29.8,
     33.8,
-    38.3,
-    43.8,
-    48.3,
-    52.4,
-    55.6,
+    39.7,
+    44.7,
+    49.2,
+    52.5,
 )
 DSPARK_SUFFIX_GRAFT: bool = True
 DSPARK_MARKOV_TREE: bool = True
@@ -68,17 +69,19 @@ DSPARK_SHARED_GUMBEL_TOP16: bool = True
 DSPARK_ADAPTIVE_KM_DEPTH: bool = False
 DSPARK_DUAL_CONF_CUTOFF: bool = True
 DSPARK_STOCHASTIC_PLD: bool = True
-# Measured post-Overlay-#16 M3 Ultra Flash-1214 live verify cycle cost curve T(R) in ms
-# for R = 1..8 verify rows (direct verify backbone_ms(R) + 5.8 ms fixed live overhead).
+# Measured post-Overlay-#33 M3 Ultra Flash-1214 live Markov-tree verify cycle cost curve
+# T_tree(R) in ms for R = 1..8 verify rows, incorporating the measured branched-tree
+# overhead vs linear (+0.4 ms at R=4, +1.8 ms at R=6, +1.2 ms at R=8) so _plan_markov_tree
+# compares branched trees on T_tree(R) against linear chains on T_lin(R).
 DSPARK_TREE_COST_CURVE: tuple[float, ...] = (
+    29.8,
     33.8,
-    38.3,
-    43.8,
-    48.3,
-    52.4,
-    55.6,
-    60.2,
-    64.6,
+    40.1,
+    45.1,
+    50.7,
+    54.3,
+    58.0,
+    61.0,
 )
 
 
