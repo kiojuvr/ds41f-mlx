@@ -15,131 +15,106 @@ deferred-segment throughput step. It supersedes the *interpretation* below only
 where it states a measurement that contradicts an older record; the older
 receipts are not rewritten.
 
-## Current public benchmark
+## Current public benchmark (`ds41f-bench-v1`)
 
-The README's current figures use the [2026-12-24 thirty-two-overlay fix oMLX
+Starting **2026-12-24**, the README's public benchmark retires the single-shot
+external `jundot/omlx` 1K–200K cold campaign and replaces it with the
+self-contained **`ds41f-bench-v1`** workload-specific repeated-median suite
+([tools/bench_workloads.py](../tools/bench_workloads.py),
+[tools/run_workload_benchmark.py](../tools/run_workload_benchmark.py), pinned
+first-party corpus `tools/bench_workloads_corpus.json.gz`).
+
+**Why the methodology changed:** As optimizations shifted toward stacking 1–5 %
+decode, multi-turn, stochastic, and edited-prefix gains (Overlays #22–#32), the
+single-shot external `jundot/omlx` 1K–200K campaign became unable to resolve
+real progress:
+
+1. **Cold Metal JIT compilation spikes across sizes:** upstream's 8-token
+   `warmup_mode="quick"` leaves multi-row verify widths (`d6`, `d7`, `d15`) and
+   shape transitions uncompiled, causing sporadic spikes wherever a trial first
+   hits a new width (for example, `1K = 34.7 tok/s` / `77.25 ms/cycle` in the
+   2026-12-24 `v32-fix` external run vs `46.04 ms/cycle` 13 minutes later on the
+   same binary).
+2. **Fresh-UUID acceptance jitter (±20–40 % on `gen_tps`):** regenerating
+   `BENCH-<UUID>` on 128-token single shots swings speculative acceptance across
+   campaigns far more than kernel improvements.
+3. **Cold OS page-cache / host drift on bulk prefill (6–10 %):** even identical
+   binaries swung 10–18 s on 200K cold TTFT between first post-build runs and
+   immediately following warm-cache replays (`198.4 → 185.6 s` on `v32-fix`,
+   `191.1 → 173.4 s` on `v25-v2`), while spending >95 % of campaign time on
+   untargeted cold bulk prefill.
+4. **Missing workload coverage:** cold single-turn `code_python` at
+   `temperature=0` never exercises `context-copy` code edits, Native
+   `/v1/messages` tool calls, stochastic sampling (`#25`), edited-prefix resume
+   (`#28`), or warm short-suffix continuation (`#32`).
+
+The current README baseline is the [2026-12-24 `ds41f-bench-v1` thirty-two-overlay
+campaign](../artifacts/workload-benchmark-20261224-overlay32/report.md) against
+candidate `ds41f-1214` (`ds41f-mlx==0.23.0`, source `c4b9d03`, MLX / mlx-metal
+`0.33.0.dev20261205+f581aec`, 32 oMLX 0.7.0 overlays through
+`short-suffix-decode-fused`, `mtp-serving-v1`, native GLM, paired MTP,
+decode-only Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, dependency
+identity `c852d13a…`, manifest `09f7a029…`, **185/185** verification checks
+PASS, 0 `DecodePipeline` failures across 9,108 attempts / 121,440 blocks /
+2,360 prefill blocks skipped).
+
+- **Phase 0 full warmup (discarded):** 1K/128 tok (`d5`), verbatim file echo
+  (`d15` 16-row verify), and 32K cold prefill (Metal prefill/indexer + Engram
+  SSD OS page cache).
+- **Repeated medians & spread:** `N = 5` for warm decode & multi-turn
+  workloads, `N = 3` for cold 32K prefill, 36K Prefix Resume, and 128K warm
+  continuation (after 1× 128K cold seed). Deterministic greedy decode workloads
+  reproduced **1/5 unique SSE hashes** (bit-exact across all five repeats) with
+  **0.02–0.21 ms/cycle IQR**; 32K cold prefill held **31.39 s (0.03 s IQR,
+  1,040.0 tok/s)**.
+- **Aggregate warm decode (30 measured trials, 8,445 tokens, 2,293 cycles):**
+  **46.21 ms/cycle** (backbone **43.87**, MTP head **1.81**, acceptance
+  **82.47 %**). Future campaigns compare directly via
+  `tools/bench_workloads.py verify --out-dir <new> --compare <prev>` for
+  per-workload median deltas and 0-bit SSE hash parity.
+
+This remains a **candidate** campaign: Flash-1214 has no semantic edition or
+conformance receipt yet, and `ds41f-1017` remains the promoted Production
+installation.
+
+### Retired historical series: oMLX external benchmark (2026-11-01 – 2026-12-24)
+
+The prior README benchmark series used the unmodified upstream
+`jundot/omlx@17fce1d9` external benchmark (`code_python`, single cold requests
+at 1K–200K, 128 tokens, `temperature=0`, `reasoning_effort=none`). Those
+campaigns and same-prompt qualifications remain retained below as historical
+evidence (not the current README standard).
+
+The final external campaign was the [2026-12-24 thirty-two-overlay fix oMLX
 External Benchmark](../artifacts/omlx-external-benchmark-20261224-overlay32/report.md)
-against the Flash-1214 candidate environment `ds41f-1214` (`ds41f-mlx==0.23.0`
-from `c4b9d03`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, thirty-two ordered
-oMLX 0.7.0 overlays `compressed-growth` through `short-suffix-decode-fused`,
-decode-only Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, identity
-`c852d13a…`): single cold requests, `code_python`, approximate 1K–200K prompt
-targets, 128 requested generation tokens, temperature 0 and reasoning none.
-All eight trials completed 128 tokens (`finish_reason=length`) and reported `0`
-cached tokens. External TTFT includes HTTP/delivery overhead; processing
-throughput is a TTFT-based estimate, not native prefill throughput. Generation
-uses the upstream external first-to-last-content span; MTP acceptance is not a
-table column, although the report retains the Runtime's per-request cycles and
-acceptance (**2.72–3.66 tokens/cycle**, **71.8–84.3 %** across the eight cold
-trials). Immediately after the official campaign, a post-campaign warm
-paired-prefix continuation turn on the same 200K context (**185,113 cached /
-19 new tokens**, 99.99 % hit) measured **0.517 s TTFT**, **63.3 tok/s**
-generation, and **2.539 s** end-to-end. This is a candidate campaign:
-Flash-1214 has no semantic edition or conformance receipt yet, and
-`ds41f-1017` remains the promoted Production installation.
+on the same `ds41f-1214` (`c4b9d03`) environment (all eight trials completed
+128 tokens, 0 cached tokens; post-campaign 200K warm continuation **0.517 s
+TTFT**, **63.3 tok/s**, **2.539 s** end-to-end). Its companion same-prompt
+qualification ([post-fix qualification](../artifacts/bundle-v32-fix-qual-20261224/report.md))
+confirmed that commit `c4b9d03` closed the `compress-index-fused` (#29) numeric
+divergence found in the pre-fix 32-overlay build (`16bc6da`): replaying the
+exact eight v28 prompts produced **8/8 SSE byte-identical** outputs at **46.27
+vs 49.39 ms/cycle (−6.3 %)** over the identical 292 cycles and 79.06 %
+acceptance.
 
-The 2026-12-23 thirty-two-overlay update adds `compress-index-fused` (fused
-decode compressor/indexer Metal kernels), `hc-cross-layer-fused` (cross-layer
-`hc_post` deferral and a 256-thread shared `mix_partial`), `moe-bf16-c6-mma`
-(lossless bf16 MoE activations and C<=6 routed MXFP4 deduplication) and
-`short-suffix-decode-fused` (warm 2<=L<=24 suffixes through
-`decode_block_verify` in <=16-row chunks) after `prefix-resume-guard`. Its
-same-prompt replay of the exact v28 prompts held the 292 cycles / 79.06 %
-acceptance identical at **46.04 vs 49.39 ms/cycle (−6.8 %)** but found that
-**7/8** SSE texts were byte-identical: the 1K reply differed in one phrase
-with the same 128 completion tokens, and a 29-overlay ablation isolated the
-difference to `compress-index-fused` (#29). Commit `c4b9d03` rewrote those
-kernels to match MLX's exact 1-row reduction order (exact FP8 activation
-quantisation + `v41_qdot8`, exact ratio=2 softmax pool / RMSNorm
-`row_reduce`, exact indexer FP4 packing), rebased the dependent overlay, and
-added a `v28 == v29` hash-parity regression test. The post-fix same-prompt
-replay is **8/8 SSE byte-identical** to v28 and measures **46.27 vs
-49.39 ms/cycle (−6.3 %)** at the same 292 cycles and 79.06 % acceptance. The
-cold external campaign below uses fresh prompts and contains no Prefix Resume
-hit.
-
-Against the [2026-12-23 thirty-two-overlay campaign](../artifacts/omlx-external-benchmark-20261223-overlay32/report.md)
-(pre-fix; same overlay set, source `16bc6da`) on the same Flash-1214
-environment (same client, settings, MLX build and checkpoint): cold TTFT
-**−0.8 to +3.4 %** (median **+1.5 %**), processing estimate **−3.3 to
-+0.9 %** (median **−1.5 %**), generation **−38.1 to +10.7 %** (median
-**−5.5 %**), and end-to-end **−0.6 to +29.2 %** (median **+1.6 %**) over all
-eight length-matched sizes. This is a single-observation, mixed external
-result; 1K acceptance was 72.7 % here vs 77.8 % pre-fix, so no broad
-end-to-end speedup is claimed. The controlled same-prompt replay is the
-decode-side evidence for the update (8/8 SSE-identical, −6.3 % ms/cycle).
-
-Against the [2026-12-23 twenty-eight-overlay
-campaign](../artifacts/omlx-external-benchmark-20261223-overlay28/report.md)
-on the same Flash-1214 environment (same client, settings, MLX build and
-checkpoint): cold TTFT **+1.3 to +8.6 %** (median **+6.1 %**) and processing
-estimate **−8.0 to −1.3 %** (median **−5.8 %**) over all eight trials;
-generation **−35.0 to +19.8 %** (median **−7.0 %**) and end-to-end **+1.9 to
-+27.4 %** (median **+5.9 %**) over the seven length-matched sizes (the v28
-128K early stop excludes that size from generation/end-to-end ranges here and
-below).
-
-Against the [2026-12-22 v2 twenty-five-overlay
-campaign](../artifacts/omlx-external-benchmark-20261222-overlay25-v2/report.md)
-on the same Flash-1214 environment (same client, settings, MLX build and
-checkpoint): cold TTFT **+3.5 to +9.6 %** (median **+6.3 %**), processing
-estimate **−8.7 to −3.4 %** (median **−6.0 %**), generation **−51.2 to +25.8 %**
-(median **−1.1 %**), and end-to-end **+3.2 to +48.2 %** (median **+6.0 %**).
-
-Against the [2026-12-17 twenty-one-overlay
-campaign](../artifacts/omlx-external-benchmark-20261217-overlay21/report.md) on
-the same Flash-1214 environment (same client, settings, MLX build and
-checkpoint): cold TTFT **+0.3 to +6.3 %** (median **+4.8 %**), processing
-estimate **−5.9 to −0.3 %** (median **−4.6 %**), generation **−42.3 to +9.0 %**
-(median **−3.7 %**), and end-to-end **+1.4 to +36.0 %** (median **+4.4 %**).
-
-Against the earlier [2026-12-16 twenty-overlay
-campaign](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md)
-(its 64K trial stopped at 80 tokens; seven length-matched sizes for generation
-and end-to-end): cold TTFT
-**+3.0 to +5.8 %** (median **+3.8 %**), processing estimate **−5.6 to −2.9 %**
-(median **−3.7 %**), generation **−47.8 to +7.9 %** (median **+1.0 %**), and
-end-to-end **+2.2 to +42.6 %** (median **+3.4 %**). Against the earlier
-[2026-12-16 sixteen-overlay
-campaign](../artifacts/omlx-external-benchmark-20261216/report.md): cold TTFT
-**+2.4 to +5.4 %** (median **+4.2 %**), processing estimate **−5.1 to −2.3 %**
-(median **−3.9 %**), generation **−46.5 to +8.9 %** (median **−1.3 %**), and
-end-to-end **+1.4 to +40.8 %** (median **+4.0 %**). Against the
-[2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md)
-(twelve overlays through `decode-moe-dedup`), cumulative cold TTFT moves
-**−12.6 to −8.3 %** (median **−10.4 %**), processing estimate **+9.1 to
-+14.4 %** (median **+11.6 %**), generation **−41.8 to +27.0 %** (median
-**+4.7 %**), and end-to-end **−11.9 to +25.0 %** (median **−10.7 %**). Against
-the [2026-12-10 Flash-1017 Production
-campaign](../artifacts/omlx-external-benchmark-20261210/report.md) (different
-checkpoint and Runtime source), cold TTFT moves **−12.4 to −7.1 %** (median
-**−10.0 %**), processing estimate **+7.6 to +14.1 %** (median **+11.0 %**),
-generation **−29.0 to +19.6 %** (median **+1.4 %**), and end-to-end **−11.3 to
-+15.2 %** (median **−10.2 %**). These are single-observation comparisons, not
-paired A/Bs; the [2026-12-23 thirty-two-overlay
-campaign](../artifacts/omlx-external-benchmark-20261223-overlay32/report.md),
-the [2026-12-23 twenty-eight-overlay
-campaign](../artifacts/omlx-external-benchmark-20261223-overlay28/report.md),
-the [2026-12-22 v2 twenty-five-overlay
-campaign](../artifacts/omlx-external-benchmark-20261222-overlay25-v2/report.md),
-the [first 2026-12-22 twenty-five-overlay
-campaign](../artifacts/omlx-external-benchmark-20261222-overlay25/report.md),
-the [2026-12-17 twenty-one-overlay
-campaign](../artifacts/omlx-external-benchmark-20261217-overlay21/report.md),
-the [2026-12-16 twenty-overlay
-campaign](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md),
-the [2026-12-16 sixteen-overlay
-campaign](../artifacts/omlx-external-benchmark-20261216/report.md),
-the [2026-12-15 campaign](../artifacts/omlx-external-benchmark-20261215/report.md),
-the [2026-12-10 campaign](../artifacts/omlx-external-benchmark-20261210/report.md),
-the [2026-12-09 campaign](../artifacts/omlx-external-benchmark-20261209/report.md),
-the [2026-12-05 campaign](../artifacts/omlx-external-benchmark-20261205/report.md),
-the [2026-12-03 campaign](../artifacts/omlx-external-benchmark-20261203/report.md)
-and the [2026-11-01 campaign](../artifacts/omlx-external-benchmark/report.md)
-remain retained as historical series. The [2026-11-30 measured
-baseline](performance-baseline-20261130/README.md) records the earlier installed
-payload at 2K–200K with 512-token generations, cold/warm/continuation requests,
-Runtime phases and MTP acceptance.
+The full retired external series remains retained for historical reference:
+[2026-12-24 thirty-two-overlay fix](../artifacts/omlx-external-benchmark-20261224-overlay32/report.md),
+[2026-12-23 thirty-two-overlay pre-fix](../artifacts/omlx-external-benchmark-20261223-overlay32/report.md),
+[2026-12-23 twenty-eight-overlay](../artifacts/omlx-external-benchmark-20261223-overlay28/report.md),
+[2026-12-22 v2 twenty-five-overlay](../artifacts/omlx-external-benchmark-20261222-overlay25-v2/report.md),
+[first 2026-12-22 twenty-five-overlay](../artifacts/omlx-external-benchmark-20261222-overlay25/report.md),
+[2026-12-17 twenty-one-overlay](../artifacts/omlx-external-benchmark-20261217-overlay21/report.md),
+[2026-12-16 twenty-overlay](../artifacts/omlx-external-benchmark-20261216-overlay20/report.md),
+[2026-12-16 sixteen-overlay](../artifacts/omlx-external-benchmark-20261216/report.md),
+[2026-12-15 twelve-overlay](../artifacts/omlx-external-benchmark-20261215/report.md),
+[2026-12-10 Flash-1017 Production](../artifacts/omlx-external-benchmark-20261210/report.md),
+[2026-12-09](../artifacts/omlx-external-benchmark-20261209/report.md),
+[2026-12-05](../artifacts/omlx-external-benchmark-20261205/report.md),
+[2026-12-03](../artifacts/omlx-external-benchmark-20261203/report.md), and
+[2026-11-01](../artifacts/omlx-external-benchmark/report.md).
+The [2026-11-30 measured baseline](performance-baseline-20261130/README.md)
+records the earlier installed payload at 2K–200K with 512-token generations,
+cold/warm/continuation requests, Runtime phases and MTP acceptance.
 
 ## Current disposition of recorded recommendations
 

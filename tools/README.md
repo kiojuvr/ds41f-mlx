@@ -56,6 +56,15 @@ cover bounded, source-scoped serving/operator cases. `observe_native_selection.p
 observes the canonical installed launcher rather than owning another Runtime.
 `qualify_production_sessions.py` checks logical-session behavior.
 
+`bench_workloads.py` and `run_workload_benchmark.py` (with the pinned first-party
+corpus `bench_workloads_corpus.json.gz`) implement the self-contained
+`ds41f-bench-v1` workload-specific repeated-median benchmark suite published in
+the root README (`code_gen_32k`, `code_edit_8k`, `prose_8k`, Native `/v1/messages`
+`structured_tool_8k`, `stochastic_32k`, `warm_turn_32k`, `prefill_32k`,
+`prefix_resume_36k`, and `long_128k`), including Phase 0 full warmup (`d5`/`d15`/32K),
+Runtime `MTP[0]` alignment, wire verification, and cross-campaign 0-bit SSE parity
+diffs.
+
 `bench_public_mtp.py`, the MTP startup/verification/attention/head and target-prefill
 bench/profile/summarize tools, cache-hit diagnostics, and bit-exact kernel/template
 comparators remain optional affected-boundary diagnostics. They load models or
