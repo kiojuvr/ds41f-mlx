@@ -403,49 +403,50 @@ requires its dedicated session/fence client; its bounds do not apply to ordinary
 ## Measured performance
 
 On a **Mac Studio M3 Ultra (512 GB)** running the **unquantized official
-DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **52.7–160.7 tok/s**
-median decode across real local-agent workloads (**66.5 tok/s** 32K code
-generation, **93.9 tok/s** Native `/v1/messages` structured tool calls,
-**160.7 tok/s** real-file code editing), **1,040 tok/s** cold prompt processing
-at 32K (**1,044.5 tok/s** at 128K), **318 ms / 448 ms** warm multi-turn TTFT at
-32K / 128K (**277×** lower TTFT than 128K cold prefill), and **2.39×** faster
-TTFT on mid-session edited-prefix reuse.
+DeepSeek-V4.1-Flash-1214** checkpoint, `ds41f-mlx` sustains **53.1–161.9 tok/s**
+median decode across real local-agent workloads (**67.2 tok/s** 32K code
+generation, **94.3 tok/s** Native `/v1/messages` structured tool calls,
+**161.9 tok/s** real-file code editing), **1,044.9 tok/s** cold prompt
+processing at 32K (**985.4 tok/s** at 128K), **262 ms / 379 ms** warm
+multi-turn TTFT at 32K / 128K (**347×** lower TTFT than 128K cold prefill),
+and **2.32×** faster TTFT on mid-session edited-prefix reuse.
 
 - **Benchmark:** self-contained **`ds41f-bench-v1`** workload-specific
   repeated-median suite ([tools/bench_workloads.py](tools/bench_workloads.py),
   [tools/run_workload_benchmark.py](tools/run_workload_benchmark.py), pinned
   first-party corpus `tools/bench_workloads_corpus.json.gz`), replacing the
-  retired single-shot external `jundot/omlx` benchmark. Measured **2026-12-24**
+  retired single-shot external `jundot/omlx` benchmark. Measured **2026-12-25**
   over loopback HTTP (`127.0.0.1:8000`, `reasoning_effort=none` / Thinking OFF)
   after a discarded 3-part full warmup (`d5` decode, `d15` context-copy wide
   verify, and 32K cold prefill).
-- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 32 oMLX 0.7.0
-  overlays through `short-suffix-decode-fused`, native GLM, paired MTP,
-  `DecodePipeline(8)`, `MLX 0.33.0.dev20261205+f581aec`, source `c4b9d03`).
+- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 33 oMLX 0.7.0
+  overlays through `decode-mix-cert-tree-opt`, P6 short-suffix fused append,
+  recalibrated DSpark linear/tree cost curves, native GLM, paired MTP,
+  `DecodePipeline(8)`, `MLX 0.33.0.dev20261205+f581aec`, source `00b1ab7`).
   This is a **candidate** campaign (`ds41f-1017` remains the promoted
   Production installation).
-- **Details:** [Full report, raw wire logs, MTP stage breakdown, and 185/185 verification](artifacts/workload-benchmark-20261224-overlay32/report.md)
-  · [Performance interpretation & retired historical oMLX series](docs/performance.md)
+- **Details:** [Full report, raw wire logs, MTP stage breakdown, and 185/185 verification](artifacts/workload-benchmark-20261225-overlay33/report.md)
+  · [Performance interpretation & historical benchmark series](docs/performance.md)
 
 ### Workload decode & multi-turn (paired-prefix warm hits, N = 5 median)
 
 | Workload | Route | Context / new / gen | TTFT median | Generation tok/s median (IQR) | ms/cycle median (IQR) | MTP tok/c (accept) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Code generation (32K) | Chat | 32,661 / 2 / 256 | 144 ms | **66.5** (0.1) | 42.08 (0.02) | 2.98 (77.1%) |
-| Code edit / rewrite (8K) | Chat | 8,549 / 2 / 512 | 110 ms | **160.7** (0.6) | 77.25 (0.10) | 12.80 (99.4%) |
-| Technical prose (8K) | Chat | 7,597 / 2 / 256 | 114 ms | **52.7** (0.1) | 38.37 (0.12) | 2.15 (61.9%) |
-| Structured tool call (8K) | Messages | 7,943 / 2 / 153 | 116 ms | **93.9** (0.2) | 52.93 (0.21) | 5.28 (91.7%) |
-| Stochastic `T=1.0` (32K) | Chat | 32,661 / 2 / 256 | 145 ms | **56.3** (2.2) | 45.71 (0.65) | 2.72 (73.4%) |
-| Warm multi-turn (+19 tok, 32K) | Chat | 32,936 / 19 / 256 | **318 ms** | **59.6** (1.4) | 44.42 (1.48) | 2.81 (74.9%) |
+| Code generation (32K) | Chat | 32,661 / 2 / 256 | 140 ms | **67.2** (0.1) | 40.05 (0.08) | 2.88 (79.7%) |
+| Code edit / rewrite (8K) | Chat | 8,549 / 2 / 512 | 109 ms | **161.9** (0.4) | 76.89 (0.08) | 12.80 (99.6%) |
+| Technical prose (8K) | Chat | 7,597 / 2 / 256 | 112 ms | **53.1** (0.2) | 36.32 (0.17) | 2.06 (64.4%) |
+| Structured tool call (8K) | Messages | 7,943 / 2 / 153 | 114 ms | **94.3** (0.7) | 52.65 (0.32) | 5.28 (91.7%) |
+| Stochastic `T=1.0` (32K) | Chat | 32,661 / 2 / 256 | 140 ms | **53.8** (3.5) | 45.73 (1.36) | 2.61 (74.3%) |
+| Warm multi-turn (+19 tok, 32K) | Chat | 32,936 / 19 / 256 | **262 ms** | **58.0** (4.9) | 43.18 (1.24) | 2.67 (77.1%) |
 
 ### Cold prefill, edited-prefix resume & 128K long context (N = 3 median)
 
 | Workload | Prompt / reused / gen | TTFT median (IQR) | Processing / speedup | Decode tok/s median (IQR) | ms/cycle |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Cold prefill (32K, N=3) | 32,645 / 0 / 16 | **31.39 s** (0.03 s) | **1,040.0 tok/s** | — | — |
-| Edited-prefix resume (36K, N=3) | 37,134 / strict cone / 128 | **17.06 s** (0.16 s) | **2.39×** vs 40.74 s cold | **56.8** (4.5) | 42.99 |
-| Long context 128K cold seed (N=1) | 129,487 / 0 / 128 | 123.97 s | **1,044.5 tok/s** | 64.2 | 43.65 |
-| Long context 128K warm turn (N=3) | 129,637 / 129,615 / 256 | **448 ms** (6 ms) | **277×** lower TTFT | **69.4** (12.0) | 46.23 |
+| Cold prefill (32K, N=3) | 32,645 / 0 / 16 | **31.24 s** (0.02 s) | **1,044.9 tok/s** | — | — |
+| Edited-prefix resume (36K, N=3) | 37,134 / strict cone / 128 | **18.18 s** (0.23 s) | **2.32×** vs 42.12 s cold | **57.4** (3.2) | 41.55 |
+| Long context 128K cold seed (N=1) | 129,487 / 0 / 128 | 131.41 s | **985.4 tok/s** | 61.2 | 42.73 |
+| Long context 128K warm turn (N=3) | 129,637 / 129,615 / 256 | **379 ms** (6 ms) | **347×** lower TTFT | **59.3** (5.3) | 44.49 |
 
 **How to read these numbers:**
 
@@ -454,27 +455,27 @@ TTFT on mid-session edited-prefix reuse.
   spikes, and random-prefix MTP acceptance jitter—masking small stacked
   optimizations. Here, every greedy workload runs fixed prompts (`1/5` unique
   SSE hash across all 5 repeats) after a full warmup, holding steady-state
-  spread to **0.02–0.21 ms/cycle IQR** on deterministic decode and **0.03 s
-  IQR** on 32K cold prefill while automatically rejecting single-trial spikes
-  (IQR exposes any transient outlier, such as one slower repeat on 128K warm
-  continuation).
+  spread to **0.08–0.32 ms/cycle IQR** on deterministic decode and **0.02 s
+  IQR** on 32K cold prefill while automatically rejecting single-trial spikes.
 - **Workload & MTP acceptance range:** Speculative MTP throughput reflects task
-  predictability—from **52.7 tok/s** on non-repetitive technical prose (61.9 %
-  acceptance, `d5`) and **56.3 tok/s** under production default stochastic
-  sampling (`T=1.0`, `top_p=0.95`), to **66.5 tok/s** on 32K code generation,
-  **93.9 tok/s** on Native `/v1/messages` tool calls (91.7 % acceptance), and
-  **160.7 tok/s** on real-file code editing (**99.4 %** acceptance, **12.80
+  predictability—from **53.1 tok/s** on non-repetitive technical prose (64.4 %
+  acceptance, `d5`) and **53.8 tok/s** under production default stochastic
+  sampling (`T=1.0`, `top_p=0.95`), to **67.2 tok/s** on 32K code generation,
+  **94.3 tok/s** on Native `/v1/messages` tool calls (91.7 % acceptance), and
+  **161.9 tok/s** on real-file code editing (**99.6 %** acceptance, **12.80
   tokens/cycle** via `context-copy` + 16-row verify).
-- **Agent session reuse:** Paired-prefix warm continuation cuts TTFT to
-  **318 ms** at 32K (+19 new tokens via `short-suffix-decode-fused`) and
-  **448 ms** at 128K (+22 new tokens). When a prior prompt is edited mid-stream
-  at 36K, strict-cone Prefix Resume cuts TTFT **2.39×** (**40.74 s → 17.06 s**)
-  without a full cache hit.
+- **Agent session reuse:** Paired-prefix warm continuation wired through P6
+  short-suffix fused decode cuts TTFT to **262 ms** at 32K (+19 new tokens,
+  **−17.7 %** vs 32-overlay prefill) and **379 ms** at 128K (+22 new tokens,
+  **−15.4 %**). When a prior prompt is edited mid-stream at 36K, strict-cone
+  Prefix Resume cuts TTFT **2.32×** (**42.12 s → 18.18 s**) without a full
+  cache hit.
 - **Methodology & scope:** External TTFT includes loopback HTTP/JSON/Recipe
   overhead; `ms/cycle` is taken directly from Runtime `MTP[0]` logs aligned 1:1
-  with wire requests (**2,293** measured warm-decode cycles across 30 trials,
-  aggregate **46.21 ms/cycle**). Single-operator loopback concurrency
-  (`max_num_seqs=1`), Thinking OFF; not an SLA or context-ceiling guarantee.
+  with wire requests (**2,375** measured warm-decode cycles across 30 trials,
+  aggregate **44.90 ms/cycle** vs **46.21 ms/cycle** on 32 overlays).
+  Single-operator loopback concurrency (`max_num_seqs=1`), Thinking OFF; not an
+  SLA or context-ceiling guarantee.
 
 ## Current limitations
 
