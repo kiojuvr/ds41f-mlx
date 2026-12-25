@@ -24,6 +24,7 @@ from starlette.types import Receive, Scope, Send
 from ds41f_mlx.config import load_runtime_config
 from .capacity import checkpoint_config, vision_capacity
 from ds41f_mlx.serving.deepseek_recipe_backend import DeepSeekRecipeRuntimeBackend, RecipePreparedRequest, DEFAULT_RECIPE, DEFAULT_MODEL_ID, MODEL_ALIASES
+from ds41f_mlx.serving.recipe_encode_cache import encode_conversation_cached
 from ds41f_mlx.serving.request_policy import validate_stateful_chat_request_policy
 
 PROTOCOL_TYPES = {
@@ -130,7 +131,7 @@ def prepare_request(protocol: str, body: bytes, *, tokenizer: Any, recipe_path: 
     rendered = encoding.render_conversation(converted.conversation)
     render_s = perf_counter() - render_t0
     encode_t0 = perf_counter()
-    token_ids = [int(x) for x in encoding.encode(converted.conversation)]
+    token_ids = encode_conversation_cached(encoding, tokenizer, converted.conversation, rendered)
     encode_s = perf_counter() - encode_t0
     multimodal = None
     historical = ()

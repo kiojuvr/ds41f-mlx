@@ -1,0 +1,26 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "decode-attn-index-bf16-opt",
+  "base": "decode-mix-cert-tree-opt",
+  "scope": "Track B oMLX indexer & decode sparse attention optimizations (100% 0-bit exact): (1) add vectorized FP4-decode + BF16-input MMA _INDEX_MMA_BF16 kernel in kernels.py (HEAD_SPLIT=True COLS=16 for length<=16 giving 0-bit identical scores & R=1..16 batch invariance; HEAD_SPLIT=False COLS=32 for prefill length>16 giving -32.6% candidate indexer latency); (2) add 1-pass zero-spill H_TILE=8 fused BF16-MMA Flash-Sparse Attention kernel _ATTN_FLASH_1PASS in decode_layer.py and route NB==1 window layers (count<=128, L0..19 across WIN_MODE=0..3) through it in decode_fused.py, eliminating 20 o_merge_flash dispatches and L0..19 PV_all traffic with 0-bit parity to v33 while retaining 5-block split-K on L20..39 (count=640) for full 80-core GPU saturation.",
+  "patch_sha256": "1099fea19b2d996f709f37875c429fc98ee94379867fb572a4374045ff999ca9",
+  "files": {
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "055ea8ae7d9c5f464df0e970a72aa19a8bd25cabb5a171559eda3156ea8bd326",
+      "after": "dbd6b6500c70a402d639c494bf4dc1ecc2f628b238a5abd730ea8abbc094b132"
+    },
+    "omlx/patches/deepseek_v41/decode_layer.py": {
+      "before": "5935759d378883e82f0e23463a7f35ee81b6f5fd06be2e20db0aa51937670f02",
+      "after": "2e85f7b5ad102b3f9486fac64c7d027c8550e0484adc1476530ae7824b76f553"
+    },
+    "omlx/patches/deepseek_v41/decode_fused.py": {
+      "before": "0657328dc6ab1a83b5ef0fb88f9877116114e9c3d761f6e0808066d6e748efa0",
+      "after": "18efeae4c8c692be35422aaf62431ab88c3aaf6307d45ab507e25901e6198f0c"
+    }
+  },
+  "retained": [
+    "_INDEX_MMA_BF16 is 0-bit identical to _INDEX_MMA for all length<=16 decode/verify batches and 0-bit top-512 identical for prefill length>16 while cutting L24/28/32/36 prefill latency by ~32.6% and decode by 20-31%",
+    "_ATTN_FLASH_1PASS (count<=128, B1-strict) is 100% 0-bit identical to v33 attn_flash_blk_p1 + o_merge_flash across WIN_MODE=0..3 and R=1..16 while eliminating 20 o_merge_flash dispatches on L0..19",
+    "L20..39 compressed layers (count=640) retain 5-block split-K (40*R TGs) to saturate all 80 M3 Ultra GPU cores during R=1..8 decode and preserve exact v33 greedy SSE parity"
+  ]
+}

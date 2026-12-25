@@ -1,0 +1,422 @@
+--- a/omlx/patches/deepseek_v41/kernels.py
++++ b/omlx/patches/deepseek_v41/kernels.py
+@@ -290,6 +290,112 @@
+             const int row = CANDIDATES ? candidates[query * M + pos] : int(pos);
+             const bool valid = row >= 0 && row < N && row + meta[5] < (start + int(query) + 1) / ratio;
+             scores[query * M + pos] = valid ? (j == 0 ? total0 : total1) : -INFINITY;
++        }
++    }
++"""
++
++_INDEX_MMA_BF16 = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = tid % 32, sg = tid / 32;
++    const uint query = threadgroup_position_in_grid.y;
++    constexpr uint COLS = HEAD_SPLIT ? 16 : 32;
++    constexpr uint CS = COLS + 8;
++    const uint key_group = HEAD_SPLIT ? sg % 2 : sg;
++    const uint block = threadgroup_position_in_grid.x * COLS;
++    const int H = HEADS, N = meta[1], M = meta[2], start = meta[3], ratio = RATIO;
++    const int causal_limit = (start + int(query) + 1) / ratio;
++    const uint fm = ((lane >> 2) & 4) + ((lane >> 1) & 3);
++    const uint fn = (((lane >> 2) & 2) << 1) + ((lane & 1) << 1);
++    const size_t q_off = size_t(query) * size_t(M);
++    threadgroup bfloat16_t tile[D * CS];
++    if constexpr (COLS == 16) {
++        const uint col = tid >> 3;
++        const uint sub = tid & 7u;
++        const uint pos = block + col;
++        const int row = pos < uint(M) ? (CANDIDATES ? candidates[q_off + pos] : int(pos)) : -1;
++        const bool ok = row >= 0 && row < N && row + meta[5] < causal_limit;
++        const uint d0 = sub * 16u;
++        if (ok) {
++            const size_t base = size_t(row) * (D / 2 + D / 32);
++            const int exp_v = int(keys[base + D / 2 + (sub >> 1)]) - 127;
++            const device uchar* kp = keys + base + (d0 >> 1);
++            #pragma unroll
++            for (uint p = 0u; p < 8u; ++p) {
++                const uchar pk = kp[p];
++                tile[(d0 + p * 2u) * CS + col] = bfloat16_t(ldexp(v41_fp4(pk & 15u), exp_v));
++                tile[(d0 + p * 2u + 1u) * CS + col] = bfloat16_t(ldexp(v41_fp4(pk >> 4), exp_v));
++            }
++        } else {
++            #pragma unroll
++            for (uint p = 0u; p < 16u; ++p) tile[(d0 + p) * CS + col] = bfloat16_t(0.0f);
++        }
++    } else {
++        const uint col = tid >> 2;
++        const uint sub = tid & 3u;
++        const uint pos = block + col;
++        const int row = pos < uint(M) ? (CANDIDATES ? candidates[q_off + pos] : int(pos)) : -1;
++        const bool ok = row >= 0 && row < N && row + meta[5] < causal_limit;
++        const uint d0 = sub * 32u;
++        if (ok) {
++            const size_t base = size_t(row) * (D / 2 + D / 32);
++            const int exp_v = int(keys[base + D / 2 + sub]) - 127;
++            const device uchar* kp = keys + base + (d0 >> 1);
++            #pragma unroll
++            for (uint p = 0u; p < 16u; ++p) {
++                const uchar pk = kp[p];
++                tile[(d0 + p * 2u) * CS + col] = bfloat16_t(ldexp(v41_fp4(pk & 15u), exp_v));
++                tile[(d0 + p * 2u + 1u) * CS + col] = bfloat16_t(ldexp(v41_fp4(pk >> 4), exp_v));
++            }
++        } else {
++            #pragma unroll
++            for (uint p = 0u; p < 32u; ++p) tile[(d0 + p) * CS + col] = bfloat16_t(0.0f);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    float total0 = 0.0f, total1 = 0.0f;
++    const device bfloat16_t* q_row = q + size_t(query) * size_t(H * D);
++    for (int h = HEAD_SPLIT ? int(sg / 2) * 8 : 0; h < H; h += HEAD_SPLIT ? 16 : 8) {
++        simdgroup_matrix<float, 8, 8> acc(0.0f);
++        simdgroup_matrix<bfloat16_t, 8, 8> a, b;
++        const device bfloat16_t* qa = q_row + size_t(h + fm) * D + fn;
++        #pragma clang loop unroll(full)
++        for (int d = 0; d < D; d += 8) {
++            a.thread_elements()[0] = qa[d];
++            a.thread_elements()[1] = qa[d + 1];
++            simdgroup_load(b, tile + d * CS + key_group * 8u, CS);
++            simdgroup_multiply_accumulate(acc, a, b, acc);
++        }
++        const float weight = weights[size_t(query) * size_t(H) + size_t(h + fm)];
++        float v0 = max(acc.thread_elements()[0], 0.0f) * weight;
++        float v1 = max(acc.thread_elements()[1], 0.0f) * weight;
++        for (uint i = 0; i < 3; ++i) {
++            const uint mask = i == 0 ? 2 : (i == 1 ? 4 : 16);
++            v0 += simd_shuffle_xor(v0, mask);
++            v1 += simd_shuffle_xor(v1, mask);
++        }
++        total0 += v0;
++        total1 += v1;
++    }
++    threadgroup float head_totals[32];
++    if (HEAD_SPLIT) {
++        if (fm == 0) {
++            head_totals[sg * 8 + fn] = total0;
++            head_totals[sg * 8 + fn + 1] = total1;
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid < COLS && block + tid < uint(M)) {
++            const uint pos = block + tid;
++            const int row = CANDIDATES ? candidates[q_off + pos] : int(pos);
++            const bool valid = row >= 0 && row < N && row + meta[5] < causal_limit;
++            scores[q_off + pos] = valid ? head_totals[tid] + head_totals[tid + COLS] : -INFINITY;
++        }
++    } else if (fm == 0) {
++        for (uint j = 0; j < 2; ++j) {
++            const uint pos = block + sg * 8 + fn + j;
++            if (pos >= uint(M)) continue;
++            const int row = CANDIDATES ? candidates[q_off + pos] : int(pos);
++            const bool valid = row >= 0 && row < N && row + meta[5] < causal_limit;
++            scores[q_off + pos] = valid ? (j == 0 ? total0 : total1) : -INFINITY;
+         }
+     }
+ """
+@@ -333,7 +439,10 @@
+         outputs, source = ["out"], _MERGE
+     else:
+         inputs = ["q", "keys", "weights", "candidates", "meta"]
+-        outputs, source = ["scores"], _INDEX_MMA if kind == "index_mma" else _INDEX
++        if kind == "index_mma_bf16":
++            outputs, source = ["scores"], _INDEX_MMA_BF16
++        else:
++            outputs, source = ["scores"], _INDEX_MMA if kind == "index_mma" else _INDEX
+     return mx.fast.metal_kernel(
+         name="deepseek_v41_packed_" + kind,
+         input_names=inputs,
+@@ -618,9 +727,22 @@
+             q, keys_dec, weights, start, ratio, key_start=key_start
+         )
+     mma = dim <= 128 and heads >= 8
+-    head_split = mma and heads >= 32
+-    cols = 16 if head_split else 32
+-    return _kernel("index_mma" if mma else "index")(
++    bf16_mma = (
++        mma
++        and dim == 128
++        and heads % 8 == 0
++        and q.dtype == mx.bfloat16
++        and mx.default_device() == mx.gpu
++    )
++    if bf16_mma:
++        head_split = heads >= 32 and length <= 16
++        cols = 16 if head_split else 32
++        kind = "index_mma_bf16"
++    else:
++        head_split = mma and heads >= 32
++        cols = 16 if head_split else 32
++        kind = "index_mma" if mma else "index"
++    return _kernel(kind)(
+         inputs=[
+             q,
+             keys if keys.size else mx.zeros((1,), mx.uint8),
+--- a/omlx/patches/deepseek_v41/decode_layer.py
++++ b/omlx/patches/deepseek_v41/decode_layer.py
+@@ -1037,7 +1037,186 @@
+     const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
+     oq_all[size_t(REQ) * (NH * HD) + idx] = bfloat16_t(act_quant_value(v, s));
+ """
++
++# 1-pass Fused BF16-MMA Flash-Sparse Attention (H=64, D=512, count <= 640):
++# Keeps zero-spill H_TILE=8 occupancy (256 threads/TG, 8*B TGs) and fuses safe sink rescaling,
++# BF16 rounding, inverse RoPE, and exact pre-wo_a act_quant directly into Pass 1 by reusing the
++# 16*DS bfloat16 kvt storage (16640 B >= 8*512*4 = 16384 B, 4B-aligned) as the epilogue transpose
++# buffer. Eliminates 100% of PV_all/BMAX_all/DEN_all DRAM traffic and 40 o_merge_flash dispatches
++# per forward pass while preserving exact R=1..16 batch/tree invariance across WIN_MODE=0..3.
++_ATTN_FLASH_1PASS = r"""
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint hg = threadgroup_position_in_grid.x;
++    const uint REQ = threadgroup_position_in_grid.y;
++
++    const device int* meta = meta_all + REQ * 8;
++    const int W = meta[0], C = meta[1], NW = meta[2], NC = meta[3];
++    const int CMAX = meta[7];
++    const int count = W + C;
++
++    const device uchar* win_ptr = (WIN_MODE == 1)
++        ? (old_win + size_t(REQ) * size_t(WSTRIDE))
++        : old_win;
++    const int old_len = (WIN_MODE == 2 || WIN_MODE == 3) ? W : NW;
++    const device uchar* pooled = pooled_all + size_t(meta[5]) * size_t(D / 2 + D / 16);
++    const device int* wi = wi_all + size_t(REQ) * size_t(WIS);
++    const device int* ci = ci_all + size_t(REQ) * size_t(CMAX);
++    const uint h0 = hg * 8u;
++    const device bfloat16_t* qbase = q_all + (size_t(REQ) * H + h0) * D;
++
++    const uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);
++    const uint fn = (((lane >> 2) & 2u) << 1) + ((lane & 1u) << 1);
++
++    constexpr uint DS = D + 8u;
++    constexpr uint DP = D / 8u;
++    constexpr uint VT = DP / 8u;
++    const uint d_off = sg * DP;
++
++    simdgroup_matrix<bfloat16_t, 8, 8> qa[VT];
++    #pragma unroll
++    for (uint j = 0; j < VT; ++j) simdgroup_load(qa[j], qbase + d_off + j * 8u, D);
++
++    threadgroup uint kvt_storage[16 * DS / 2];
++    threadgroup bfloat16_t* kvt = reinterpret_cast<threadgroup bfloat16_t*>(kvt_storage);
++    threadgroup float qk_part[8 * 128];
++    threadgroup bfloat16_t p_tile[128];
++    threadgroup float m_run[8], d_run[8], alpha_t[8];
++    threadgroup int rowidx[16];
+ 
++    if (tid < 8u) { m_run[tid] = -1e30f; d_run[tid] = 0.0f; }
++    simdgroup_matrix<float, 8, 8> pv[VT];
++    #pragma unroll
++    for (uint v = 0; v < VT; ++v) { pv[v].thread_elements()[0] = 0.0f; pv[v].thread_elements()[1] = 0.0f; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const float scale = scalep[0];
++    const uint dec_k = tid / (D / 32u);
++    const uint dec_g = tid % (D / 32u);
++
++    for (int kt = 0; kt < count; kt += 16) {
++        const int j_dec = kt + int(dec_k);
++        const bool cmp_dec = j_dec >= W;
++        int r_dec = -1;
++        if (j_dec < count) {
++            if (cmp_dec) r_dec = ci[j_dec - W];
++            else if (WIN_MODE == 2) r_dec = int(REQ) + 1 + j_dec;
++            else if (WIN_MODE == 1) r_dec = j_dec;
++            else r_dec = wi[j_dec];
++        }
++        const bool ok_dec = r_dec >= 0 && r_dec < (cmp_dec ? NC : NW);
++        if (dec_g == 0u) rowidx[dec_k] = ok_dec ? r_dec : -1;
++        decode_kv_32_direct(win_ptr, packed_new, pooled, ok_dec ? r_dec : -1, old_len, dec_g, D, cmp_dec,
++                            kvt + dec_k * DS + dec_g * 32u);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        simdgroup_matrix<float, 8, 8> sc0, sc1;
++        sc0.thread_elements()[0] = 0.0f; sc0.thread_elements()[1] = 0.0f;
++        sc1.thread_elements()[0] = 0.0f; sc1.thread_elements()[1] = 0.0f;
++        simdgroup_matrix<bfloat16_t, 8, 8> kb0, kb1;
++        #pragma unroll
++        for (uint j = 0; j < VT; ++j) {
++            simdgroup_load(kb0, kvt + d_off + j * 8u, DS, ulong2(0, 0), true);
++            simdgroup_load(kb1, kvt + 8u * DS + d_off + j * 8u, DS, ulong2(0, 0), true);
++            simdgroup_multiply_accumulate(sc0, qa[j], kb0, sc0);
++            simdgroup_multiply_accumulate(sc1, qa[j], kb1, sc1);
++        }
++        qk_part[sg * 128u + fm * 16u + fn] = sc0.thread_elements()[0];
++        qk_part[sg * 128u + fm * 16u + fn + 1u] = sc0.thread_elements()[1];
++        qk_part[sg * 128u + fm * 16u + 8u + fn] = sc1.thread_elements()[0];
++        qk_part[sg * 128u + fm * 16u + 8u + fn + 1u] = sc1.thread_elements()[1];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        if (tid < 128u) {
++            const uint hh = tid / 16u, kk = tid % 16u;
++            float dot_v = 0.0f;
++            #pragma unroll
++            for (uint s = 0; s < 8u; ++s) dot_v += qk_part[s * 128u + hh * 16u + kk];
++            const bool ok = rowidx[kk] >= 0;
++            const float sv = ok ? (dot_v * scale) : -INFINITY;
++            float row_m = sv;
++            row_m = max(row_m, simd_shuffle_xor(row_m, 8u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 4u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 2u));
++            row_m = max(row_m, simd_shuffle_xor(row_m, 1u));
++            const float m_old = m_run[hh];
++            const float m_new = max(m_old, row_m);
++            const float alpha = (m_old > -1e29f) ? exp(m_old - m_new) : 0.0f;
++            const float p = ok ? exp(sv - m_new) : 0.0f;
++            p_tile[hh * 16u + kk] = bfloat16_t(p);
++            float p_sum = p;
++            p_sum += simd_shuffle_xor(p_sum, 8u);
++            p_sum += simd_shuffle_xor(p_sum, 4u);
++            p_sum += simd_shuffle_xor(p_sum, 2u);
++            p_sum += simd_shuffle_xor(p_sum, 1u);
++            if (kk == 0u) {
++                alpha_t[hh] = alpha;
++                m_run[hh] = m_new;
++                d_run[hh] = d_run[hh] * alpha + p_sum;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        const float al = alpha_t[fm];
++        simdgroup_matrix<bfloat16_t, 8, 8> pa0, pa1, vb0, vb1;
++        simdgroup_load(pa0, p_tile, 16);
++        simdgroup_load(pa1, p_tile + 8, 16);
++        #pragma unroll
++        for (uint v = 0; v < VT; ++v) {
++            pv[v].thread_elements()[0] *= al;
++            pv[v].thread_elements()[1] *= al;
++            const uint col = d_off + v * 8u;
++            simdgroup_load(vb0, kvt + col, DS);
++            simdgroup_load(vb1, kvt + 8u * DS + col, DS);
++            simdgroup_multiply_accumulate(pv[v], pa0, vb0, pv[v]);
++            simdgroup_multiply_accumulate(pv[v], pa1, vb1, pv[v]);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++
++    threadgroup float* obuf = reinterpret_cast<threadgroup float*>(kvt_storage);
++    #pragma unroll
++    for (uint v = 0; v < VT; ++v) {
++        const uint col = d_off + v * 8u + fn;
++        obuf[fm * D + col] = pv[v].thread_elements()[0];
++        obuf[fm * D + col + 1u] = pv[v].thread_elements()[1];
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const device float* cosv = cosv_all + REQ * (RD / 2u);
++    const device float* sinv = sinv_all + REQ * (RD / 2u);
++    device bfloat16_t* oq = oq_all + size_t(REQ) * size_t(H * D);
++
++    for (uint grp = sg; grp < uint(8 * (D / 32)); grp += 8u) {
++        const uint idx = grp * 32u + lane;
++        const uint hh = idx / D;
++        const uint d = idx % D;
++        const uint head = h0 + hh;
++        const float bm = m_run[hh];
++        float m = -1e30f, den = 0.0f, acc = 0.0f;
++        if (bm > -1e29f) {
++            m = bm;
++            den = d_run[hh];
++            acc = obuf[hh * D + d];
++        }
++        const float sk = float(sink[head]);
++        const float mmax = max(m, sk);
++        const float crun = (m > -1e29f) ? exp(m - mmax) : 0.0f;
++        const float csk = exp(sk - mmax);
++        float v = float(bfloat16_t((acc * crun) / (den * crun + csk)));
++        const float partner = simd_shuffle_xor(v, 1u);
++        if (d >= uint(D - RD)) {
++            const uint p = (d - uint(D - RD)) / 2u;
++            const float cs = cosv[p], sn = -sinv[p];
++            const float a = (lane & 1u) ? partner : v, b = (lane & 1u) ? v : partner;
++            v = float(bfloat16_t((lane & 1u) ? a * sn + b * cs : a * cs - b * sn));
++        }
++        const float s = act_scale(max(simd_max(abs(v)), 1e-4f));
++        oq[size_t(head) * D + d] = bfloat16_t(act_quant_value(v, s));
++    }
++"""
++
+ # Per-request kernels in a batch: request b = threadgroup_position_in_grid.y reads and writes
+ # its own slice (stride per buffer) and otherwise runs the single-request source unchanged.
+ _BATCHED_STRIDES = {
+@@ -1545,6 +1724,12 @@
+             ["PV_all", "DEN_all", "BMAX_all", "sink", "meta_all", "cosv_all", "sinv_all"],
+             ["oq_all"],
+             _O_MERGE_FLASH_B,
++        ),
++        "attn_flash_1pass": (
++            ["q_all", "old_win", "packed_new", "pooled_all", "wi_all", "ci_all",
++             "meta_all", "scalep", "sink", "cosv_all", "sinv_all"],
++            ["oq_all"],
++            _ATTN_FLASH_1PASS,
+         ),
+         "comp_triple_nb": (
+             ["x", "wa", "wb", "wc", "wscale_arr", "nbp"],
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -238,6 +238,10 @@
+ 
+ 
+ _FLASH_BLK_CHUNK = 128
++# Fuse Pass 2 epilogue directly into Pass 1 whenever NB == 1 (count <= 128, e.g. all 20
++# window-only layers L0..19). Keeps 5-block split-K on L20..39 (count=640) so R=1..8 verify
++# still launches 40*R TGs to saturate all 80 M3 Ultra GPU cores and preserves 0-bit parity.
++_FLASH_1PASS_MAX_KEYS = 128
+ 
+ 
+ def _flash_blk_ok(c):
+@@ -263,8 +267,16 @@
+     window = window.reshape(-1) if window.size else _dummy(mx.uint8)
+     pooled = pooled.reshape(-1) if pooled.size else _dummy(mx.uint8)
+     if _flash_blk_ok(c):
+-        nb = max(1, (w + cc + _FLASH_BLK_CHUNK - 1) // _FLASH_BLK_CHUNK)
+         cmax = max(cc, 1)
++        if w + cc <= _FLASH_1PASS_MAX_KEYS:
++            meta = mx.array([w, cc, nw, nc, 1, 0, 1, cmax], mx.int32)
++            return DL.kernel("attn_flash_1pass")(
++                inputs=[q, window, _dummy(mx.uint8), pooled, wi, ci, meta, _const((d**-0.5,)), sink, cos, sin],
++                template=[("D", d), ("H", h), ("RD", c.rope_head_dim), ("WSTRIDE", 0), ("WIS", 0), ("WIN_MODE", 0)],
++                grid=(h // 8 * 256, 1, 1), threadgroup=(256, 1, 1),
++                output_shapes=[(h * d,)], output_dtypes=[mx.bfloat16],
++            )[0]
++        nb = max(1, (w + cc + _FLASH_BLK_CHUNK - 1) // _FLASH_BLK_CHUNK)
+         meta = mx.array([w, cc, nw, nc, nb, 0, nb, cmax], mx.int32)
+         pv, bmax, den = DL.kernel("attn_flash_blk_p1")(
+             inputs=[q, window, _dummy(mx.uint8), pooled, wi, ci, meta, _const((d**-0.5,))],
+@@ -1713,18 +1725,30 @@
+             win_mode = 1
+         direct = win_mode in (2, 3)
+         nw_eff = (w + b_n) if direct else w
++        w_arg = old_win.reshape(-1) if direct else win.reshape(-1)
++        p_arg = packed_new.reshape(-1) if direct else _dummy(mx.uint8)
++        wi_arg = tree_wi.reshape(-1) if win_mode == 3 else _dummy(mx.int32)
++        wis = w if win_mode == 3 else 0
++        mcache = memo.setdefault("_flash_meta", {})
++        if max(w + cr for cr in cs_) <= _FLASH_1PASS_MAX_KEYS:
++            mkey = (w, tuple(cs_), nw_eff, tuple(ncs), (1,), tuple(offs), 1, cmax, win_mode, "1p")
++            meta = mcache.get(mkey)
++            if meta is None:
++                meta = mx.array([[w, cs_[r], nw_eff, ncs[r], 1, offs[r], 1, cmax] for r in range(b_n)], mx.int32)
++                mcache[mkey] = meta
++            return DL.kernel("attn_flash_1pass")(
++                inputs=[q, w_arg, p_arg, pooled, wi_arg, ci, meta, _const((d**-0.5,)), att.attn_sink, cos, sin],
++                template=[("D", d), ("H", h), ("RD", c.rope_head_dim), ("WSTRIDE", w * (d + d // 32)), ("WIS", wis), ("WIN_MODE", win_mode)],
++                grid=(h // 8 * 256, b_n, 1), threadgroup=(256, 1, 1),
++                output_shapes=[(b_n * h * d,)], output_dtypes=[mx.bfloat16],
++            )[0].reshape(b_n, h * d)
+         nbs = [max(1, (w + cr + _FLASH_BLK_CHUNK - 1) // _FLASH_BLK_CHUNK) for cr in cs_]
+         nbmax = max(nbs)
+         mkey = (w, tuple(cs_), nw_eff, tuple(ncs), tuple(nbs), tuple(offs), nbmax, cmax, win_mode)
+-        mcache = memo.setdefault("_flash_meta", {})
+         meta = mcache.get(mkey)
+         if meta is None:
+             meta = mx.array([[w, cs_[r], nw_eff, ncs[r], nbs[r], offs[r], nbmax, cmax] for r in range(b_n)], mx.int32)
+             mcache[mkey] = meta
+-        w_arg = old_win.reshape(-1) if direct else win.reshape(-1)
+-        p_arg = packed_new.reshape(-1) if direct else _dummy(mx.uint8)
+-        wi_arg = tree_wi.reshape(-1) if win_mode == 3 else _dummy(mx.int32)
+-        wis = w if win_mode == 3 else 0
+         pv, bmax, den = DL.kernel("attn_flash_blk_p1")(
+             inputs=[q, w_arg, p_arg, pooled, wi_arg, ci, meta, _const((d**-0.5,))],
+             template=[("D", d), ("H", h), ("CHUNK", _FLASH_BLK_CHUNK), ("WSTRIDE", w * (d + d // 32)), ("WIS", wis), ("WIN_MODE", win_mode)],

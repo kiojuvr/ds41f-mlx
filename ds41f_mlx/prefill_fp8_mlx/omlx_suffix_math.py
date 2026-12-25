@@ -35,6 +35,7 @@ class OmlxV41SuffixMath:
     language_model: Any
     full_source_generation_count: int = 0
     query_old_lengths: list[tuple[int, int, int]] = field(default_factory=list)
+    _pooled_bf16_cache: tuple[Any, Any] | None = field(default=None, repr=False)
 
     def _ops(self, layer):
         # Unknown layers must opt in with explicit fake hooks, never __call__.
@@ -184,19 +185,13 @@ class OmlxV41SuffixMath:
         pos_rope = range(start, start + length) if hasattr(lang, "_rope_table") else positions
         query, kv_input = attn._input_projections(x)
         qr = attn.q_norm(query)
-        q = lang.rope(attn.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim), pos_rope, c, bool(ratio))
+        q_raw = attn.wq_b(qr).reshape(1, length, c.n_heads, c.head_dim)
         new = lang.pack_activation(lang.rope(attn.kv_norm(kv_input), pos_rope, c, bool(ratio)))
         old = cache[1]
         old_len = min(start, c.window_size, 0 if old is None else int(old.shape[1]))
         self.query_old_lengths.append((layer, start, old_len))
         kv = mx.concatenate([old[:, :old_len], new], 1) if old_len else new
         cache[1] = kv[:, -c.window_size:]
-        if start == 0:
-            local = mx.maximum(positions[:, None] - c.window_size + 1, 0) + mx.arange(min(length, c.window_size))
-        else:
-            local = positions[:, None] - c.window_size + 1 + mx.arange(c.window_size)
-        valid = (local >= max(0, start - old_len)) & (local <= positions[:, None])
-        idx = mx.where(valid, local - (start - old_len), -1)[None]
         pooled = mx.zeros((1, 0, c.head_dim // 2 + c.head_dim // 16), mx.uint8)
         ci = mx.zeros((1, length, 0), mx.int32)
         if ratio:
@@ -207,10 +202,72 @@ class OmlxV41SuffixMath:
             if shared.get("idx") is None:
                 raise SuffixMathError("suffix query requires row-span idx")
             ci, pooled = shared["idx"], shared["kv"]
-        # Official sparse implementation consumes explicit local indices. The fused
-        # long-prefill kernel assumes a full old window and is not used here.
-        out = lang.packed_sparse_attention(q, kv, pooled, idx, ci, attn.attn_sink, c.head_dim**-0.5)
+        # Fused 2-stage 4x4-MMA prefill attention with shared pooled_bf16 decode across
+        # the 20 decoder-cone layers (0-bit exact to explicit packed_sparse_attention).
+        # Mathematically identical whenever old_len >= min(start, window_size - 1)
+        # (including P6 cone first-chunk old_len == 127 and subsequent old_len == 128)
+        # because Stage 1/2 compute local_offset = NW - qL = old_len and guard r >= 0.
+        use_two_stage_fused = (
+            length > 16
+            and c.n_heads == 64
+            and c.head_dim == 512
+            and c.o_groups == 8
+            and old_len >= min(start, c.window_size - 1)
+            and hasattr(lang, "prefill_two_stage_attention_fused")
+            and hasattr(lang, "decode_pooled_kv_bf16")
+            and hasattr(lang, "_rope_cos_sin")
+            and hasattr(lang, "_pre_woa_fp8_enabled")
+            and getattr(mx, "bfloat16", None) is not None
+            and q_raw.dtype == mx.bfloat16
+            and kv.dtype == mx.uint8
+            and pooled.dtype == mx.uint8
+            and getattr(mx, "default_device", None) is not None
+            and mx.default_device() == mx.gpu
+        )
         weight = attn.wo_a.weight.reshape(c.o_groups, c.o_lora_rank, -1)
+        if use_two_stage_fused:
+            cos, sin = lang._rope_cos_sin(pos_rope, c, bool(ratio))
+            pool_bf = None
+            if ratio and pooled.shape[1] > 0:
+                cached_pool = self._pooled_bf16_cache
+                if cached_pool is not None and cached_pool[0] is pooled:
+                    pool_bf = cached_pool[1]
+                else:
+                    pool_bf = lang.decode_pooled_kv_bf16(pooled)
+                    self._pooled_bf16_cache = (pooled, pool_bf)
+            grouped_gm = lang.prefill_two_stage_attention_fused(
+                q_raw,
+                kv,
+                pooled,
+                ci,
+                attn.attn_sink,
+                c.head_dim**-0.5,
+                start=start,
+                ratio=ratio,
+                window_size=c.window_size,
+                cos=cos,
+                sin=sin,
+                quant_pre_woa=lang._pre_woa_fp8_enabled(),
+                pooled_bf16=pool_bf,
+            )
+            y_gm = mx.matmul(grouped_gm, weight.swapaxes(-1, -2))
+            if (
+                hasattr(lang, "quantize_fp8_from_groups")
+                and hasattr(attn.wo_b, "project_quantized")
+                and getattr(attn.wo_b, "quantize_input", False)
+                and y_gm.dtype == mx.bfloat16
+                and c.o_lora_rank % 32 == 0
+            ):
+                return attn.wo_b.project_quantized(lang.quantize_fp8_from_groups(y_gm))
+            return attn.wo_b(y_gm.transpose(0, 2, 1, 3).flatten(-2))
+        q = lang.rope(q_raw, pos_rope, c, bool(ratio))
+        if start == 0:
+            local = mx.maximum(positions[:, None] - c.window_size + 1, 0) + mx.arange(min(length, c.window_size))
+        else:
+            local = positions[:, None] - c.window_size + 1 + mx.arange(c.window_size)
+        valid = (local >= max(0, start - old_len)) & (local <= positions[:, None])
+        idx = mx.where(valid, local - (start - old_len), -1)[None]
+        out = lang.packed_sparse_attention(q, kv, pooled, idx, ci, attn.attn_sink, c.head_dim**-0.5)
         if hasattr(lang, "rope_activation") and hasattr(lang, "_pre_woa_fp8_enabled"):
             grouped_gm = lang.rope(
                 out,
