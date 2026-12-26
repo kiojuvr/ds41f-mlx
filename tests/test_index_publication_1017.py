@@ -294,3 +294,37 @@ def test_publication_inside_unproven_control_flow_is_not_evidence():
     assert result['ok'] is False, result
     assert result['reason'] == 'no exact shared index-key publication found'
     assert result['details'] == []
+
+
+OPAQUE_REFINEMENT_BOTH_BRANCHES = '''
+class Indexer:
+    def __call__(self, latent):
+        if layer in c.kv_source_layers:
+            if runtime_guard is not None:
+                shared["index_k"] = cache[3] = previous
+            else:
+                shared["index_k"] = cache[3] = previous
+            key = shared["index_k"]
+        return key
+'''
+
+OPAQUE_REFINEMENT_ONE_BRANCH = '''
+class Indexer:
+    def __call__(self, latent):
+        if layer in c.kv_source_layers:
+            if runtime_guard is not None:
+                shared["index_k"] = cache[3] = previous
+            key = shared["index_k"]
+        return key
+'''
+
+
+def test_opaque_refinement_needs_both_arms_to_publish():
+    """A refinement condition inside the owner path may be opaque, but only a
+    pair whose two arms both publish proves coverage."""
+    good = gate.check_function(OPAQUE_REFINEMENT_BOTH_BRANCHES, "Indexer", "__call__",
+                               "kv_source_layers", "shared", "subscript")
+    assert good["ok"] is True, good
+    bad = gate.check_function(OPAQUE_REFINEMENT_ONE_BRANCH, "Indexer", "__call__",
+                              "kv_source_layers", "shared", "subscript")
+    assert bad["ok"] is False, bad

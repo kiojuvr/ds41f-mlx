@@ -213,11 +213,43 @@ def check_function(source: str, class_name: str, method_name: str, layer_token: 
         return {'ok': False, 'reason': 'no shared index-key read found',
                 'publication_lines': [node.lineno for node, _g in publications],
                 'first_read_line': None}
+    states_list = [_classify(guards, layer_token) for _node, guards in publications]
+    original_states = list(states_list)
+
+    # A refinement condition inside the proven owner path (for example the
+    # prefix-resume guard) can be opaque to the latent classifier.  When both
+    # of its arms publish on the same owner path, every execution of that
+    # path reaches a publication; collapse the pair to the classifier of its
+    # prefix.  A condition with only one publishing arm is not evidence.
+    def _test_key(test: ast.AST) -> str:
+        return ast.dump(test, annotate_fields=False, include_attributes=False)
+
+    for index, ((_node, guards), states) in enumerate(zip(publications, states_list)):
+        if states is not None or not guards:
+            continue
+        prefix = guards[:-1]
+        prefix_states = _classify(prefix, layer_token)
+        if prefix_states is None:
+            continue
+        prefix_key = tuple((_test_key(test), branch) for test, branch in prefix)
+        test, branch = guards[-1]
+        for other_index, ((_other_node, other_guards), other_states) in enumerate(
+                zip(publications, states_list)):
+            if other_index == index or original_states[other_index] is not None:
+                continue
+            if len(other_guards) != len(guards):
+                continue
+            if tuple((_test_key(t), b) for t, b in other_guards[:-1]) != prefix_key:
+                continue
+            other_test, other_branch = other_guards[-1]
+            if _test_key(other_test) == _test_key(test) and other_branch != branch:
+                states_list[index] = prefix_states
+                break
+
     complete = incomplete = unconditional = False
     lines: list[int] = []
     details: list[dict[str, Any]] = []
-    for node, guards in publications:
-        states = _classify(guards, layer_token)
+    for (node, guards), states in zip(publications, states_list):
         before_read = node.lineno < read_line
         detail = {
             'line': node.lineno,

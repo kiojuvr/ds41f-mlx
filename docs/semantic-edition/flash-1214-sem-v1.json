@@ -392,21 +392,21 @@
         "required_for_conformance": false
       },
       {
-        "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1214",
         "consumer": "tools/run_native_hc_ffn_moe_subblock_validation.py",
         "consumer_sha256": "22a5a4fa739a54a295067812fb0b02f703b34472c3bfa661def5a2a52c83d272",
         "delta_impact": "none",
         "execution_source": "installed_wheel",
-        "fixture": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json",
-        "fixture_revision": "admitted 1017 checkpoint oracle (model.py e5decd76; dynamic Block/Gate/Expert/MoE source ranges); the corrected original-Flash fixture is archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-original-flash.json",
-        "fixture_sha256": "2cf3bade96634b801e661136968993e30d82b488d13e9e3d2b4113355c0c46f5",
+        "fixture": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1214.json",
+        "fixture_revision": "admitted 1214 checkpoint oracle (model.py e5decd76; dynamic Block/Gate/Expert/MoE source ranges); the corrected original-Flash fixture is archived at docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-original-flash.json",
+        "fixture_sha256": "a36c22623013438a950e25db658e395ea47cbac64a96970c9d42f1c989c608e4",
         "gate": "tools/run_native_hc_ffn_moe_subblock_validation.py",
         "gate_command": "{python} tools/run_common_gate.py --seam fixture:hc-ffn-moe-subblock --out {result}",
         "gate_result_schema": "ds41f.common-gate.v1",
         "id": "fixture:hc-ffn-moe-subblock",
         "non_claims": [
           "bounded stage fixture; not full-model semantics",
-          "the runtime Expert gate uses the admitted 1017 checkpoint and this 1017 oracle",
+          "the runtime Expert gate uses the admitted 1214 checkpoint and this 1214 oracle",
           "the runtime conformance contract is the actual MoE output and routing; intermediate stages are diagnostic",
           "does not by itself establish categorical or trajectory equality"
         ],
@@ -418,7 +418,7 @@
         "recorder": "tools/run_official_hc_ffn_moe_subblock_fixture.py",
         "recorder_sha256": "3aa6af84929a6d28910fa619aa83e300e0ad0b84d9fbc15e7bb12a12785efc8e",
         "reference_check_only": true,
-        "reference_revision": "flash-1017-e5decd76",
+        "reference_revision": "flash-1214-e5decd76",
         "required_for_conformance": false
       },
       {
@@ -664,18 +664,18 @@
         "required_for_conformance": true
       },
       {
-        "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1214",
         "consumer": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
         "consumer_sha256": "04f9d2bb5d0bdaa9d7904fbcf4f1d09de1e25ea92d931703aef2eac48f98360f",
         "delta_impact": "none",
         "execution_source": "installed_wheel",
-        "fixture": "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
-        "fixture_sha256": "3255333eba31443bf36c17f1084449ef13ca4fef0ac515563ba181a5be1a3a2d",
+        "fixture": "docs/semantic-edition/fixtures/attention-output-projection-1214-official-reference-fixture.json",
+        "fixture_sha256": "a8816842741c925d5c638634d3b8f4ade949d5610301aec1d3cf30275008430e",
         "gate": "tools/run_native_attention_output_projection_1017_against_official_reference.py",
-        "gate_command": "{python} tools/run_native_attention_output_projection_1017_against_official_reference.py --reference docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json --out {result}",
+        "gate_command": "{python} tools/run_native_attention_output_projection_1017_against_official_reference.py --reference docs/semantic-edition/fixtures/attention-output-projection-1214-official-reference-fixture.json --out {result}",
         "gate_result_schema": "ds41f.native-attention-output-projection-1017-official-reference-validation.v1",
         "id": "fixture:attention-output-projection-1017",
-        "note": "Tracked 1017 projection fixture. Input is the official inverse-RoPE output (grouped reshape); the gate covers pre_woa and the projection stages, not the candidate inverse RoPE.",
+        "note": "Tracked 1214 projection fixture. Input is the official inverse-RoPE output (grouped reshape); the gate covers pre_woa and the projection stages, not the candidate inverse RoPE.",
         "predeclared_tolerance": {
           "final_max_bf16_ulp_lte": 1,
           "intermediate_max_bf16_ulp_lte": 1,
@@ -683,7 +683,7 @@
         },
         "recorder": "tools/run_official_attention_output_projection_1017_fixture.py",
         "recorder_sha256": "3a033712d958d53e59926b50b68755cda6b9e855e1e7cce7e51219355e8835ba",
-        "reference_revision": "flash-1017-e5decd76",
+        "reference_revision": "flash-1214-e5decd76",
         "required_for_conformance": true
       }
     ],
@@ -754,28 +754,6 @@
         "name": "hc_split_sinkhorn",
         "seam": "hc-sinkhorn-order"
       }
-    ]
-  },
-  "oracle_revision": {
-    "fixture": "fixture:hc-ffn-moe-subblock",
-    "id": "hc-ffn-2026-12-04-flash-1017",
-    "new_fixture_sha256": "2cf3bade96634b801e661136968993e30d82b488d13e9e3d2b4113355c0c46f5",
-    "old_fixture_sha256": "d058229d27e6ecac3a341430caa4106a5e3aec0e5d7cb4537ae2be4a4e888766",
-    "prior_edition": {
-      "edition": "flash-1017-sem-v1",
-      "fixture_archive": "docs/semantic-edition/fixtures/archive/hc-ffn-moe-subblock-official-reference-fixture-3eebd769.json",
-      "path": "docs/semantic-edition/editions/flash-1017-sem-v1-662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd.json",
-      "receipts": [
-        "docs/semantic-edition/receipts/candidate-a9bc961-does-not-conform.json"
-      ],
-      "recheck": "python tools/recheck_archived_edition.py",
-      "revision": "36419f0db1e3bab86c8a04e49079ccf6ea0ed29a",
-      "sha256": "662b18520205afc6124b3d61e60731ce4c91b51737c07222603b1f2f9ad262fd"
-    },
-    "reason": "saved original-Flash fixture predates the reference fixes; the required runtime gate now uses the admitted 1017 checkpoint oracle",
-    "reference_fixes": [
-      "2e107d65",
-      "72736681"
     ]
   },
   "owner": "docs/semantic-baseline.md",
@@ -1180,16 +1158,16 @@
       "requirement": "The Flash-1017 variant registers sequential per-image pixel validation and the historical patch discount; an unregistered profile fails closed."
     },
     {
-      "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "checkpoint": "/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1214",
       "comparison": "within-predeclared-tolerance",
       "evidence": [
         "tools/check_runtime_hc_ffn_expert_path_mtp.py",
         "tools/check_runtime_hc_ffn_expert_path.py",
-        "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json"
+        "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1214.json"
       ],
       "execution_source": "installed_wheel",
       "gate": "tools/check_runtime_hc_ffn_expert_path_mtp.py",
-      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path_mtp.py --fixture docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json --out {result}",
+      "gate_command": "{python} tools/check_runtime_hc_ffn_expert_path_mtp.py --fixture docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1214.json --out {result}",
       "gate_result_schema": "ds41f.runtime-hc-ffn-expert-path-mtp.v1",
       "id": "hc-ffn-moe-subblock-runtime",
       "kind": "bounded",
@@ -1200,18 +1178,12 @@
       ],
       "oracle": {
         "provider": "official-reference",
-        "reference": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1017.json (1017 checkpoint oracle; model.py e5decd76)"
+        "reference": "docs/semantic-edition/fixtures/hc-ffn-moe-subblock-official-reference-fixture-flash-1214.json (1214 checkpoint oracle; model.py e5decd76)"
       },
       "required_for_conformance": true,
-      "requirement": "The candidate installed Runtime actual production MTP layer-24 MoE output for the fixed ffn_norm input matches the admitted 1017 oracle within the predeclared BF16 tolerance, and the routing expert ids and scaled weights match. The weighted intermediate, w2, routed sum, shared expert and shared merge are diagnostic measurements; they are not part of the conformance contract and may be unavailable. hc_post is a separate stage check."
+      "requirement": "The candidate installed Runtime actual production MTP layer-24 MoE output for the fixed ffn_norm input matches the admitted 1214 oracle within the predeclared BF16 tolerance, and the routing expert ids and scaled weights match. The weighted intermediate, w2, routed sum, shared expert and shared merge are diagnostic measurements; they are not part of the conformance contract and may be unavailable. hc_post is a separate stage check."
     }
   ],
   "status": "current",
-  "supersedes": [
-    {
-      "edition": "flash-1017-sem-v4",
-      "sha256": "8a80d9e159150af960a93de8ad511e61c748d61b5314c38d50a8bbbeb7c8a97f",
-      "reason": "Acceptance simplification: latest-upstream tracking is itself a legitimate adoption reason; a performance-improvement proof is not a normal adoption condition; missing performance evidence is not a rejection reason; detailed measurement is diagnostic only; verification is proportional to the change and comprehensive on the final combined configuration. Official semantics, seams, tolerances and non-triggers are unchanged."
-    }
-  ]
+  "supersedes": []
 }
