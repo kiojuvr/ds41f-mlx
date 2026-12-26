@@ -6,8 +6,9 @@ import math
 @dataclass(frozen=True)
 class GenerationPolicy:
     # Official DeepSeek-V4.1-Flash recommendation; greedy is explicit only.
+    # The Model Card (and Recipe's own omitted default) recommend top_p 1.0.
     temperature: float = 1.0
-    top_p: float = 0.95
+    top_p: float = 1.0
     top_k: int = 0
     min_p: float = 0.0
     repetition_penalty: float = 1.0

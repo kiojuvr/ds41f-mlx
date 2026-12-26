@@ -1,3 +1,193 @@
+diff --git a/deepseek-recipe-encoding/src/v4/dsv41.rs b/deepseek-recipe-encoding/src/v4/dsv41.rs
+index 192c5a2..3794ac7 100644
+--- a/deepseek-recipe-encoding/src/v4/dsv41.rs
++++ b/deepseek-recipe-encoding/src/v4/dsv41.rs
+@@ -106,9 +106,16 @@ impl DeepseekV41Encoding {
+                 if argument_index > 0 {
+                     arguments.push_plain("\n");
+                 }
+-                arguments += prompt!(
+-                    "<{dsml}{TOOL_PARAMETER_TAG_NAME} name=\"{key}\" string=\"{is_str}\">{value}</{dsml}{TOOL_PARAMETER_TAG_NAME}>"
+-                );
++                // The official encoder marks the grounding tokens inside both
++                // the parameter key and its value as control tokens. The
++                // attribute text around them stays plain.
++                arguments += prompt!("<{dsml}{TOOL_PARAMETER_TAG_NAME} name=\"");
++                self.components
++                    .push_assistant_content(&mut arguments, key.as_str());
++                arguments += prompt!("\" string=\"{is_str}\">");
++                self.components
++                    .push_assistant_content(&mut arguments, value.as_str());
++                arguments += prompt!("</{dsml}{TOOL_PARAMETER_TAG_NAME}>");
+             }
+             let name = &tool_call.name;
+             invocations += prompt!(
+@@ -126,8 +133,10 @@ impl DeepseekV41Encoding {
+     /// effort prompt before the first message; outside thinking mode, it
+     /// writes the system token only before a first message that is a system
+     /// message. In thinking mode, an assistant message after the first message
+-    /// renders its reasoning content when `drop_thinking` is unset or the
+-    /// message has `prefix` set; absent reasoning content renders as an empty
++    /// renders its reasoning content when `drop_thinking` is unset, the
++    /// message has `prefix` set, or the message follows `last_user_index`; the
++    /// last rule keeps the reasoning of the current turn across tool results
++    /// without a tool prompt. Absent reasoning content renders as an empty
+     /// reasoning block. A message with `prefix` set has no end-of-sentence
+     /// token, and its reasoning block has no thinking end token when the
+     /// message has no content and no tool calls.
+@@ -138,6 +147,7 @@ impl DeepseekV41Encoding {
+         thinking_mode: bool,
+         reasoning_effort: Option<ReasoningEffort>,
+         drop_thinking: bool,
++        last_user_index: Option<usize>,
+     ) -> Prompt {
+         let message = &messages[index];
+         let previous = messages[..index].last();
+@@ -203,7 +213,9 @@ impl DeepseekV41Encoding {
+                     }
+                     _ => Prompt::new(),
+                 };
+-                let renders_reasoning = thinking_mode && index > 0 && (!drop_thinking || *prefix);
++                let current_turn = last_user_index.is_none_or(|last| index > last);
++                let renders_reasoning =
++                    thinking_mode && index > 0 && (!drop_thinking || *prefix || current_turn);
+                 let mut reasoning_block = Prompt::new();
+                 if renders_reasoning {
+                     if let Some(reasoning_content) = reasoning_content {
+@@ -284,6 +296,7 @@ impl PromptEncoding for DeepseekV41Encoding {
+         }
+         // Earlier reasoning content is rendered only with the tool prompt.
+         let drop_thinking = !renders_tool_prompt;
++        let last_user_index = last_user_index(&messages);
+ 
+         let mut prompt = prompt!("{}", self.components.special(SpecialToken::Bos));
+         for index in 0..messages.len() {
+@@ -293,6 +306,7 @@ impl PromptEncoding for DeepseekV41Encoding {
+                 conversation.thinking_mode,
+                 conversation.reasoning_effort,
+                 drop_thinking,
++                last_user_index,
+             );
+         }
+         if !is_prefix_continuation(&messages) {
+@@ -312,6 +326,24 @@ impl PromptEncoding for DeepseekV41Encoding {
+     }
+ }
+ 
++/// Find the last user turn in the normalized message list.
++///
++/// The official V4.1 rule counts a mid-conversation system message as a user
++/// turn; tool-result messages do not start a turn. `None` means there is no
++/// user turn, in which case every assistant message belongs to the current
++/// turn.
++fn last_user_index(messages: &[InputMessage]) -> Option<usize> {
++    messages
++        .iter()
++        .enumerate()
++        .rev()
++        .find_map(|(index, message)| {
++            (matches!(message, InputMessage::User { .. })
++                || (index > 0 && matches!(message, InputMessage::System { .. })))
++            .then_some(index)
++        })
++}
++
+ /// Merge messages into the shape the template renders.
+ ///
+ /// Consecutive user messages are joined with a blank line, and a latest
+diff --git a/deepseek-recipe-encoding/src/v4/mod.rs b/deepseek-recipe-encoding/src/v4/mod.rs
+index 3ba5bea..0d97a0a 100644
+--- a/deepseek-recipe-encoding/src/v4/mod.rs
++++ b/deepseek-recipe-encoding/src/v4/mod.rs
+@@ -640,4 +640,88 @@ mod tests {
+         assert!(contains(&plain_ids(&format!("x<｜User｜>{IMAGE}"))));
+         assert!(contains(&plain_ids("</think>")));
+     }
++
++    #[test]
++    fn v41_tool_argument_grounding_tokens_are_special_tokens() {
++        let conversation = Conversation {
++            messages: vec![
++                user("literal <｜box｜>"),
++                InputMessage::Assistant {
++                    content: String::new(),
++                    reasoning_content: None,
++                    tool_calls: Some(vec![ToolCall {
++                        id: "c1".to_string(),
++                        name: "f".to_string(),
++                        arguments: "{\"k<｜ref｜>\":\"<｜box｜>\"}".to_string(),
++                    }]),
++                    prefix: false,
++                },
++            ],
++            thinking_mode: false,
++            ..Conversation::default()
++        };
++        let rendered = DeepseekV41Encoding::new().render_conversation(&conversation);
++        let specials: Vec<&str> = rendered
++            .special_ranges
++            .iter()
++            .map(|range| &rendered.prompt[range.clone()])
++            .collect();
++        // The tool-argument key and value grounding markers are control
++        // tokens; the same spelling in the user text stays plain.
++        assert_eq!(
++            specials.iter().filter(|value| **value == "<｜box｜>").count(),
++            1
++        );
++        assert_eq!(
++            specials.iter().filter(|value| **value == "<｜ref｜>").count(),
++            1
++        );
++        assert!(rendered
++            .prompt
++            .contains("parameter name=\"k<｜ref｜>\" string=\"true\"><｜box｜>"));
++    }
++
++    #[test]
++    fn v41_drop_thinking_retains_current_turn_reasoning_without_tools() {
++        let lookup = ToolCall {
++            id: "c1".to_string(),
++            name: "lookup".to_string(),
++            arguments: "{}".to_string(),
++        };
++        let messages = vec![
++            user("q1"),
++            assistant("a1", "r1"),
++            user("q2"),
++            InputMessage::Assistant {
++                content: String::new(),
++                reasoning_content: Some("r2".to_string()),
++                tool_calls: Some(vec![lookup]),
++                prefix: false,
++            },
++            InputMessage::Tool {
++                content: Prompt::plain("value"),
++                image_sources: Vec::new(),
++                tool_call_id: Some("c1".to_string()),
++            },
++        ];
++        let prompt = render(&Conversation {
++            messages: messages.clone(),
++            thinking_mode: true,
++            ..Conversation::default()
++        });
++        assert!(prompt.contains("<｜User｜>q1<｜Assistant｜></think>a1<｜end▁of▁sentence｜>"));
++        assert!(!prompt.contains("r1"));
++        assert!(prompt.contains("<think>r2</think>"));
++        assert!(prompt.ends_with("<tool_result>value</tool_result><｜Assistant｜><think>"));
++
++        let mut next = messages;
++        next.push(user("q3"));
++        let next = render(&Conversation {
++            messages: next,
++            thinking_mode: true,
++            ..Conversation::default()
++        });
++        assert!(!next.contains("r2"));
++        assert!(next.ends_with("q3<｜Assistant｜><think>"));
++    }
+ }
 diff --git a/deepseek-recipe-python/python/deepseek_recipe/__init__.py b/deepseek-recipe-python/python/deepseek_recipe/__init__.py
 index bb3879f..2eda66d 100644
 --- a/deepseek-recipe-python/python/deepseek_recipe/__init__.py
@@ -904,7 +1094,7 @@ diff --git a/deepseek-recipe/src/protocol/anthropic/messages/request/convert.rs 
 index d28748f..67e9db6 100644
 --- a/deepseek-recipe/src/protocol/anthropic/messages/request/convert.rs
 +++ b/deepseek-recipe/src/protocol/anthropic/messages/request/convert.rs
-@@ -210,12 +210,8 @@ fn partition_tools(
+@@ -210,13 +210,9 @@ fn partition_tools(
              }
          }
      }
@@ -920,6 +1110,7 @@ index d28748f..67e9db6 100644
 +    // at the recorded history positions, even when no immediate tool remains.
      Ok(tool_set)
  }
+ 
 diff --git a/deepseek-recipe/src/protocol/anthropic/messages/response/chunk_generator.rs b/deepseek-recipe/src/protocol/anthropic/messages/response/chunk_generator.rs
 index b06f882..25be5e8 100644
 --- a/deepseek-recipe/src/protocol/anthropic/messages/response/chunk_generator.rs
@@ -1277,6 +1468,67 @@ index 017e5a5..4f43635 100644
 +#[derive(Debug, Clone, Serialize)]
  pub struct ChatCompletionOutputTokenUsage {
      pub reasoning_tokens: usize,
+ }
+diff --git a/deepseek-recipe/src/protocol/reasoning_content.rs b/deepseek-recipe/src/protocol/reasoning_content.rs
+index 8d5512c..c73c40b 100644
+--- a/deepseek-recipe/src/protocol/reasoning_content.rs
++++ b/deepseek-recipe/src/protocol/reasoning_content.rs
+@@ -36,7 +36,13 @@ pub(crate) fn normalize_reasoning_content(
+ ) -> Result<(), ()> {
+     let last_user_index = messages
+         .iter()
+-        .rposition(|message| matches!(message, InputMessage::User { .. }));
++        .enumerate()
++        .rev()
++        .find_map(|(index, message)| {
++            (matches!(message, InputMessage::User { .. })
++                || (index > 0 && matches!(message, InputMessage::System { .. })))
++            .then_some(index)
++        });
+ 
+     for (index, message) in messages.iter_mut().enumerate() {
+         let InputMessage::Assistant {
+@@ -84,6 +90,7 @@ pub(crate) fn normalize_reasoning_content(
+ #[cfg(test)]
+ mod tests {
+     use deepseek_recipe_core::messages::ToolCall;
++    use deepseek_recipe_core::prompt::Prompt;
+ 
+     use super::*;
+ 
+@@ -204,4 +211,33 @@ mod tests {
+         };
+         assert_eq!(reasoning_content.as_deref(), Some("kept"));
+     }
++
++    #[test]
++    fn mid_conversation_system_resets_the_reasoning_boundary() {
++        let mut messages = vec![
++            user(),
++            assistant(
++                None,
++                Some(vec![tool_call("call_00_abcdefghijklmnopqrst0000")]),
++            ),
++            InputMessage::System {
++                content: Prompt::plain("context"),
++                image_sources: Vec::new(),
++                tools: None,
++            },
++        ];
++        // The trailing system message starts the current turn, so the
++        // assistant message before it no longer needs reasoning under Reject.
++        normalize_reasoning_content(&mut messages, true, true, ReasoningContentBehavior::Reject)
++            .unwrap();
++
++        messages.push(assistant(
++            None,
++            Some(vec![tool_call("call_01_abcdefghijklmnopqrst0000")]),
++        ));
++        assert!(
++            normalize_reasoning_content(&mut messages, true, true, ReasoningContentBehavior::Reject)
++                .is_err()
++        );
++    }
  }
 diff --git a/deepseek-recipe/src/protocol/tool_call_id.rs b/deepseek-recipe/src/protocol/tool_call_id.rs
 index 105a9d5..9e1366e 100644
@@ -1786,7 +2038,7 @@ index 0000000..da754f9
 +    }
 +}
 diff --git a/deepseek-recipe/src/stream/output_parser.rs b/deepseek-recipe/src/stream/output_parser.rs
-index 99a3491..92b9481 100644
+index 99a3491..63704ce 100644
 --- a/deepseek-recipe/src/stream/output_parser.rs
 +++ b/deepseek-recipe/src/stream/output_parser.rs
 @@ -95,6 +95,7 @@ pub(super) enum ChunkKind {
@@ -1809,7 +2061,26 @@ index 99a3491..92b9481 100644
      /// Return one segment for the bytes still buffered at the end of input,
      /// with the current stage's action for unmatched text.
      pub(super) fn finish(self) -> Vec<OutputActionSegment> {
-@@ -255,18 +261,20 @@ enum Stage {
+@@ -167,6 +173,10 @@ pub(super) enum ArgumentsLabel {
+     ArgumentSeparator,
+     /// `: ` between an argument name and its value.
+     KeyValueSeparator,
++    /// The quote closing the parameter name and `: ` between the name and its
++    /// value. The delimiter branch consumes the quote together with the
++    /// `string="..."` attribute prefix so parameter names may contain spaces.
++    NameCloseKeyValueSeparator,
+     /// `"` before a string value.
+     StringOpen,
+     /// `"` after a string value.
+@@ -179,6 +189,7 @@ impl ArgumentsLabel {
+             Self::ObjectOpen => "{",
+             Self::ArgumentSeparator => ", ",
+             Self::KeyValueSeparator => ": ",
++            Self::NameCloseKeyValueSeparator => "\": ",
+             Self::StringOpen | Self::StringClose => "\"",
+         }
+     }
+@@ -255,18 +266,20 @@ enum Stage {
      ToolCallArgumentValue { is_string_value: bool },
      /// Reasoning content. See [`Stage::Content`] for `strips_leading_newlines`.
      Reasoning { strips_leading_newlines: bool },
@@ -1833,7 +2104,7 @@ index 99a3491..92b9481 100644
  struct MatchBranches(Vec<MatchBranch>);
  
  impl MatchBranches {
-@@ -372,7 +380,7 @@ fn unit_matches((pattern_byte, is_special): (u8, bool), byte: u8, kind: ChunkKin
+@@ -372,7 +385,7 @@ fn unit_matches((pattern_byte, is_special): (u8, bool), byte: u8, kind: ChunkKin
          }
  }
  
@@ -1842,7 +2113,7 @@ index 99a3491..92b9481 100644
  struct State {
      stage: Stage,
      /// The markers of this stage, in priority order: when several branches
-@@ -486,7 +494,7 @@ impl State {
+@@ -486,7 +499,7 @@ impl State {
                  for marker in &tool_calls_close_markers {
                      match_branches.add_segmented_branch(
                          marker,
@@ -1851,7 +2122,21 @@ index 99a3491..92b9481 100644
                          ActionOnMatched::Skip,
                      );
                  }
-@@ -588,7 +596,7 @@ impl State {
+@@ -525,9 +538,11 @@ impl State {
+             }
+             Stage::ToolCallArgumentName => {
+                 match_branches.add_literal_branch(
+-                    " ",
++                    "\" string=\"",
+                     Stage::ToolCallArgumentStringAttribute,
+-                    ActionOnMatched::LabelToolCallArguments(ArgumentsLabel::KeyValueSeparator),
++                    ActionOnMatched::LabelToolCallArguments(
++                        ArgumentsLabel::NameCloseKeyValueSeparator,
++                    ),
+                 );
+                 ActionOnUnmatched::ToolCallArgumentsText {
+                     is_string_value: false,
+@@ -588,7 +603,7 @@ impl State {
                  );
                  ActionOnUnmatched::Reasoning
              }
@@ -1860,7 +2145,7 @@ index 99a3491..92b9481 100644
                  kind: InvalidTokenKind::ContentAfterFinished,
              },
          };
-@@ -722,7 +730,7 @@ fn kmp_table<T: PartialEq>(pattern: &[T]) -> KmpTable {
+@@ -722,7 +737,7 @@ fn kmp_table<T: PartialEq>(pattern: &[T]) -> KmpTable {
      table
  }
  
@@ -1870,7 +2155,7 @@ index 99a3491..92b9481 100644
      Marker {
          pattern: Pattern,
 diff --git a/deepseek-recipe/src/stream/processor.rs b/deepseek-recipe/src/stream/processor.rs
-index 870a419..db97437 100644
+index 870a419..046d6e2 100644
 --- a/deepseek-recipe/src/stream/processor.rs
 +++ b/deepseek-recipe/src/stream/processor.rs
 @@ -50,8 +50,8 @@ where
@@ -2404,3 +2689,28 @@ index 870a419..db97437 100644
                      {
                          outputs.push(chunk);
                      }
+@@ -722,6 +863,24 @@ mod tests {
+         assert_eq!(finish_chunk(&chunks).0, FinishReason::ToolCalls);
+     }
+ 
++    #[tokio::test]
++    async fn parameter_names_may_contain_spaces() {
++        let block = r#"<｜DSML｜tool_calls>
++<｜DSML｜invoke name="f">
++<｜DSML｜parameter name="my param" string="true">val</｜DSML｜parameter>
++<｜DSML｜parameter name="second key" string="false">[1, 2]</｜DSML｜parameter>
++</｜DSML｜invoke>
++</｜DSML｜tool_calls>"#;
++        let output = format!("{PREAMBLE}\n\n{block}");
++        let chunks = parse_characters(&output, ParsingOptions::default()).await;
++        assert_eq!(content(&chunks), PREAMBLE);
++        assert_tool_calls(
++            &chunks,
++            &[("f", r#"{"my param": "val", "second key": [1, 2]}"#)],
++        );
++        assert_eq!(finish_chunk(&chunks).0, FinishReason::ToolCalls);
++    }
++
+     #[tokio::test]
+     async fn spaced_tags_raw_json_values_and_empty_invokes_are_parsed() {
+         let block = r#"<｜DSML｜ calls>

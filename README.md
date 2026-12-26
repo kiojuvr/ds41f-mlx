@@ -341,7 +341,7 @@ partial tool deltas do not authorize effects or replay.
 
 Ordinary MTP supports `generation-policy-v1`: temperature,
 top-p/top-k/min-p, repetition/presence/frequency penalties and best-effort seed.
-Defaults include temperature **1.0**, top-p **0.95**; temperature zero selects
+Defaults include temperature **1.0**, top-p **1.0**; temperature zero selects
 greedy generation. Reasoning efforts are `none`, `low`, `high`, `max`, with `xhigh`
 a compatibility alias for effective `high`. There is no thinking-token-budget
 control. **Headless default is `none`; TUI Runtime launches initially default to

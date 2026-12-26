@@ -64,7 +64,7 @@ def test_contract_records_bounded_acceptance_and_upstream_context_semantics():
     assert contract['qualification'] == 'real-model-qualified'
     assert contract['execution_profiles'] == ['mtp-serving-v1']
     assert contract['defaults']['temperature'] == 1.0
-    assert contract['defaults']['top_p'] == .95
+    assert contract['defaults']['top_p'] == 1.0
     assert contract['reasoning']['scope'] == 'session'
     assert 'xhigh' in contract['reasoning']['efforts']  # accepted compatibility spelling
     assert contract['reasoning']['effective_efforts'] == ['none', 'low', 'high', 'max']
@@ -89,3 +89,23 @@ def test_production_defaults_are_recipe_converted_and_greedy_is_explicit(monkeyp
     assert request.generation_policy.temperature == request.inference_options.temperature == temperature
     assert request.generation_policy.top_p == request.inference_options.top_p == pytest.approx(top_p)
     assert reasoning_policy(request)['thinking_mode'] is False
+
+
+@pytest.mark.parametrize('reasoning_effort', ['low', 'high', 'max'])
+def test_omitted_top_p_is_one_in_thinking_for_chat_and_messages(reasoning_effort):
+    """G2: the 1214 Model Card default (top_p 1.0) is the effective omitted value."""
+    chat = converted(reasoning_effort=reasoning_effort)
+    assert chat.inference_options.top_p == pytest.approx(1.0)
+    assert chat.inference_options.temperature == pytest.approx(1.0)
+    from ds41f_mlx.serving.messages_admission import convert_messages
+    body = dict(model='deepseek-flash', max_tokens=256,
+                messages=[{'role': 'user', 'content': 'hi'}],
+                thinking={'type': 'enabled'},
+                output_config={'effort': reasoning_effort})
+    messages = convert_messages(json.dumps(body).encode())[0]
+    assert messages.inference_options.top_p == pytest.approx(1.0)
+
+
+def test_explicit_top_p_remains_subject_to_recipe_thinking_policy():
+    chat = converted(reasoning_effort='high', top_p=0.5)
+    assert chat.inference_options.top_p == pytest.approx(0.95)

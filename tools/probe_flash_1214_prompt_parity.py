@@ -121,6 +121,118 @@ def _cases():
             ),
             'chat', {},
         ),
+        (
+            'assistant_tool_argument_key_grounding_markers',
+            [
+                {'role': 'user', 'content': 'call f'},
+                {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': 'c1', 'type': 'function',
+                     'function': {'name': 'f', 'arguments': json.dumps(
+                         {'k<｜ref｜>': 'v<｜box｜>'}, ensure_ascii=False)}}]},
+                {'role': 'tool', 'tool_call_id': 'c1', 'content': 'ok'},
+                {'role': 'user', 'content': 'go on'},
+            ],
+            d.Conversation(
+                [d.UserMessage('call f'),
+                 d.AssistantMessage('', tool_calls=[d.ToolCall(
+                     'c1', 'f', json.dumps({'k<｜ref｜>': 'v<｜box｜>'}, ensure_ascii=False))]),
+                 d.ToolMessage('ok', tool_call_id='c1'),
+                 d.UserMessage('go on')],
+                thinking_mode=False,
+            ),
+            'chat', {},
+        ),
+        (
+            'assistant_tool_argument_nested_grounding_markers',
+            [
+                {'role': 'user', 'content': 'call f'},
+                {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': 'c1', 'type': 'function',
+                     'function': {'name': 'f', 'arguments': json.dumps(
+                         {'outer': {'inner': ['<｜point｜>', {'a': '<｜box｜>'}]}},
+                         ensure_ascii=False)}}]},
+                {'role': 'tool', 'tool_call_id': 'c1', 'content': 'ok'},
+                {'role': 'user', 'content': 'go on'},
+            ],
+            d.Conversation(
+                [d.UserMessage('call f'),
+                 d.AssistantMessage('', tool_calls=[d.ToolCall(
+                     'c1', 'f', json.dumps(
+                         {'outer': {'inner': ['<｜point｜>', {'a': '<｜box｜>'}]}},
+                         ensure_ascii=False))]),
+                 d.ToolMessage('ok', tool_call_id='c1'),
+                 d.UserMessage('go on')],
+                thinking_mode=False,
+            ),
+            'chat', {},
+        ),
+        (
+            'drop_thinking_without_tools_current_turn',
+            [
+                {'role': 'user', 'content': 'q1'},
+                {'role': 'assistant', 'content': 'a1', 'reasoning_content': 'r1'},
+                {'role': 'user', 'content': 'q2'},
+                {'role': 'assistant', 'reasoning_content': 'r2', 'tool_calls': [
+                    {'id': 'c1', 'type': 'function',
+                     'function': {'name': 'lookup', 'arguments': '{}'}}]},
+                {'role': 'tool', 'tool_call_id': 'c1', 'content': 'value'},
+            ],
+            d.Conversation(
+                [d.UserMessage('q1'),
+                 d.AssistantMessage('a1', reasoning_content='r1'),
+                 d.UserMessage('q2'),
+                 d.AssistantMessage('', reasoning_content='r2', tool_calls=[
+                     d.ToolCall('c1', 'lookup', '{}')]),
+                 d.ToolMessage('value', tool_call_id='c1')],
+                thinking_mode=True, reasoning_effort='high',
+            ),
+            'thinking', {'reasoning_effort': 'high'},
+        ),
+        (
+            'drop_thinking_without_tools_next_turn',
+            [
+                {'role': 'user', 'content': 'q1'},
+                {'role': 'assistant', 'content': 'a1', 'reasoning_content': 'r1'},
+                {'role': 'user', 'content': 'q2'},
+                {'role': 'assistant', 'reasoning_content': 'r2', 'tool_calls': [
+                    {'id': 'c1', 'type': 'function',
+                     'function': {'name': 'lookup', 'arguments': '{}'}}]},
+                {'role': 'tool', 'tool_call_id': 'c1', 'content': 'value'},
+                {'role': 'user', 'content': 'q3'},
+            ],
+            d.Conversation(
+                [d.UserMessage('q1'),
+                 d.AssistantMessage('a1', reasoning_content='r1'),
+                 d.UserMessage('q2'),
+                 d.AssistantMessage('', reasoning_content='r2', tool_calls=[
+                     d.ToolCall('c1', 'lookup', '{}')]),
+                 d.ToolMessage('value', tool_call_id='c1'),
+                 d.UserMessage('q3')],
+                thinking_mode=True, reasoning_effort='high',
+            ),
+            'thinking', {'reasoning_effort': 'high'},
+        ),
+        (
+            'mid_conversation_system_turn_boundary',
+            [
+                {'role': 'user', 'content': 'q1'},
+                {'role': 'assistant', 'content': 'a1', 'reasoning_content': 'r1'},
+                {'role': 'system', 'content': 'context'},
+                {'role': 'user', 'content': 'q2'},
+                {'role': 'assistant', 'content': 'a2', 'reasoning_content': 'r2'},
+                {'role': 'user', 'content': 'q3'},
+            ],
+            d.Conversation(
+                [d.UserMessage('q1'),
+                 d.AssistantMessage('a1', reasoning_content='r1'),
+                 d.SystemMessage('context'),
+                 d.UserMessage('q2'),
+                 d.AssistantMessage('a2', reasoning_content='r2'),
+                 d.UserMessage('q3')],
+                thinking_mode=True, reasoning_effort='high',
+            ),
+            'thinking', {'reasoning_effort': 'high'},
+        ),
     ]
 
 

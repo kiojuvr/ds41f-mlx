@@ -181,7 +181,7 @@ Ordinary MTP advertises **`generation-policy-v1`**. Request defaults:
 
 | Parameter | Default |
 | --- | --- |
-| temperature / top_p | **1.0 / 0.95** |
+| temperature / top_p | **1.0 / 1.0** |
 | top_k / min_p | 0 / 0.0 |
 | repetition / presence / frequency penalty | 1.0 / 0.0 / 0.0 |
 | seed | null; best-effort, not a reproducibility guarantee |
