@@ -1,0 +1,81 @@
+{
+  "schema": "ds41f.execution-ledger.v1",
+  "edition": "flash-1214-sem-v1",
+  "purpose": "Append-only record of adopted execution arms and the performance series they own. The semantic edition binds correctness; this ledger binds provenance and measurements. Editing or appending an arm never changes the semantic-edition hash.",
+  "naming": {
+    "key": "identity_sha256",
+    "display": "<checkpoint-variant>-<date>-<feature-tag>",
+    "rule": "A new arm is named only when adopted. identity_sha256 from mtp_identity.inspect is the authoritative key; the display name is convenience. An identity-preserving rebuild adds a new arm and retires the previous current arm; it does not create a new semantic edition."
+  },
+  "current_arm": "candidate-2026-12-26-1214-compat",
+  "arms": [
+    {
+      "id": "candidate-2026-12-26-1214-compat",
+      "status": "current",
+      "recorded": "2026-12-26",
+      "identity_sha256": "4415b1f1ba6327ddbca7573550c596ea072b22a38b54e5204f16c7e231723dab",
+      "checkpoint_variant": "flash-1214",
+      "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+      "mlx": "0.33.0.dev20261205+f581aec",
+      "mlx_metal": "0.33.0.dev20261205+f581aec",
+      "mlx_lm": "0.31.4.dev132+g94cdcae13",
+      "omlx": "0.7.0",
+      "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
+      "omlx_wheel_sha256": "a192d1fc95cb9024257670e3439f8a671f602cf0e881726823503be304f78ef9",
+      "omlx_head_sha256": "41e4513c4a7c01c2becf5f38be251434d25d5e47ef1e8e6ef061c87cab565130",
+      "overlays": [
+        "compressed-growth",
+        "bit-exact-kernels",
+        "template-reuse",
+        "context-copy",
+        "head-weight-once",
+        "head-wide-rows",
+        "dspark-confidence-cut",
+        "decode-fused",
+        "wide-verify-copy",
+        "prefill-fused",
+        "holistic-dspark-decode",
+        "decode-moe-dedup",
+        "dspark-head-fused",
+        "target-attn-fused",
+        "target-proj-bfx-fused",
+        "prefill-attn-act-fused",
+        "dspark-cost-scheduler",
+        "dspark-suffix-graft",
+        "dspark-markov-tree",
+        "dspark-ragged-batch",
+        "dspark-holistic-boundary-opt",
+        "lmhead-cert-draft-opt",
+        "csa2-cert-prune",
+        "moe-ue8m0-scale-pack",
+        "dspark-stochastic-opt",
+        "lmhead-g16-target",
+        "csa2-layer20-shared",
+        "prefix-resume-guard",
+        "compress-index-fused",
+        "hc-cross-layer-fused",
+        "moe-bf16-c6-mma",
+        "short-suffix-decode-fused",
+        "decode-mix-cert-tree-opt",
+        "decode-attn-index-bf16-opt"
+      ],
+      "glm_native_archive_sha256": "9c09503a06efc12ee08b72c19fc4a4c3a6addefd51bc8c997491606429351e5c",
+      "wheel_sha256": "022b95a379ff81de8973476036528e5f75015c4e7bdcff113e362ef57c032698",
+      "source_commit": "8a0a73b8bfb70411abb22a886c382c5f123b7229",
+      "execution_manifest_sha256": "9aea7bcd10c973a619100676996a54f97425b55b227a7e20798fae4a8c222a22",
+      "evidence": ".deploy/candidate-1214-20261226-compat/deployment-state.json"
+    }
+  ],
+  "performance_series": [
+    {
+      "id": "published-20261225",
+      "path": "artifacts/workload-benchmark-20261225-overlay34/report.md",
+      "arm": null,
+      "note": "Flash-1214 candidate workload performance series published before the compatibility fix; retained as its own recorded series."
+    }
+  ],
+  "bridge": {
+    "status": "not_measured",
+    "policy": "flash-1214-sem-v1 adoption_policy.performance"
+  }
+}

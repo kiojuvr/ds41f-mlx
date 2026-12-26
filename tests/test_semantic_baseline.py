@@ -2515,3 +2515,17 @@ def test_owner_document_names_the_edition_and_ledger():
     assert 'adoption_eligible' in text
     assert 'check_semantic_edition.py' in text
     assert 'check_semantic_conformance.py' in text
+
+
+FLASH_1214_EDITION = ROOT / 'docs/semantic-edition/flash-1214-sem-v1.json'
+
+
+def test_flash_1214_edition_and_ledger_are_valid():
+    edition = checker.load(FLASH_1214_EDITION)
+    assert checker.validate_edition(edition) == []
+    assert checker.runtime_cross_checks(edition) == []
+    ledger = checker.load(checker.ledger_path(edition, FLASH_1214_EDITION))
+    assert checker.validate_ledger(ledger, edition,
+                                  edition_sha256=checker.sha256_file(FLASH_1214_EDITION)) == []
+    assert ledger['current_arm'] == 'candidate-2026-12-26-1214-compat'
+    assert ledger['arms'][0]['checkpoint_variant'] == 'flash-1214'
