@@ -2,17 +2,19 @@
 
 **Run the official DeepSeek-V4.1-Flash checkpoint locally on Apple Silicon.**
 
-`ds41f-mlx` is a native runtime for the official **DeepSeek-V4.1-Flash** and
-**Flash-1017** checkpoints on a **Mac Studio M3 Ultra with 512 GB unified
-memory**, serving DeepSeek's official Recipe 0.2.0 message, tool and reasoning
-semantics over Chat Completions and native Messages.
+`ds41f-mlx` is a native runtime for the official **DeepSeek-V4.1-Flash**,
+**Flash-1017** and **Flash-1214** checkpoints on a **Mac Studio M3 Ultra with
+512 GB unified memory**, serving DeepSeek's official Recipe 0.2.0 message, tool
+and reasoning semantics over Chat Completions and native Messages.
 
 Each installation is built for exactly one checkpoint variant, selected during
-provisioning with `--checkpoint-variant flash` or `flash-1017` (default). The
-installed package fixes that checkpoint, its Recipe assets and its numerical
-identity: requests cannot switch variants, and there is no cross-variant
-fallback. Flash-1017 is the current Production installation; both variants
-remain supported.
+provisioning with `--checkpoint-variant flash`, `flash-1017` (default) or
+`flash-1214`. The installed package fixes that checkpoint, its Recipe assets
+and its numerical identity: requests cannot switch variants, and there is no
+cross-variant fallback. Flash-1017 is the current Production installation;
+Flash, Flash-1017 and Flash-1214 remain supported checkpoint variants, with
+Flash-1214 conformance recorded in the [semantic edition](docs/semantic-edition/flash-1214-sem-v2.json)
+and its [conformance receipt](docs/semantic-edition/receipts/candidate-1214-20261227-conforms.json) (30/30 required seams).
 
 It exists to combine model fidelity, correct long-context state and practical
 local inference performance—not to substitute a reduced or requantized model.
@@ -141,6 +143,16 @@ python3.13 -m ds41f_mlx.mtp_setup \
   --venv "$DS41F_ENV" --build-dir "$DS41F_BUILD" --checkpoint-variant flash-1017
 ```
 
+Flash-1214 (`flash-1214`):
+
+```sh
+export DS41F_ENV=/Volumes/SDXC-512/ds41f-1214
+export DS41F_BUILD=/Volumes/SDXC-512/ds41f-1214-build
+export DS41F_CHECKPOINT=/Volumes/KIOXIA-PRO-2/models/deepseek-ai/DeepSeek-V4.1-Flash-1214
+python3.13 -m ds41f_mlx.mtp_setup \
+  --venv "$DS41F_ENV" --build-dir "$DS41F_BUILD" --checkpoint-variant flash-1214
+```
+
 Keep disposable [source-test environments](docs/verification.md) separate from
 these persistent installations and their disposable provisioning builds.
 The provisioner's default builds the shared MTP distribution with native GLM;
@@ -186,11 +198,11 @@ troubleshooting instructions; no validation bypass or automatic resend is suppor
 ## Using DeepSeek Harness
 
 These are **Harness deployment recommendations**, not Runtime API restrictions:
-both checkpoints implement Chat Completions and native Recipe 0.2 Messages.
+all three checkpoints implement Chat Completions and native Recipe 0.2 Messages.
 
 | Checkpoint | Recommended Harness route | Protocol |
 | --- | --- | --- |
-| DeepSeek-V4.1-Flash-1017 / Flash-1214 (candidate) | `deepseek-official` | Native DeepSeek Messages |
+| DeepSeek-V4.1-Flash-1017 / Flash-1214 | `deepseek-official` | Native DeepSeek Messages |
 | DeepSeek-V4.1-Flash (original) | Custom OpenAI provider through `dsh-llm-pi-ai` | OpenAI Chat Completions |
 
 **Why route and client choice matter for accuracy:** For Flash-1017 and
@@ -420,11 +432,11 @@ faster TTFT on mid-session edited-prefix reuse.
   over loopback HTTP (`127.0.0.1:8000`, `reasoning_effort=none` / Thinking OFF)
   after a discarded 3-part full warmup (`d5` decode, `d15` context-copy wide
   verify, and 32K cold prefill).
-- **Environment:** candidate `ds41f-1214` (`mtp-serving-v1`, 34 oMLX 0.7.0
+- **Environment:** `ds41f-1214` (`mtp-serving-v1`, 34 oMLX 0.7.0
   overlays through `decode-attn-index-bf16-opt`, safe Recipe 0.2 prefix/exact
   encoding cache, P6 short-suffix fused append and fused decoder-cone prefill
   attention, native GLM, paired MTP, `DecodePipeline(8)`,
-  `MLX 0.33.0.dev20261205+f581aec`, source `6677737`). This is a **candidate**
+  `MLX 0.33.0.dev20261205+f581aec`, source `6677737`). This is the **Flash-1214**
   campaign (`ds41f-1017` remains the promoted Production installation).
 - **Details:** [Full report, raw wire logs, MTP stage breakdown, and 185/185 verification](artifacts/workload-benchmark-20261225-overlay34/report.md)
   · [Performance interpretation & historical benchmark series](docs/performance.md)

@@ -8,9 +8,9 @@ Architecture explains ownership; specialized documents explain endpoint semantic
 
 ## DeepInfer current implementation
 
-The unified Runtime on `master` supports official **original Flash and Flash-1017**
+The unified Runtime on `master` supports official **original Flash, Flash-1017 and Flash-1214**
 with Recipe **0.2.0**, one consolidated native semantic extension, and native GLM.
-`--checkpoint-variant flash|flash-1017` selects the immutable package identity;
+`--checkpoint-variant flash|flash-1017|flash-1214` selects the immutable package identity;
 1017 remains the default. Wrong-checkpoint admission and cross-variant paired
 state fail closed. Standard-OFF is retired from production; all OFF descriptions
 and evidence retained later on this page are historical, not active capabilities.
