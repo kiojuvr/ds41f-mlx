@@ -2517,7 +2517,7 @@ def test_owner_document_names_the_edition_and_ledger():
     assert 'check_semantic_conformance.py' in text
 
 
-FLASH_1214_EDITION = ROOT / 'docs/semantic-edition/flash-1214-sem-v1.json'
+FLASH_1214_EDITION = ROOT / 'docs/semantic-edition/flash-1214-sem-v2.json'
 
 
 def test_flash_1214_edition_and_ledger_are_valid():
@@ -2529,3 +2529,7 @@ def test_flash_1214_edition_and_ledger_are_valid():
                                   edition_sha256=checker.sha256_file(FLASH_1214_EDITION)) == []
     assert ledger['current_arm'] == 'candidate-2026-12-26-1214-compat'
     assert ledger['arms'][0]['checkpoint_variant'] == 'flash-1214'
+    assert edition['supersedes'][0]['edition'] == 'flash-1214-sem-v1'
+    member = next(m for m in edition['fixture_family']['members']
+                  if m['id'] == 'fixture:hc-ffn-moe-subblock')
+    assert member['predeclared_tolerance']['bf16_max_ulp_lte'] == 256
