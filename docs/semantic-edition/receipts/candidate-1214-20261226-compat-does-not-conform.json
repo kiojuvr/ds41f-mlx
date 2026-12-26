@@ -1,0 +1,435 @@
+{
+  "adoption_eligible": false,
+  "counts": {
+    "failed": 1,
+    "not_run": 0,
+    "optional_failures": 0,
+    "passed": 29,
+    "required": 30
+  },
+  "coverage_complete": true,
+  "coverage_gaps": [
+    {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "fixture:attention-output-projection-1017"
+      ],
+      "closure": "The tracked 1017 projection fixture starts at the official inverse-RoPE output and composes pre_woa with the unchanged wo_a/wo_b stages; the native gate observes pre_woa bit-exact and all in-scope projection stages within tolerance. The candidate inverse RoPE is outside this gate.",
+      "description": "The retained projection/subblock fixtures were derived from the original-Flash reference and omit the 1017 pre_woa act_quant. The added arithmetic is covered by pre-woa-act-quant, but no full official-reference projection fixture exists at e5decd76.",
+      "evidence": [
+        "docs/semantic-edition/fixtures/attention-output-projection-1017-official-reference-fixture.json",
+        "tools/run_official_attention_output_projection_1017_fixture.py",
+        "tools/run_native_attention_output_projection_1017_against_official_reference.py"
+      ],
+      "id": "gap-attention-output-projection-1017",
+      "resolution": "Re-derive the projection fixture against the 1017 reference, or add a bounded 1017-specific projection gate, before treating the full projection path as fixture-conformant.",
+      "seams": [
+        "fixture:attention-output-projection",
+        "fixture:hc-attention-subblock"
+      ],
+      "status": "closed"
+    },
+    {
+      "closed": "2026-12-03",
+      "closed_by": [
+        "indexer-index-k-publication"
+      ],
+      "closure": "The isolated source gate requires the publication outside every latent guard and before the shared index read in both the official 1017 Indexer.forward and the installed oMLX overlay; both arms pass.",
+      "description": "The retained indexer fixture pins the original-Flash Indexer source and does not isolate the 1017 index_k publication move. Source-span-only fixtures (candidate-block, candidate-consumer, compressed-sparse-attn) also carry stale source spans.",
+      "evidence": [
+        "tests/test_index_publication_1017.py"
+      ],
+      "id": "gap-indexer-publication",
+      "resolution": "Add an isolated 1017 index-publication gate (complete and incomplete compression group) and reconcile the source spans.",
+      "seams": [
+        "fixture:indexer-topk"
+      ],
+      "status": "closed"
+    }
+  ],
+  "coverage_gaps_open": [],
+  "evidence_verified": true,
+  "execution": {
+    "admission_evidence": [
+      {
+        "path": ".deploy/candidate-1214-20261226-compat/admission.json",
+        "sha256": "52c61b294f5df78d2b4c9c80cfa061686d5b449d763be63b6c9f57378e043d8a"
+      }
+    ],
+    "checkpoint_variant": "flash-1214",
+    "identity_sha256": "4415b1f1ba6327ddbca7573550c596ea072b22a38b54e5204f16c7e231723dab",
+    "mlx": "0.33.0.dev20261205+f581aec",
+    "mlx_lm": "0.31.4.dev132+g94cdcae13",
+    "mlx_metal": "0.33.0.dev20261205+f581aec",
+    "name": "candidate-1214-20261226-compat",
+    "numerical_profile": "flash-1017-pre-woa-fp8-v1",
+    "omlx": "0.7.0",
+    "overlays": [
+      "compressed-growth",
+      "bit-exact-kernels",
+      "template-reuse",
+      "context-copy",
+      "head-weight-once",
+      "head-wide-rows",
+      "dspark-confidence-cut",
+      "decode-fused",
+      "wide-verify-copy",
+      "prefill-fused",
+      "holistic-dspark-decode",
+      "decode-moe-dedup",
+      "dspark-head-fused",
+      "target-attn-fused",
+      "target-proj-bfx-fused",
+      "prefill-attn-act-fused",
+      "dspark-cost-scheduler",
+      "dspark-suffix-graft",
+      "dspark-markov-tree",
+      "dspark-ragged-batch",
+      "dspark-holistic-boundary-opt",
+      "lmhead-cert-draft-opt",
+      "csa2-cert-prune",
+      "moe-ue8m0-scale-pack",
+      "dspark-stochastic-opt",
+      "lmhead-g16-target",
+      "csa2-layer20-shared",
+      "prefix-resume-guard",
+      "compress-index-fused",
+      "hc-cross-layer-fused",
+      "moe-bf16-c6-mma",
+      "short-suffix-decode-fused",
+      "decode-mix-cert-tree-opt",
+      "decode-attn-index-bf16-opt"
+    ],
+    "wheel_sha256": "a539dae5722796405affa6e97e7e8741c8c5e97357eb582491ea55dce2b85886"
+  },
+  "execution_ledger_sha256": "265f43e89dcea8cfe91d0983bc0fb0ff77c612d23b722f0d83b38ba2621b0993",
+  "numerical_violation": true,
+  "optional_failures": [],
+  "recorded_utc": "2026-12-26T12:28:38+00:00",
+  "reference_arm": {
+    "id": "candidate-2026-12-26-1214-compat",
+    "identity_sha256": "4415b1f1ba6327ddbca7573550c596ea072b22a38b54e5204f16c7e231723dab",
+    "mlx": "0.33.0.dev20261205+f581aec",
+    "omlx": "0.7.0",
+    "wheel_sha256": "793922cf59c0d6c68482d30ae6decda6cb4c85ac502b022123d87201a20ebab4"
+  },
+  "results": [
+    {
+      "evidence_count": 1,
+      "kind": "exact",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/checkpoint-inventory.json",
+      "receipt_sha256": "92e7ebb15f0e25dbdedece91f9f76ce942489a2c12a2625c3eab92a9a1add44c",
+      "required_for_conformance": true,
+      "seam": "checkpoint-inventory",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "exact",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/tokenizer-serialization.json",
+      "receipt_sha256": "35fd333655aaff037746ee9d9c8456192be8067a398c70bb362ecd4fd4c453ac",
+      "required_for_conformance": true,
+      "seam": "tokenizer-serialization",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "specified",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/pre-woa-act-quant.json",
+      "receipt_sha256": "ddda703e7292a56469bcc94021b49306ae15d29deedc2ed39e6cebbf316306cd",
+      "required_for_conformance": true,
+      "seam": "pre-woa-act-quant",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "specified",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/hc-sinkhorn-order.json",
+      "receipt_sha256": "6b2ddbc4b9aec0efb817b1ad247c26f8b006c5822bb5eaf3eb45a78b86ab21a8",
+      "required_for_conformance": true,
+      "seam": "hc-sinkhorn-order",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "specified",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/indexer-index-k-publication.json",
+      "receipt_sha256": "07dc64db67f7d53b8559caf9f2fe15d060d4d30b7cc6b600d9bb8e5d088a1d0d",
+      "required_for_conformance": true,
+      "seam": "indexer-index-k-publication",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "exact",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fp8-finite-code-decoding.json",
+      "receipt_sha256": "f0c250dfaf50cfabe84ba9c1f9bc064f48f605b12c7269a0a8567a96b3174cee",
+      "required_for_conformance": true,
+      "seam": "fp8-finite-code-decoding",
+      "status": "pass"
+    },
+    {
+      "kind": "compatibility",
+      "required_for_conformance": false,
+      "seam": "fp8-reserved-code-mapping",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/greedy-determinism.json",
+      "receipt_sha256": "557c1b5038ea0b7f8e63dc6a1442422425d4314c3c80e94d635c7c95df492255",
+      "required_for_conformance": true,
+      "seam": "greedy-determinism",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/dspark-verify-state.json",
+      "receipt_sha256": "ef33fd49ec51307071597f968d7110a3ed5d13e706f49703176fb5b579030b4e",
+      "required_for_conformance": true,
+      "seam": "dspark-verify-state",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/paired-cache-publication.json",
+      "receipt_sha256": "b3fd107e2784fc94833b7f1b23bb1a84751ef6eac6105b81bb4e378086421891",
+      "required_for_conformance": true,
+      "seam": "paired-cache-publication",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "distributional",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/exp1-sampling.json",
+      "receipt_sha256": "2c00507232d12979f1ed6ee6ccbbc50eef2b2d7e87a5f085e2aa6fdd9874fc3a",
+      "required_for_conformance": true,
+      "seam": "exp1-sampling",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "invariant",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/vision-capacity-policy.json",
+      "receipt_sha256": "2c541bd0aac6be0f10098d131ba95f8bdb525e399ea2c1890cc5ca6e092a7abf",
+      "required_for_conformance": true,
+      "seam": "vision-capacity-policy",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/hc-ffn-moe-subblock-runtime.json",
+      "receipt_sha256": "8a671ab0f90c859eef43ed38f2081ff12cf0a5bc95dd00536dcc61bc53228a2b",
+      "required_for_conformance": true,
+      "seam": "hc-ffn-moe-subblock-runtime",
+      "status": "fail"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:attention-output-projection",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_attention-q-prelude.json",
+      "receipt_sha256": "d1ef37d5cfa984913feba509a3dbc9d678831275f4683b2b4d14480db2c0b55c",
+      "required_for_conformance": true,
+      "seam": "fixture:attention-q-prelude",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_bf16-linear.json",
+      "receipt_sha256": "1693b96d446ef1908076e80d3001c6cc2dae2c4b65512863f401801b32f1f957",
+      "required_for_conformance": true,
+      "seam": "fixture:bf16-linear",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_candidate-block.json",
+      "receipt_sha256": "846672ca4342de824c83cc70ccb7f8c82b4812f40c3d2ef1fa96598e944ddb9f",
+      "required_for_conformance": true,
+      "seam": "fixture:candidate-block",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_candidate-consumer.json",
+      "receipt_sha256": "f013a002769a0ddba2532b1c288785226709c41643c81ff2d44108cd9cd6bf6c",
+      "required_for_conformance": true,
+      "seam": "fixture:candidate-consumer",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_compressed-kv.json",
+      "receipt_sha256": "ef72a6fcaf84f91957e7827b20cb00dd39b380157afadb576455840e798c896e",
+      "required_for_conformance": true,
+      "seam": "fixture:compressed-kv",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_compressed-sparse-attn.json",
+      "receipt_sha256": "a2d9d35cf125b958bac94f519bf9f1f35da3417b47bc96f73271aaeb01d91c2d",
+      "required_for_conformance": true,
+      "seam": "fixture:compressed-sparse-attn",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_fp8-linear.json",
+      "receipt_sha256": "cadc0cf83ab2be19af51501b599ed407ef7753e777c88e74c98943e466bd15ff",
+      "required_for_conformance": true,
+      "seam": "fixture:fp8-linear",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:hc-attention-subblock",
+      "status": "not_run"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:hc-ffn-moe-subblock",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_hyper-connections.json",
+      "receipt_sha256": "244898f8ad094fc816664d634c4732d28f34fcc5e3689597a86b9246cc3fc0bf",
+      "required_for_conformance": true,
+      "seam": "fixture:hyper-connections",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:indexer-topk",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_moe-gate-expert.json",
+      "receipt_sha256": "0d4cce09580db6c48a529cf1b777527481bd7f6600382ec4ddc4c5249490534d",
+      "required_for_conformance": true,
+      "seam": "fixture:moe-gate-expert",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_moe-routed-reduction.json",
+      "receipt_sha256": "0b99fcc6864c2605990cd4f1b7434132717c2f603daad8890f32baa533536f2b",
+      "required_for_conformance": true,
+      "seam": "fixture:moe-routed-reduction",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_moe-shared-merge.json",
+      "receipt_sha256": "285a7f43a2fab3610f223b6c0b5c3a95ad121ffdf69d3a3dcd2e7262fc1e0bc8",
+      "required_for_conformance": true,
+      "seam": "fixture:moe-shared-merge",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_parallel-embedding.json",
+      "receipt_sha256": "364a1333c24e4661cfa7bad73d1a4ba8939baa3eeffb636259b0b56f07c38e5b",
+      "required_for_conformance": true,
+      "seam": "fixture:parallel-embedding",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_parallel-head.json",
+      "receipt_sha256": "2c1e700c52b3dc9c49bd02becdb32849aa8ee9420d22e5f44ff14f4e21fa0805",
+      "required_for_conformance": true,
+      "seam": "fixture:parallel-head",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_rmsnorm.json",
+      "receipt_sha256": "d4652f2690e8a6dd3f74cf3be19c376eb4c0fe64683eb7de0f7dc724d02d2188",
+      "required_for_conformance": true,
+      "seam": "fixture:rmsnorm",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_rotary.json",
+      "receipt_sha256": "ba36edd527d912c881fe50bedd26cfee6c78bb3621197c8767ae7e2ca18b8cdc",
+      "required_for_conformance": true,
+      "seam": "fixture:rotary",
+      "status": "pass"
+    },
+    {
+      "kind": "bounded",
+      "required_for_conformance": false,
+      "seam": "fixture:rotary-yarn",
+      "status": "not_run"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_sparse-attn.json",
+      "receipt_sha256": "28e15a16e8502e0e50339ca47899871b059b1c0ff6f07c3b07251c782b2df6f8",
+      "required_for_conformance": true,
+      "seam": "fixture:sparse-attn",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_window-kv-prelude.json",
+      "receipt_sha256": "280de62817a74f1a3c8a99d1f0a1ac6ce667838f6ee14545f31f34a8b115f47b",
+      "required_for_conformance": true,
+      "seam": "fixture:window-kv-prelude",
+      "status": "pass"
+    },
+    {
+      "evidence_count": 1,
+      "kind": "bounded",
+      "receipt": ".deploy/candidate-1214-20261226-compat/semantic/seams/fixture_attention-output-projection-1017.json",
+      "receipt_sha256": "e9e26efdad2bccb034a290cd8b03ab32459bb0abaf7e61e9fe9fd4fc60f166e5",
+      "required_for_conformance": true,
+      "seam": "fixture:attention-output-projection-1017",
+      "status": "pass"
+    }
+  ],
+  "schema": "ds41f.semantic-conformance.v1",
+  "semantic_edition": "flash-1214-sem-v1",
+  "semantic_edition_sha256": "59ae9d97402f63d3934507c5d25448404d27fbcf9ab66823f6b09423af0527bf",
+  "semantic_violation": false,
+  "verdict": "does_not_conform",
+  "violations": {
+    "numerical": [
+      "hc-ffn-moe-subblock-runtime"
+    ],
+    "semantic": []
+  }
+}
