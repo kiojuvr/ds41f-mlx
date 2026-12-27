@@ -110,7 +110,7 @@ attempts / 125,880 blocks / 1,800 prefill blocks skipped).
 
 This remains a **candidate** Flash-1214 campaign (semantic edition
 [flash-1214-sem-v2.json](semantic-edition/flash-1214-sem-v2.json), conformance
-receipt [candidate-1214-20261227-conforms.json](semantic-edition/receipts/candidate-1214-20261227-conforms.json),
+receipt [candidate-1214-20261228-conforms.json](semantic-edition/receipts/candidate-1214-20261228-conforms.json),
 30/30 required seams); `ds41f-1017` remains the promoted Production
 installation.
 

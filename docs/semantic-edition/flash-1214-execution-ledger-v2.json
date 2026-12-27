@@ -21,8 +21,8 @@
       "mlx_lm": "0.31.4.dev132+g94cdcae13",
       "omlx": "0.7.0",
       "omlx_upstream_base": "4d4f5a280bc1739ba2cf39c1cee44fd5cc89cb40",
-      "omlx_wheel_sha256": "a192d1fc95cb9024257670e3439f8a671f602cf0e881726823503be304f78ef9",
-      "omlx_head_sha256": "41e4513c4a7c01c2becf5f38be251434d25d5e47ef1e8e6ef061c87cab565130",
+      "omlx_wheel_sha256": "f40358e25a665c96638bc8a422abed943690537403d495639ce66f80940a9d37",
+      "omlx_head_sha256": "8c6baf446961c3fb0dd7bf7408769192043fc8691f389b9a6ac94c5669443d7c",
       "overlays": [
         "compressed-growth",
         "bit-exact-kernels",
@@ -57,13 +57,19 @@
         "moe-bf16-c6-mma",
         "short-suffix-decode-fused",
         "decode-mix-cert-tree-opt",
-        "decode-attn-index-bf16-opt"
+        "decode-attn-index-bf16-opt",
+        "parallel-readonly-load",
+        "lbf11-lmhead-gemv",
+        "skip-bound-gumbel",
+        "engram-stage3a-lut-cache",
+        "topk512-bounded",
+        "w4-3-draft-selection"
       ],
       "glm_native_archive_sha256": "9c09503a06efc12ee08b72c19fc4a4c3a6addefd51bc8c997491606429351e5c",
-      "wheel_sha256": "4fdbf7908fbee8e1bda87425df9e5e1cdc2c5d2f63d41e47517292b9ae83f634",
-      "source_commit": "6e9067ba79e859aa9391a21ab168475de45cbfa7",
-      "execution_manifest_sha256": "08f4cccba4c394fa94b726240e237fec66687bd5ad747f745325cfd14c42144d",
-      "evidence": ".deploy/candidate-1214-20261226-compat/deployment-state.json"
+      "wheel_sha256": "3c6cbb11045503245b4d89587ed71783feb82bc91256abc7e0602841fae1eb2b",
+      "source_commit": "40394dc963aca75d2ab5fded293c80dd40364ace",
+      "execution_manifest_sha256": "c118f4927eef8ffc9cb2505745123f238b9226d3bbef4f035ba424f608bab926",
+      "evidence": ".deploy/candidate-1214-20261228/deployment-state.json"
     }
   ],
   "performance_series": [

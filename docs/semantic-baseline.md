@@ -519,11 +519,14 @@ and the two changed reference files (`inference/generate.py`,
 hc-ffn and attention-output-projection fixtures were re-derived from the
 Flash-1214 checkpoint with the shipped recorders.
 
-The candidate `candidate-1214-20261226-compat` (identity `4415b1f1…`, wheel
-`4fdbf790…`, source `6e9067b`) conforms against `flash-1214-sem-v2`
-([receipt](semantic-edition/receipts/candidate-1214-20261227-conforms.json)):
-30 of 30 required seams pass. The earlier v1 receipt (does_not_conform, hc-ffn
-160 BF16 ULP) is retained as history. (The 1017 index-publication source gate
-was repaired for the post-overlay-28 code shape by accepting an opaque
-condition only when both arms publish; the repaired gate and its two new cases
-are in this revision.)
+The current candidate `candidate-1214-20261228` (identity `4415b1f1…`, wheel
+`3c6cbb11…`, source `40394dc`, 40 overlays) conforms against `flash-1214-sem-v2`
+([receipt](semantic-edition/receipts/candidate-1214-20261228-conforms.json)):
+30 of 30 required seams pass. The earlier 34-overlay candidate
+`candidate-1214-20261226-compat` (identity `4415b1f1…`, wheel `4fdbf790…`,
+source `6e9067b`) also conforms
+([receipt](semantic-edition/receipts/candidate-1214-20261227-conforms.json)).
+The earlier v1 receipt (does_not_conform, hc-ffn 160 BF16 ULP) is retained as
+history. (The 1017 index-publication source gate was repaired for the
+post-overlay-28 code shape by accepting an opaque condition only when both arms
+publish; the repaired gate and its two new cases are in this revision.)

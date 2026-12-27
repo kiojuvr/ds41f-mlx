@@ -14,7 +14,7 @@ and its numerical identity: requests cannot switch variants, and there is no
 cross-variant fallback. Flash-1017 is the current Production installation;
 Flash, Flash-1017 and Flash-1214 remain supported checkpoint variants, with
 Flash-1214 conformance recorded in the [semantic edition](docs/semantic-edition/flash-1214-sem-v2.json)
-and its [conformance receipt](docs/semantic-edition/receipts/candidate-1214-20261227-conforms.json) (30/30 required seams).
+and its [conformance receipt](docs/semantic-edition/receipts/candidate-1214-20261228-conforms.json) (30/30 required seams).
 
 It exists to combine model fidelity, correct long-context state and practical
 local inference performance—not to substitute a reduced or requantized model.
