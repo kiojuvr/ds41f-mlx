@@ -98,6 +98,10 @@ not every mismatch is fixed by rerunning a metadata tool or full campaign.
 - DwarfStar supplies dense prefill architectural lineage, not semantic authority.
 - oMLX supplies attributed algorithms/primitives, historical controls and MTP
   physical authority—not official semantics or OFF target-transaction authority.
+- TensorFold (`ashhart/TensorFold`) supplies algorithmic and Metal 3 systems
+  design inspiration for zero-SSD-write optimizations (Overlays #35–#40 and
+  runtime residency/eviction policies)—not semantic authority, copied code, or
+  checkpoint-format authority.
 - M45/M46 derived target/state sequencing and subsequent first-party OFF math
   retain per-file MIT/Apache attribution and licenses; donor top-level licensing
   must not substitute for the actual imported subtree's license.

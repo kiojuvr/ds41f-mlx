@@ -48,65 +48,70 @@ real progress:
    `/v1/messages` tool calls, stochastic sampling (`#25`), edited-prefix resume
    (`#28`), or warm short-suffix continuation (`#32`).
 
-The current README benchmark is the [2026-12-25 `ds41f-bench-v1` thirty-four-overlay
-campaign](../artifacts/workload-benchmark-20261225-overlay34/report.md) against
-candidate `ds41f-1214` (`ds41f-mlx==0.23.0`, source `6677737`, MLX / mlx-metal
-`0.33.0.dev20261205+f581aec`, 34 oMLX 0.7.0 overlays through
-`decode-attn-index-bf16-opt`, safe Recipe 0.2 full-prompt & message-prefix
-encoding cache, fused decoder-cone prefill attention with shared `pooled_bf16`,
-P6 `short-suffix-decode-fused` wiring up to `L<=32`, recalibrated DSpark
-linear/tree cost curves, `mtp-serving-v1`, native GLM, paired MTP, decode-only
-Engram-aware `DecodePipeline(8)` at `[7, 23, 31]`, dependency identity
-`c852d13a…`, manifest `10212e50…`, **185/185** verification checks PASS, 0
-`DecodePipeline` failures across 9,537 attempts / 127,160 blocks / 2,080
-prefill blocks skipped).
+The current README benchmark is the [2026-12-27 `ds41f-bench-v1` forty-overlay
+campaign](../artifacts/workload-benchmark-20261227-overlay40/report.md) against
+a disposable Flash-1214 verification build (`ds41f-mlx==0.23.0`, source
+`3124b43f`, MLX / mlx-metal `0.33.0.dev20261205+f581aec`, 40 oMLX 0.7.0 overlays
+through `w4-3-draft-selection`, zero-SSD-write Waves 0–3 + W1-1b 1.0 s idle
+Metal residency hold + W1-3 `Superseded-First` prefix eviction + W4-2
+medium-suffix `384<=L<8192` shrinking decoder cone with direct DSpark cone tap
++ W4-3 single-pass `R=17..32` wide verify, 3-tier `7→15→31` `ContextCopy`, and
+clock-free Renewal-Reward / sampled `SplitCal`, `mtp-serving-v1`, native GLM,
+paired MTP, decode-only Engram-aware `DecodePipeline(8, max_decode_rows=32)` at
+`[7, 23, 31]`, dependency identity `4415b1f1…`, manifest `475c41a7…`,
+**185/185** verification checks PASS, 0 `DecodePipeline` failures across 9,441
+attempts / 125,880 blocks / 1,800 prefill blocks skipped).
 
 - **Phase 0 full warmup (discarded):** 1K/128 tok (`d5`), verbatim file echo
-  (`d15` 16-row verify), and 32K cold prefill (Metal prefill/indexer + Engram
-  SSD OS page cache).
+  (`d15`/`d31` wide verify), and 32K cold prefill (Metal prefill/indexer +
+  Engram SSD OS page cache).
 - **Repeated medians & spread:** `N = 5` for warm decode & multi-turn
   workloads, `N = 3` for cold 32K prefill, 36K Prefix Resume, and 128K warm
   continuation (after 1× 128K cold seed). Deterministic greedy decode workloads
   reproduced **1/5 unique SSE hashes** (bit-exact across all five repeats) with
-  **0.04–0.36 ms/cycle IQR** on typical deterministic decode; 32K cold prefill
-  held **31.11 s (0.02 s IQR, 1,049.4 tok/s)**.
-- **Comparison vs prior [2026-12-25 thirty-three-overlay baseline](../artifacts/workload-benchmark-20261225-overlay33/report.md) (`00b1ab7`, manifest `8f58fe05…`):**
-  - **0-bit SSE parity across all 8 deterministic workloads** (`code_gen_32k`,
-    `code_edit_8k`, `prose_8k`, `structured_tool_8k`, `warm_turn_32k`,
-    `prefill_32k`, `prefix_resume_36k`, and `long_128k` warm + cold seed).
-  - **Warm TTFT speedups (safe Recipe 0.2 prefix & exact-prompt encoding cache):**
-    `long_128k` warm turn (+22 tok) **379 → 290 ms (−23.5 %; −35.3 %** vs
-    32-overlay `448 ms`, **462×** lower than 128K cold seed), `code_gen_32k`
-    **140 → 115 ms (−18.3 %)**, `stochastic_32k` **140 → 114 ms (−18.4 %)**,
-    `warm_turn_32k` (+19 tok) **262 → 238 ms (−9.1 %; −25.2 %** vs 32-overlay
-    `318 ms`), `structured_tool_8k` (Messages) **114 → 106 ms (−7.1 %)**,
-    `prose_8k` **112 → 104 ms (−6.9 %)**, and `code_edit_8k` **109 → 104 ms
-    (−4.7 %)**.
-  - **Decode & prefill deltas (Overlay #34 `B1-strict` L0..19 fused 1-pass
-    window attention + `B2-BF16` MMA indexer + B5 fused decoder-cone attention):**
-    `warm_turn_32k` **58.0 → 60.6 tok/s** (+4.5 %, `43.18 → 41.20 ms/cycle`
-    −4.6 %), `stochastic_32k` **53.8 → 56.4 tok/s** (+4.9 %, `45.73 → 43.94
-    ms/cycle` −3.9 %), `prefix_resume_36k` decode **57.4 → 59.2 tok/s** (+3.2 %,
-    `41.55 → 40.15 ms/cycle` −3.4 %), `long_128k` warm decode **59.3 → 60.9
-    tok/s** (+2.6 %, `44.49 → 43.71 ms/cycle` −1.8 %), `prose_8k` **53.1 → 53.4
-    tok/s** (+0.6 %, `36.32 → 36.09 ms/cycle`), `code_gen_32k` **67.2 tok/s**
-    (`40.05 → 39.99 ms/cycle`), and `prefill_32k` **31.24 → 31.11 s (−0.4 %,
-    1,049.4 tok/s)**.
-  - **Aggregate warm decode (30 measured trials, 8,445 tokens, 2,371 cycles):**
-    **44.38 ms/cycle** vs **44.90 ms/cycle** on 33 overlays (**−1.2 %**) and
-    **46.21 ms/cycle** on the [2026-12-24 thirty-two-overlay baseline](../artifacts/workload-benchmark-20261224-overlay32/report.md)
-    (`c4b9d03`, **−4.0 %** cumulative; backbone **42.28**, MTP head **1.67**,
-    acceptance **84.15 %**). Extending 1-pass window fusion across L20..39
-    (`count=640`, eliminating `NB=5` split-K) was explicitly rejected after
-    live verification showed both 1-ULP split-K greedy divergence and 80-core
-    occupancy regression (`8*R` threadgroups); restricting `_ATTN_FLASH_1PASS`
-    to `NB==1` (`_FLASH_1PASS_MAX_KEYS=128`, L0..19) preserved 8/8 0-bit SSE
-    parity and full decode gain. Future campaigns compare directly via
-    `tools/bench_workloads.py verify --out-dir <new> --compare <prev>` for
-    per-workload median deltas and 0-bit SSE hash parity.
+  **0.02–0.15 ms/cycle IQR** on typical deterministic decode; 32K cold prefill
+  held **30.11 s (0.01 s IQR, 1,084.2 tok/s)**.
+- **Parity & deltas vs prior baselines:**
+  - **0-bit SSE parity across all 8 deterministic workloads** against the
+    39-overlay + W4-2 baseline (`d385863a`). Against the earlier
+    [2026-12-25 thirty-four-overlay campaign](../artifacts/workload-benchmark-20261225-overlay34/report.md)
+    (`6677737`), 4/8 deterministic workloads (`code_edit_8k`,
+    `structured_tool_8k`, `prefill_32k`, `long_128k`) stay 0-bit SSE-exact
+    while the other 4 reflect W4-2's 1-ULP BF16/FP32 GEMM row-count
+    associativity change on decoder layers `20..39` under the shrinking cone
+    (matching the existing `>= 8192` P6 cone; 100 % repeat-deterministic and
+    0-bit resumed-vs-cold exact on `prefix_resume_36k`).
+  - **Wide-verify & draft selection (Overlay #40 / W4-3 vs Overlay #34):**
+    `code_edit_8k` **157.9 → 181.1 tok/s (+14.7 %; +11.7 % vs W4-2, peak 182.6,
+    40 → 24 cycles, 21.33 tok/cycle)**, `structured_tool_8k` (Messages)
+    **94.2 → 102.5 tok/s (+8.9 %; +4.8 % vs W4-2, peak 102.7, 29 → 26 cycles,
+    5.88 tok/cycle, 93.3 % accept)**, `prose_8k` **53.4 → 54.0 tok/s (+1.2 %;
+    +1.3 % vs W4-2, 36.09 → 35.62 ms/cycle)**.
+  - **Stochastic & general decode (Overlays #36–#40 vs Overlay #34):**
+    `stochastic_32k` (`T=1.0, top_p=0.95`) **43.94 → 42.13 ms/cycle (−4.1 %,
+    56.4 → 57.8 tok/s +2.4 %)**, `warm_turn_32k` **41.20 → 39.46 ms/cycle
+    (−4.2 %)**, `code_gen_32k` **39.99 → 38.47 ms/cycle (−3.8 %, TTFT 115 →
+    111 ms)**, `long_128k` warm turn (+22 tok) TTFT **290 → 282 ms (−2.5 %,
+    480× lower than 128K cold seed)** and **43.71 → 43.03 ms/cycle (−1.5 %)**.
+  - **Prefill, startup & idle residency (W1-1/1b, Overlay #35, W4-2):**
+    `prefix_resume_36k` TTFT **18.86 → 14.58 s (−22.7 %, 2.62× vs 38.14 s
+    cold)**, `prefill_32k` **31.11 → 30.11 s (−3.2 %, 1,084.2 tok/s)**, startup
+    `STARTING → READY` **125.36 → 100.07 s (−20.2 %)** (model load `85.24 →
+    49.0–60.3 s` read-only), and companion 15–60 s idle-gap warm TTFT
+    stabilized at **116.7–126.5 ms** (`Pre Wired 299.3–300.1 GiB`).
+  - **Aggregate warm decode progression (30 measured trials, 8,445 tokens):**
+    **43.47 ms/cycle** across **2,343 cycles** on 40 overlays vs **44.38
+    ms/cycle** (2,371 cycles) on [34 overlays](../artifacts/workload-benchmark-20261225-overlay34/report.md),
+    **44.90 ms/cycle** on [33 overlays](../artifacts/workload-benchmark-20261225-overlay33/report.md)
+    (`00b1ab7`), and **46.21 ms/cycle** on [32 overlays](../artifacts/workload-benchmark-20261224-overlay32/report.md)
+    (`c4b9d03`, **−5.9 %** cumulative `ms/cycle`). Future campaigns compare
+    directly via `tools/bench_workloads.py verify --out-dir <new> --compare
+    <prev>` for per-workload median deltas and 0-bit SSE hash parity.
 
-This remains a **candidate** campaign: Flash-1214 has no semantic edition or
-conformance receipt yet, and `ds41f-1017` remains the promoted Production
+This remains a **candidate** Flash-1214 campaign (semantic edition
+[flash-1214-sem-v2.json](semantic-edition/flash-1214-sem-v2.json), conformance
+receipt [candidate-1214-20261227-conforms.json](semantic-edition/receipts/candidate-1214-20261227-conforms.json),
+30/30 required seams); `ds41f-1017` remains the promoted Production
 installation.
 
 ### Retired historical series: oMLX external benchmark (2026-11-01 – 2026-12-24)
