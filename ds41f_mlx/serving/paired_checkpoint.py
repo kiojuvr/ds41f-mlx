@@ -361,7 +361,10 @@ class PairedCheckpointAuthority:
                 continue
             if cp.provenance.kind == 'prompt_end':
                 continue
-            if self._hit_counts.get(key, 0) == 0:
+            turn_extenders = [
+                ext for ext in extenders if ext.provenance.kind != 'prompt_end'
+            ]
+            if self._hit_counts.get(key, 0) == 0 or len(turn_extenders) >= 2:
                 if superseded_unhit is None:
                     superseded_unhit = cand
             elif superseded_hit is None:

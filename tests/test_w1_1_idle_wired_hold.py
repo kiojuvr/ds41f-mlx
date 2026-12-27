@@ -244,3 +244,82 @@ def test_w1_1_force_release_on_fatal_error():
     assert mx.limit == 0
     assert hold.stats.forced_releases == 1
     assert len(clears) == 1
+
+
+def test_w1_1b_residency_refresh_lifecycle_and_mach_probe():
+    import time
+    from ds41f_mlx.runtime.mtp_resources import (
+        DEFAULT_IDLE_RESIDENCY_REFRESH_SECONDS,
+        sample_macos_free_memory_bytes,
+    )
+
+    assert DEFAULT_IDLE_RESIDENCY_REFRESH_SECONDS == 1.0
+
+    # Fast Mach host_statistics64 probe: positive sane value and sub-ms per call
+    t0 = time.perf_counter()
+    samples = [sample_macos_free_memory_bytes() for _ in range(50)]
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert all(s is not None and s > 0 for s in samples)
+    assert elapsed_ms < 50.0, f"Mach free-memory probe unexpectedly slow: {elapsed_ms:.2f} ms"
+
+    class _KeepaliveMX(_FakeMX):
+        uint32 = 'u32'
+        cpu = 'cpu'
+        gpu = 'gpu'
+
+        def __init__(self):
+            super().__init__()
+            self.adds = []
+            self.evals = 0
+
+        def default_device(self):
+            return self.gpu
+
+        def array(self, vals, dtype=None):
+            return ('arr', tuple(vals), dtype)
+
+        def add(self, a, b, *, stream=None):
+            self.adds.append((a, b, stream))
+            return ('sum', a, b, stream)
+
+        def eval(self, x):
+            self.evals += 1
+
+    mx = _KeepaliveMX()
+    clk = _FakeClock(0.0)
+    hold = IdleWiredLimitHold(
+        mx,
+        'generation',
+        hold_seconds=30.0,
+        watermark_bytes=32 * 1024**3,
+        clock=clk,
+        free_memory_fn=lambda: 100 * 1024**3,
+    )
+    # Released / active states must NOT refresh
+    assert hold.refresh_residency() is False
+    hold.acquire()
+    assert hold.refresh_residency() is False
+
+    # Held state refreshes cleanly on self.stream and caches single 4B zero tensor
+    hold.release_to_idle()
+    assert hold.state == 'held'
+    assert hold.refresh_residency() is True
+    assert hold.refresh_residency() is True
+    assert hold.stats.residency_refreshes == 2
+    assert hold.status()['stats']['residency_refreshes'] == 2
+    assert len(mx.adds) == 2 and all(st == 'generation' for _, _, st in mx.adds)
+    assert hold._keepalive_zero is not None
+
+    # After TTL expiry, keepalive buffer is dropped and refresh returns False
+    clk.advance(31.0)
+    assert hold.tick() is True
+    assert hold.state == 'released'
+    assert hold._keepalive_zero is None
+    assert hold.refresh_residency() is False
+
+    # ProductionMTPBackend validates idle_residency_refresh_seconds bounds
+    from ds41f_mlx.serving.production_mtp import ProductionMTPBackend
+    with pytest.raises(ValueError, match='idle_residency_refresh_seconds'):
+        ProductionMTPBackend(idle_residency_refresh_seconds=0.01)
+    with pytest.raises(ValueError, match='idle_residency_refresh_seconds'):
+        ProductionMTPBackend(idle_residency_refresh_seconds=601.0)

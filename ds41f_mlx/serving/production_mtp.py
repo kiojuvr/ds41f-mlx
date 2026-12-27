@@ -646,6 +646,7 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         idle_wired_hold_seconds: float = DEFAULT_IDLE_WIRED_HOLD_SECONDS,
         idle_wired_watermark_bytes: int | None = None,
         idle_cache_clear_threshold_bytes: int = DEFAULT_IDLE_CACHE_CLEAR_THRESHOLD_BYTES,
+        idle_residency_refresh_seconds: float = DEFAULT_IDLE_RESIDENCY_REFRESH_SECONDS,
         **kwargs,
     ):
         if decode_pipeline is not None and not isinstance(decode_pipeline, DecodePipeline):
@@ -655,12 +656,18 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
             raise ValueError(
                 f'idle_wired_hold_seconds must be in [0, {MAX_IDLE_WIRED_HOLD_SECONDS}], got {idle_wired_hold_seconds!r}'
             )
+        refresh_f = float(idle_residency_refresh_seconds)
+        if not (0.05 <= refresh_f <= MAX_IDLE_WIRED_HOLD_SECONDS):
+            raise ValueError(
+                f'idle_residency_refresh_seconds must be in [0.05, {MAX_IDLE_WIRED_HOLD_SECONDS}], got {idle_residency_refresh_seconds!r}'
+            )
         super().__init__(**kwargs)
         # Off unless injected explicitly; `ds41f-serve` never passes one.
         self.decode_pipeline = decode_pipeline
         self._idle_wired_hold_seconds = hold_f
         self._idle_wired_watermark_bytes = idle_wired_watermark_bytes
         self._idle_cache_clear_threshold_bytes = int(idle_cache_clear_threshold_bytes)
+        self._idle_residency_refresh_seconds = refresh_f
         self._idle_wired_hold: IdleWiredLimitHold | None = None
         self._wired_hold_timer_task = None
         self.scheduler = None
@@ -753,15 +760,20 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
                     remaining = hold.time_until_expiry()
                     if remaining is None:
                         return
-                    # Wake every 4s to check TTL/watermark and refresh Metal
-                    # residency before macOS IOGPU's ~10s idle unwire window.
+                    # Wake every ~1s to check TTL/watermark and refresh Metal
+                    # residency before macOS 26.5 IOGPU's ~2.0-2.5s idle unwire window.
                     await asyncio.sleep(
-                        min(DEFAULT_IDLE_RESIDENCY_REFRESH_SECONDS, max(0.05, remaining))
+                        min(self._idle_residency_refresh_seconds, max(0.05, remaining))
                     )
                     released = await self._call(self._tick_and_refresh_idle_wired_hold)
                     if released or hold.state != 'held':
                         return
             except asyncio.CancelledError:
+                return
+            except Exception:
+                logging.getLogger('ds41f.diagnostic').exception(
+                    'idle wired-limit hold watcher failed'
+                )
                 return
             finally:
                 if self._wired_hold_timer_task is asyncio.current_task():
