@@ -683,9 +683,9 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         self.sessions = self.production_sessions.records
 
     def _ensure_idle_wired_hold(self) -> IdleWiredLimitHold | None:
-        if self._idle_wired_hold_seconds <= 0.0:
+        if getattr(self, '_idle_wired_hold_seconds', 0.0) <= 0.0:
             return None
-        if self._idle_wired_hold is None:
+        if getattr(self, '_idle_wired_hold', None) is None:
             import mlx.core as mx
             from mlx_lm.generate import generation_stream
             self._idle_wired_hold = IdleWiredLimitHold(

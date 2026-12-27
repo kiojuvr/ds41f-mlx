@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import os
 from typing import Any, Sequence
 
 from .arena import RequestArena, TensorOwnership
@@ -22,12 +23,40 @@ from .tile_carry import TileCarryState, admit_tile_native, tile_native_enabled
 
 P6_CARRY_CAPACITY = 16384
 P6_FINAL_TAIL_THRESHOLD = 8192
+P6_MEDIUM_CONE_MIN_ROWS = 384
 P6_ROUND = 2048
 P6_ENCODER_TILE = 8192
 P6_LOCAL_PREPARE_ROWS = 127
 P6_LAYER20_QUERY_ROWS = 1 + (39 - 20) * P6_LOCAL_PREPARE_ROWS  # 2414
 P6_LAYER20_INPUT_CONE_ROWS = P6_LAYER20_QUERY_ROWS + P6_LOCAL_PREPARE_ROWS  # 2541
 _P6_OWNER_COUNTER = 0
+
+
+def medium_cone_enabled() -> bool:
+    """Return True unless DS41F_P6_MEDIUM_CONE explicitly disables medium-suffix cones."""
+    raw = os.environ.get("DS41F_P6_MEDIUM_CONE", "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _decoder_cone_input_rows(count: int) -> int:
+    """Number of layer-20 input rows needed to feed the shrinking decoder cone."""
+    return min(int(count), P6_LAYER20_INPUT_CONE_ROWS)
+
+
+def _decoder_layer_window(count: int, layer: int) -> tuple[int, int, int]:
+    """Return (q_offset, q_rows, prepare_rows) for decoder layer 20 <= layer <= 39.
+
+    When ``q_ideal + 127 <= count``, the cone strictly shrinks inside this segment:
+    ``127`` rows immediately preceding ``q_offset`` rebuild ``cache[layer][1]`` (zero
+    dependency on prior-segment SWA state), then ``q_ideal`` rows execute.
+    When ``q_ideal + 127 > count``, all ``count`` rows execute from ``offset = 0``
+    reusing the existing ``cache[layer][1]`` at segment entry.
+    """
+    q_ideal = 1 + (39 - int(layer)) * P6_LOCAL_PREPARE_ROWS
+    r_ideal = q_ideal + P6_LOCAL_PREPARE_ROWS
+    if r_ideal <= int(count):
+        return int(count) - q_ideal, q_ideal, P6_LOCAL_PREPARE_ROWS
+    return 0, int(count), 0
 
 
 def _next_owner_token() -> int:
@@ -170,6 +199,8 @@ class DeferredPrefillAppend:
     plan: AppendPlan
     mx: Any | None = None
     image_embeddings: Any = None
+    dspark_tap_layers: tuple[int, ...] = ()
+    dspark_tap_rows: int = 0
     C: int = field(init=False)
     E: int = field(init=False)
     D: int = field(init=False)
@@ -217,13 +248,51 @@ class DeferredPrefillAppend:
             self.coverage.source_by_layer[layer] = self.C
 
     @classmethod
-    def create(cls, language_model: Any, live_cache: list[Any], request_token_history: Sequence[int], *, committed_frontier: int | None = None, capacity: int = P6_CARRY_CAPACITY, mx: Any | None = None, image_embeddings: Any = None) -> "DeferredPrefillAppend":
+    def create(
+        cls,
+        language_model: Any,
+        live_cache: list[Any],
+        request_token_history: Sequence[int],
+        *,
+        committed_frontier: int | None = None,
+        capacity: int = P6_CARRY_CAPACITY,
+        mx: Any | None = None,
+        image_embeddings: Any = None,
+        allow_medium_cone: bool | None = None,
+        dspark_tap_layers: Sequence[int] = (),
+        dspark_tap_rows: int = 0,
+    ) -> "DeferredPrefillAppend":
         C = _frontier_from_cache(live_cache) if committed_frontier is None else int(committed_frontier)
-        plan = P6AppendPlanner(capacity=capacity).plan(C=C, T=len(request_token_history))
-        return cls(language_model=language_model, live_cache=live_cache, request_token_history=tuple(int(t) for t in request_token_history), plan=plan, mx=mx, image_embeddings=image_embeddings)
+        plan = P6AppendPlanner(capacity=capacity).plan(
+            C=C,
+            T=len(request_token_history),
+            allow_medium_cone=allow_medium_cone,
+        )
+        return cls(
+            language_model=language_model,
+            live_cache=live_cache,
+            request_token_history=tuple(int(t) for t in request_token_history),
+            plan=plan,
+            mx=mx,
+            image_embeddings=image_embeddings,
+            dspark_tap_layers=tuple(int(i) for i in dspark_tap_layers),
+            dspark_tap_rows=int(dspark_tap_rows),
+        )
 
     @classmethod
-    def continue_from_commit(cls, language_model: Any, prior_commit: P6AppendCommit, request_token_history: Sequence[int], *, capacity: int = P6_CARRY_CAPACITY, mx: Any | None = None, image_embeddings: Any = None) -> "DeferredPrefillAppend":
+    def continue_from_commit(
+        cls,
+        language_model: Any,
+        prior_commit: P6AppendCommit,
+        request_token_history: Sequence[int],
+        *,
+        capacity: int = P6_CARRY_CAPACITY,
+        mx: Any | None = None,
+        image_embeddings: Any = None,
+        allow_medium_cone: bool | None = None,
+        dspark_tap_layers: Sequence[int] = (),
+        dspark_tap_rows: int = 0,
+    ) -> "DeferredPrefillAppend":
         if not getattr(prior_commit, "sealed", False):
             raise P6AppendError("prior P6 commit is not sealed")
         C, E, D, T = int(prior_commit.C), int(prior_commit.E), int(prior_commit.D), int(prior_commit.T)
@@ -247,8 +316,21 @@ class DeferredPrefillAppend:
                 raise P6AppendError("prior P6 cache is not sealed/admissible for continuation")
             if getattr(item, "_p6_owner_token", None) != prior_commit.owner_token:
                 raise P6AppendError("prior P6 owner token mismatch")
-        plan = P6AppendPlanner(capacity=capacity).plan(C=T, T=len(request_token_history))
-        app = cls(language_model=language_model, live_cache=cache, request_token_history=tuple(int(t) for t in request_token_history), plan=plan, mx=mx, image_embeddings=image_embeddings)
+        plan = P6AppendPlanner(capacity=capacity).plan(
+            C=T,
+            T=len(request_token_history),
+            allow_medium_cone=allow_medium_cone,
+        )
+        app = cls(
+            language_model=language_model,
+            live_cache=cache,
+            request_token_history=tuple(int(t) for t in request_token_history),
+            plan=plan,
+            mx=mx,
+            image_embeddings=image_embeddings,
+            dspark_tap_layers=tuple(int(i) for i in dspark_tap_layers),
+            dspark_tap_rows=int(dspark_tap_rows),
+        )
         app.state = AppendState.PENDING
         app.stale_generation += 1
         for item in cache:
@@ -343,7 +425,18 @@ class DeferredPrefillAppend:
         else:
             # Persistent cumulative handles remain in the live cache; old row spans are not carried.
             manager.append_transaction_active = True
-        runner = OfficialFP8MLXBlockRunner(self.language_model, manager, image_mask=image_mask, working_cache=self.live_cache, mx=self.mx, p8_optimizer=getattr(self.language_model, "_p8_optimizer", None))
+        tap_layers = self.dspark_tap_layers if (self.dspark_tap_layers and segment.end == self.T) else ()
+        tap_rows = self.dspark_tap_rows if tap_layers else 0
+        runner = OfficialFP8MLXBlockRunner(
+            self.language_model,
+            manager,
+            image_mask=image_mask,
+            working_cache=self.live_cache,
+            mx=self.mx,
+            p8_optimizer=getattr(self.language_model, "_p8_optimizer", None),
+            dspark_tap_layers=tap_layers,
+            dspark_tap_rows=tap_rows,
+        )
         runner.p6_owner_token = self.owner_token
         return SegmentExecution(segment, arena, manager, runner)
 
@@ -413,7 +506,10 @@ class DeferredPrefillAppend:
             last = self.final_execution
             if any((r.mode is not SegmentMode.ORDINARY_COMPLETE_RANGE and not r.materialized) for r in self.segment_records):
                 raise P6AppendError("P6 materialization record missing at final seal")
-            if any(r.mode is not SegmentMode.ORDINARY_COMPLETE_RANGE for r in self.segment_records) and not any(r.cone_rows == P6_LAYER20_INPUT_CONE_ROWS for r in self.segment_records):
+            if any(r.mode is not SegmentMode.ORDINARY_COMPLETE_RANGE for r in self.segment_records) and not any(
+                r.cone_rows > 0 and r.cone_rows == _decoder_cone_input_rows(r.end - r.start)
+                for r in self.segment_records
+            ):
                 raise P6AppendError("P6 compact decoder cone was not acknowledged")
             if last.manager.pending_cumulative_by_layer or last.manager.pending_spans_by_layer:
                 raise P6AppendError("pending publications remain at final seal")
@@ -531,10 +627,18 @@ class P6AppendPlanner:
             raise P6AppendError("P6 qualification is pinned to capacity 16384")
         self.capacity = int(capacity)
 
-    def plan(self, *, C: int, T: int, deferral_enabled: bool = True) -> AppendPlan:
+    def plan(
+        self,
+        *,
+        C: int,
+        T: int,
+        deferral_enabled: bool = True,
+        allow_medium_cone: bool | None = None,
+    ) -> AppendPlan:
         C, T = int(C), int(T)
         if T < C:
             raise P6AppendError("target precedes committed frontier")
+        use_medium_cone = medium_cone_enabled() if allow_medium_cone is None else bool(allow_medium_cone)
         pos = C
         pending = False
         segments: list[P6SegmentPlan] = []
@@ -559,7 +663,10 @@ class P6AppendPlanner:
                     mode = SegmentMode.FINAL_ENCODER_DECODER
                     pending = False
                 else:
-                    mode = SegmentMode.FINAL_ENCODER_DECODER if count >= P6_FINAL_TAIL_THRESHOLD else SegmentMode.ORDINARY_COMPLETE_RANGE
+                    if count >= P6_FINAL_TAIL_THRESHOLD or (use_medium_cone and count >= P6_MEDIUM_CONE_MIN_ROWS):
+                        mode = SegmentMode.FINAL_ENCODER_DECODER
+                    else:
+                        mode = SegmentMode.ORDINARY_COMPLETE_RANGE
             commands = _segment_commands(seq=seq, count=count, mode=mode)
             segments.append(P6SegmentPlan(seq, pos, count, mode, commands, source_only=mode is SegmentMode.ENCODER_SOURCE_ONLY, completes_decoder=mode is SegmentMode.FINAL_ENCODER_DECODER, ordinary_tail=mode is SegmentMode.ORDINARY_COMPLETE_RANGE))
             pos += count
@@ -601,17 +708,18 @@ def _segment_commands(*, seq: int, count: int, mode: SegmentMode) -> tuple[Sweep
             add(SweepCommandKind.P6_SOURCE_COMPLETE_AND_DETACH_CONE, None, 0, 0, SweepPhase.DEFERRED_DECODER, False)
             add(SweepCommandKind.ENCODER_ONLY_COMPLETE_INVALID, None, 0, count, SweepPhase.DEFERRED_DECODER, False)
             return tuple(commands)
-        add(SweepCommandKind.P6_SOURCE_COMPLETE_AND_DETACH_CONE, None, count - P6_LAYER20_INPUT_CONE_ROWS, P6_LAYER20_INPUT_CONE_ROWS, SweepPhase.DEFERRED_DECODER, False)
+        cone_rows = _decoder_cone_input_rows(count)
+        add(SweepCommandKind.P6_SOURCE_COMPLETE_AND_DETACH_CONE, None, count - cone_rows, cone_rows, SweepPhase.DEFERRED_DECODER, False)
         for layer in range(20, 40):
-            q = 1 + (39 - layer) * P6_LOCAL_PREPARE_ROWS
-            add(SweepCommandKind.SSD_READ_AHEAD, layer, count - q, q, SweepPhase.DECODER_SUFFIX, False)
-            r = q + P6_LOCAL_PREPARE_ROWS
-            add(SweepCommandKind.BEGIN_LAYER, layer, count - q, q, SweepPhase.DECODER_SUFFIX, False)
-            add(SweepCommandKind.DECODER_PREPARE_SUFFIX, layer, count - r, P6_LOCAL_PREPARE_ROWS, SweepPhase.DECODER_SUFFIX, False)
-            add(SweepCommandKind.ENCODE_ROWS, layer, count - q, q, SweepPhase.DECODER_SUFFIX, False)
-            add(SweepCommandKind.SWAP_HC_AFTER_LAYER, layer, count - q, q, SweepPhase.DECODER_SUFFIX, False)
-            add(SweepCommandKind.PUBLISH_FRONTIER, layer, count - q, q, SweepPhase.DECODER_SUFFIX, False)
-            add(SweepCommandKind.END_LAYER, layer, count - q, q, SweepPhase.DECODER_SUFFIX, False)
+            q_off, q, prep = _decoder_layer_window(count, layer)
+            add(SweepCommandKind.SSD_READ_AHEAD, layer, q_off, q, SweepPhase.DECODER_SUFFIX, False)
+            add(SweepCommandKind.BEGIN_LAYER, layer, q_off, q, SweepPhase.DECODER_SUFFIX, False)
+            if prep > 0:
+                add(SweepCommandKind.DECODER_PREPARE_SUFFIX, layer, q_off - prep, prep, SweepPhase.DECODER_SUFFIX, False)
+            add(SweepCommandKind.ENCODE_ROWS, layer, q_off, q, SweepPhase.DECODER_SUFFIX, False)
+            add(SweepCommandKind.SWAP_HC_AFTER_LAYER, layer, q_off, q, SweepPhase.DECODER_SUFFIX, False)
+            add(SweepCommandKind.PUBLISH_FRONTIER, layer, q_off, q, SweepPhase.DECODER_SUFFIX, False)
+            add(SweepCommandKind.END_LAYER, layer, q_off, q, SweepPhase.DECODER_SUFFIX, False)
         return tuple(commands)
     add(SweepCommandKind.PREFETCH_ENGRAM0, None, 0, count, SweepPhase.DECODER_FULL, False)
     for layer in range(40):

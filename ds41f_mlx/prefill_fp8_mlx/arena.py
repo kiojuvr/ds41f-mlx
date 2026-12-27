@@ -493,6 +493,10 @@ class RequestArena:
     def require_decoder_prepared(self, command: SweepCommand) -> None:
         if command.phase is not SweepPhase.DECODER_SUFFIX or command.layer is None:
             return
+        if command.offset == 0 and command.rows == self.plan.count:
+            # Full-segment decoder layer starts contiguously at segment entry frontier;
+            # existing cache[layer][1] is already exact without rebuilding a local window.
+            return
         view = self.decoder_prepared_by_layer.get(int(command.layer))
         if view is None:
             raise ArenaTransactionError(f"decoder suffix layer {command.layer} executed without prepare")

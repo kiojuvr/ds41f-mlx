@@ -115,6 +115,9 @@ class OfficialFP8MLXBlockRunner:
     p8_optimizer: P8ExecutionOptimizer | None = None
     used_short_suffix_fused: bool = False
     short_suffix_fused_chunks: int = 0
+    dspark_tap_layers: tuple[int, ...] = ()
+    dspark_tap_rows: int = 0
+    dspark_taps: dict[int, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.suffix_math is None:
@@ -342,6 +345,16 @@ class OfficialFP8MLXBlockRunner:
             arena.apply_command(command)
             self.publication_manager.begin_transaction()
             return None
+        if command.kind is SweepCommandKind.BEGIN_LAYER:
+            arena.apply_command(command)
+            if (
+                command.phase is SweepPhase.DECODER_SUFFIX
+                and command.layer is not None
+                and self.dspark_tap_rows > 0
+                and int(command.layer) in self.dspark_tap_layers
+            ):
+                self._capture_dspark_cone_tap(int(command.layer), arena)
+            return None
         if command.kind is SweepCommandKind.ENCODE_ROWS:
             return self._execute_encode_rows(command, arena, record)
         if command.kind is SweepCommandKind.PUBLISH_FRONTIER:
@@ -511,6 +524,27 @@ class OfficialFP8MLXBlockRunner:
             if len(tokens) != 1 or self.p6_owner_token not in tokens:
                 raise BlockExecutionError("runner lacks current P6 append owner capability")
 
+    def _capture_dspark_cone_tap(self, layer_id: int, arena: RequestArena) -> None:
+        """Capture trailing ring-sized layer-input hidden states directly from the decoder cone."""
+        cap = min(int(arena.plan.count), int(self.dspark_tap_rows))
+        if cap <= 0:
+            return
+        tap_offset = int(arena.plan.count) - cap
+        h_tap = _slice_rows(
+            arena.carry.current.value,
+            tap_offset,
+            cap,
+            role=arena.carry.current.role,
+            row_origin=arena.carry.current.row_origin,
+        )
+        mx = self.mx
+        if mx is None:
+            mx = importlib.import_module("mlx.core")
+        reduced = mx.mean(h_tap, axis=-2)
+        if getattr(reduced, "ndim", 0) == 2:
+            reduced = reduced[None]
+        self.dspark_taps[int(layer_id)] = reduced
+
     def _p6_materialize_and_detach(self, command: SweepCommand, arena: RequestArena, record: CommandExecutionRecord) -> None:
         frontier = int(getattr(arena, "p6_private_start", arena.base_frontier) or arena.base_frontier) + int(arena.plan.count)
         before = self.p8_optimizer.telemetry.memory_snapshot() if self.p8_optimizer is not None and self.p8_optimizer.enabled else None
@@ -534,17 +568,19 @@ class OfficialFP8MLXBlockRunner:
         if command.rows > 0:
             origin = int(command.offset)
             private_start = int(getattr(arena, "p6_private_start", arena.base_frontier) or arena.base_frontier)
-            q20_origin = int(arena.plan.count) - 2414
+            plan_count = int(arena.plan.count)
+            q20_rows = 2414 if plan_count >= 2541 else plan_count
+            q20_origin = plan_count - q20_rows
             if arena.tile_carry is not None:
                 h_src = arena.tile_carry.cone_value("current", origin, int(command.rows), mx=self.mx)
-                nxt_src = arena.tile_carry.cone_value("next", q20_origin, 2414, mx=self.mx)
+                nxt_src = arena.tile_carry.cone_value("next", q20_origin, q20_rows, mx=self.mx)
                 pre_src = arena.tile_carry.cone_value("pre", origin, int(command.rows), mx=self.mx)
                 h = self._owned_row_copy(h_src, 0, int(command.rows), role=arena.carry.current.role)
-                nxt = self._owned_row_copy(nxt_src, 0, 2414, role=arena.carry.next.role)
+                nxt = self._owned_row_copy(nxt_src, 0, q20_rows, role=arena.carry.next.role)
                 pre = self._owned_row_copy(pre_src, 0, int(command.rows), role=arena.carry.pre.role)
             else:
                 h = self._owned_row_copy(arena.carry.current.value, origin, int(command.rows), role=arena.carry.current.role)
-                nxt = self._owned_row_copy(arena.carry.next.value, q20_origin, 2414, role=arena.carry.next.role)
+                nxt = self._owned_row_copy(arena.carry.next.value, q20_origin, q20_rows, role=arena.carry.next.role)
                 pre = self._owned_row_copy(arena.carry.pre.value, origin, int(command.rows), role=arena.carry.pre.role)
             if self.p8_optimizer is not None and self.p8_optimizer.enabled:
                 b = self.p8_optimizer.telemetry.memory_snapshot(); rt = time.perf_counter()

@@ -360,19 +360,48 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                 if tap_start > C:
                     ends.insert(0, tap_start)
             app = None
+            from ds41f_mlx.prefill_fp8_mlx.p6_append import (
+                P6_FINAL_TAIL_THRESHOLD,
+                P6_LOCAL_PREPARE_ROWS,
+                P6_MEDIUM_CONE_MIN_ROWS,
+                medium_cone_enabled,
+            )
+            ring_capacity = int(getattr(rec.rings[0], 'max_size', 0) or 0) if rec.rings else 0
+            dspark_target_ids = tuple(int(i) for i in lm._config.dspark_target_layer_ids)
+            cone_tap_supported = (
+                medium_cone_enabled()
+                and 0 < ring_capacity <= P6_LOCAL_PREPARE_ROWS + 1
+                and bool(dspark_target_ids)
+                and all(20 <= lid < 40 for lid in dspark_target_ids)
+            )
             phase(self, trace, 'SUFFIX_APPEND')
             append_t0 = perf_counter()
             capture_s = 0.
             try:
                 for end in ends:
                     observed = end > tap_start
+                    span_rows = end - C
+                    use_cone_tap = (
+                        observed
+                        and cone_tap_supported
+                        and max(P6_MEDIUM_CONE_MIN_ROWS, ring_capacity) <= span_rows < P6_FINAL_TAIL_THRESHOLD
+                    )
                     for i, layer in original.items():
-                        lm.layers[i] = Tap(i, layer) if observed else layer
+                        lm.layers[i] = Tap(i, layer) if (observed and not use_cone_tap) else layer
                     if end > C:
+                        p6_kwargs = dict(mx=mx, image_embeddings=embeddings)
+                        if use_cone_tap:
+                            p6_kwargs['allow_medium_cone'] = True
+                            p6_kwargs['dspark_tap_layers'] = dspark_target_ids
+                            p6_kwargs['dspark_tap_rows'] = ring_capacity
+                        elif observed:
+                            # Observed non-cone paths wrap lm.layers[i] with Tap(); keep them on
+                            # ORDINARY_COMPLETE_RANGE so OmlxV41SuffixMath never sees Tap proxies.
+                            p6_kwargs['allow_medium_cone'] = False
                         if app is None:
-                            app = DeferredPrefillAppend.create(lm, rec.cache, ids[:end], committed_frontier=C, mx=mx, image_embeddings=embeddings)
+                            app = DeferredPrefillAppend.create(lm, rec.cache, ids[:end], committed_frontier=C, **p6_kwargs)
                         else:
-                            app = DeferredPrefillAppend.continue_from_commit(lm, app.commit_certificate, ids[:end], mx=mx, image_embeddings=embeddings)
+                            app = DeferredPrefillAppend.continue_from_commit(lm, app.commit_certificate, ids[:end], **p6_kwargs)
                         plan = getattr(app, 'plan', None)
                         if plan is not None:
                             trace['p6_segments'] = trace.get('p6_segments', 0) + len(plan.segments)
@@ -382,12 +411,21 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                                 rec.provenance, plan, prompt_prefill_end=len(ids) - 2
                             )
                         if observed:
-                            hidden = mx.concatenate([mx.concatenate(taps[i], axis=1) for i in taps], axis=-1)
-                            if hidden.shape[1] != end - C:
-                                raise RuntimeError('incomplete committed DSpark tail')
-                            lm.dspark_append_context(hidden, rec.rings, start_offset=C)
-                            for values in taps.values(): values.clear()
-                            mx.eval(*[c.keys for c in rec.rings])
+                            runner_taps = getattr(getattr(getattr(app, 'final_execution', None), 'runner', None), 'dspark_taps', None) if use_cone_tap else None
+                            if use_cone_tap and runner_taps and all(i in runner_taps for i in dspark_target_ids):
+                                hidden = mx.concatenate([runner_taps[i] for i in dspark_target_ids], axis=-1)
+                                if hidden.shape[1] != ring_capacity:
+                                    raise RuntimeError('incomplete committed DSpark cone tail')
+                                rec.rings = lm.make_mtp_cache()
+                                lm.dspark_append_context(hidden, rec.rings, start_offset=end - ring_capacity)
+                                mx.eval(*[c.keys for c in rec.rings])
+                            else:
+                                hidden = mx.concatenate([mx.concatenate(taps[i], axis=1) for i in taps], axis=-1)
+                                if hidden.shape[1] != end - C:
+                                    raise RuntimeError('incomplete committed DSpark tail')
+                                lm.dspark_append_context(hidden, rec.rings, start_offset=C)
+                                for values in taps.values(): values.clear()
+                                mx.eval(*[c.keys for c in rec.rings])
                         else:
                             # No executable native owner exists yet. Earlier
                             # rings are passive restored handles, not conversation
