@@ -177,7 +177,7 @@ def test_health_exposes_pipeline_activation_without_a_model():
         health = client.get('/health').json()
     assert health['status'] == 'alive'
     assert health['decode_pipeline'] == dict(
-        interval=8, max_decode_rows=16, resolved_layers=None,
+        interval=8, max_decode_rows=32, resolved_layers=None,
         installed=False, blocks=0, skipped_prefill=0, attempts=0, failures=0,
         first_error=None, threads={})
 

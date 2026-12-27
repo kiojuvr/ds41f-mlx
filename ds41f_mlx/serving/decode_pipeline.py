@@ -42,10 +42,11 @@ _ACTIVE = None
 # but a diagnostic process may import and call the model from several.
 _MAX_THREAD_NAMES = 8
 
-# Maximum sequence width treated as a decode/verify forward. Anything wider is
-# prefill (P6 chunked append or ordinary prefill), which owns its own cadence
-# and must not be interrupted or phase-shifted by DecodePipeline.
-DEFAULT_MAX_DECODE_ROWS = 16
+# Maximum sequence width treated as a decode/verify forward (covers wide 32-row copy
+# verify and 2..32 warm short-suffix decode). Anything wider is prefill (P6 chunked append
+# or ordinary prefill), which owns its own cadence and must not be interrupted or
+# phase-shifted by DecodePipeline.
+DEFAULT_MAX_DECODE_ROWS = 32
 
 
 def engram_aware_boundaries(

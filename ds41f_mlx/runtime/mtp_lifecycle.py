@@ -31,19 +31,34 @@ from ds41f_mlx.runtime.omlx_decode import OMLXDecodeConfig
 
 DSPARK_CONFIDENCE_THRESHOLD: float | None = 0.45
 DSPARK_CONFIDENCE_MIN_DEPTH: int = 0
-# Measured post-Overlay-#33 M3 Ultra Flash-1214 live linear verify cycle cost curve
+# Measured post-Overlay-#39 M3 Ultra Flash-1214 live linear verify cycle cost curve
 # T_lin(k) in ms for k = 0..5 drafts (verify rows R = 1..6): direct verify backbone_ms(R)
-# (with DecodePipeline(8) and Overlay #33 mix_partial_shared_256) + 4.1 ms measured fixed
-# live non-backbone overhead (DSpark/rollback/sample/guard). Strictly static (never live
-# wall-clock feedback) so greedy output and 283-slot checkpoints stay deterministic & bit-exact.
+# (with DecodePipeline(8) and Overlays #33-#39) + measured rollback & overlapped DSpark
+# fixed cost. Strictly static (never live wall-clock feedback) so greedy output and
+# 283-slot checkpoints stay deterministic & bit-exact.
 DSPARK_CONFIDENCE_COST_CURVE: tuple[float, ...] | None = (
-    29.8,
-    33.8,
-    39.7,
-    44.7,
-    49.2,
-    52.5,
+    27.6,
+    32.8,
+    37.8,
+    42.4,
+    46.6,
+    50.5,
 )
+# Measured post-Overlay-#39 M3 Ultra Flash-1214 Shared-Gumbel T>0 verify cycle cost
+# curve T_stoch(k) in ms for k = 0..5 drafts (verify rows R = 1..6): includes LBF11/BF16
+# full logits, logsumexp, top-p filtering, and Skip-Bound Philox Gumbel-Max verification.
+DSPARK_STOCHASTIC_COST_CURVE: tuple[float, ...] = (
+    28.5,
+    33.9,
+    39.0,
+    43.8,
+    48.4,
+    52.7,
+)
+# Clock-free, request-local online ConfidenceHead + sibling p2 calibration (SplitCal/SibCal)
+# and Renewal-Reward E(k) - rate*T(k) depth pricing (strictly deterministic; zero wall-clock).
+DSPARK_ONLINE_CALIBRATION: bool = True
+DSPARK_RENEWAL_REWARD: bool = True
 DSPARK_SUFFIX_GRAFT: bool = True
 DSPARK_MARKOV_TREE: bool = True
 # DSpark drafter LM head compression mode ("int8" = zero-extra-RAM shared Target CertINT8
@@ -69,19 +84,19 @@ DSPARK_SHARED_GUMBEL_TOP16: bool = True
 DSPARK_ADAPTIVE_KM_DEPTH: bool = False
 DSPARK_DUAL_CONF_CUTOFF: bool = True
 DSPARK_STOCHASTIC_PLD: bool = True
-# Measured post-Overlay-#33 M3 Ultra Flash-1214 live Markov-tree verify cycle cost curve
-# T_tree(R) in ms for R = 1..8 verify rows, incorporating the measured branched-tree
-# overhead vs linear (+0.4 ms at R=4, +1.8 ms at R=6, +1.2 ms at R=8) so _plan_markov_tree
-# compares branched trees on T_tree(R) against linear chains on T_lin(R).
+# Measured post-Overlay-#39 M3 Ultra Flash-1214 live Markov-tree verify cycle cost curve
+# T_tree(R) in ms for R = 1..8 verify rows, incorporating the live branched-tree overhead
+# (+1.2..1.8 ms for hash_tree, tree mask, and mtp_partial_rollback_tree) above T_lin(R)
+# so _plan_markov_tree selects branched trees only when net live tok/s improves.
 DSPARK_TREE_COST_CURVE: tuple[float, ...] = (
-    29.8,
-    33.8,
-    40.1,
-    45.1,
-    50.7,
-    54.3,
-    58.0,
-    61.0,
+    27.6,
+    32.8,
+    39.0,
+    44.0,
+    48.4,
+    52.7,
+    56.6,
+    60.3,
 )
 
 
@@ -113,27 +128,35 @@ def configure_mtp_production_defaults(language_model) -> None:
         "adaptive_km_depth": DSPARK_ADAPTIVE_KM_DEPTH,
         "dual_conf_cutoff": DSPARK_DUAL_CONF_CUTOFF,
         "stochastic_pld": DSPARK_STOCHASTIC_PLD,
+        "stochastic_cost_curve": DSPARK_STOCHASTIC_COST_CURVE,
+        "online_calibration": DSPARK_ONLINE_CALIBRATION,
+        "renewal_reward": DSPARK_RENEWAL_REWARD,
     }
     drop_groups = (
         (),
-        ("target_head_mode",),
+        ("stochastic_cost_curve", "online_calibration", "renewal_reward"),
+        ("target_head_mode", "stochastic_cost_curve", "online_calibration", "renewal_reward"),
         ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld"),
-        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales"),
-        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-         "draft_head_mode"),
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld",
+         "stochastic_cost_curve", "online_calibration", "renewal_reward"),
         ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
          "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-         "draft_head_mode", "markov_tree", "tree_cost_curve"),
+         "stochastic_cost_curve", "online_calibration", "renewal_reward"),
         ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
          "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-         "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft"),
+         "draft_head_mode", "stochastic_cost_curve", "online_calibration", "renewal_reward"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+         "draft_head_mode", "markov_tree", "tree_cost_curve",
+         "stochastic_cost_curve", "online_calibration", "renewal_reward"),
         ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
          "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
          "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft",
-         "confidence_cost_curve"),
+         "stochastic_cost_curve", "online_calibration", "renewal_reward"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+         "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft",
+         "confidence_cost_curve", "stochastic_cost_curve", "online_calibration", "renewal_reward"),
     )
     for dropped in drop_groups:
         try:

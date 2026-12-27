@@ -192,14 +192,16 @@ print("PASS 2: CertG16 parallel s1/s2 overflow + non-mult-8 N + edge cases 0-bit
 assert len(DSPARK_CONFIDENCE_COST_CURVE) == 6
 assert len(DSPARK_TREE_COST_CURVE) == 8
 # Borderline fork: selected when linear and tree share identical cost curve,
-# rejected when tree pays measured +1.8 ms overhead over linear!
+# rejected when tree pays +1.8 ms overhead over linear!
+lin_c_diff = (29.8, 33.8, 39.7, 44.7, 49.2, 52.5)
+tree_c_diff = (29.8, 33.8, 40.1, 45.1, 50.7, 54.3, 58.0, 61.0)
 border_trunk = [10, 11, 12, 13, 14]
 border_ints = [0, 20, 21, 22, 23, 24, 20, 30, 31]
 border_floats = [0.62, 0.85, 0.80, 0.75, 0.70, 0.24, 0.02, 0.02, 0.02, 0.02, 0.40, 0.20]
-plan_same = bg._plan_markov_tree(border_trunk, border_ints, border_floats, 5, DSPARK_TREE_COST_CURVE, 0)
+plan_same = bg._plan_markov_tree(border_trunk, border_ints, border_floats, 5, tree_c_diff, 0)
 plan_diff = bg._plan_markov_tree(
-    border_trunk, border_ints, border_floats, 5, DSPARK_TREE_COST_CURVE, 0,
-    lin_cost_curve=DSPARK_CONFIDENCE_COST_CURVE,
+    border_trunk, border_ints, border_floats, 5, tree_c_diff, 0,
+    lin_cost_curve=lin_c_diff,
 )
 assert plan_same is not None, "Expected borderline tree when linear uses same inflated curve"
 assert plan_diff is None, f"Expected linear win when linear uses faster lin_cost_curve, got {plan_diff}"

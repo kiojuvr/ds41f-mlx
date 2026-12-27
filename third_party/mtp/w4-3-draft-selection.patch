@@ -1,0 +1,1238 @@
+--- a/omlx/patches/deepseek_v41/decode_moe.py
++++ b/omlx/patches/deepseek_v41/decode_moe.py
+@@ -1577,6 +1577,9 @@
+ def _gate_bf16(moe, x, config):
+     """Gate scores [NB * n_experts] fp32 and lossless bf16 act_quant(x) [NB * dim]."""
+     nb, dim, ne = x.shape[0], config.dim, config.n_routed_experts
++    if nb > 16:
++        parts = [_gate_bf16(moe, x[i : i + 16], config) for i in range(0, nb, 16)]
++        return mx.concatenate([p[0] for p in parts], axis=0), mx.concatenate([p[1] for p in parts], axis=0)
+     tpg = 256
+     ks = next(k for k in (4, 2, 1) if dim % (256 * k) == 0)
+     rows = tpg // 32 // ks
+@@ -2288,6 +2291,156 @@
+     return packed_count
+ 
+ 
++# Single-pass expert-deduplicated routing + shared-expert MMA for wide verify NB = 17..32
++# (total_slots = NB * TOPK <= 256, 0-bit identical to NB = 1..16 per-token arithmetic).
++_ROUTE_LPT_256 = r"""
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const int nb = nbp[0];
++    constexpr int STRIDE = CMAX + 2;
++    threadgroup int tg_idx[256], tg_slot_gid[256], sg_cnt[8];
++    constexpr int PER = (NE + 31) / 32;
++    for (int b = int(sg); b < nb; b += 8) {
++        const device float* sc_b = scores + size_t(b) * NE;
++        float v[PER];
++        for (int i = 0; i < PER; ++i) {
++            const uint e = lane + 32u * uint(i);
++            v[i] = e < uint(NE) ? (sc_b[e] + bias[e]) : -INFINITY;
++        }
++        int chosen[TOPK];
++        for (int k = 0; k < TOPK; ++k) {
++            float best = -INFINITY; int bi = 0x7FFFFFFF;
++            for (int i = 0; i < PER; ++i) {
++                const int e = int(lane) + 32 * i;
++                if (e < NE && (v[i] > best || (v[i] == best && e < bi))) { best = v[i]; bi = e; }
++            }
++            for (uint off = 16; off > 0; off >>= 1) {
++                const float ov = simd_shuffle_xor(best, off);
++                const int oi = simd_shuffle_xor(bi, off);
++                if (ov > best || (ov == best && oi < bi)) { best = ov; bi = oi; }
++            }
++            chosen[k] = bi;
++            for (int i = 0; i < PER; ++i) if (int(lane) + 32 * i == bi) v[i] = -INFINITY;
++        }
++        if (lane == 0u) {
++            float wsum = 0.0f;
++            for (int j = 0; j < TOPK; ++j) wsum += sc_b[chosen[j]];
++            for (int j = 0; j < TOPK; ++j) {
++                const int sf = b * TOPK + j;
++                const float rw = sc_b[chosen[j]] / (wsum + 1e-20f) * route_scale[0];
++                tg_idx[sf] = chosen[j];
++                out_idx[sf] = chosen[j];
++                out_w[sf] = rw;
++            }
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const int total_slots = nb * TOPK;
++    int my_e = -1, occ = 0, head_j = int(tid), hc = 0;
++    if (int(tid) < total_slots) {
++        my_e = tg_idx[tid];
++        for (int j = 0; j < int(tid); ++j) {
++            if (tg_idx[j] == my_e) {
++                if ((occ % CMAX) == 0) head_j = j;
++                occ++;
++            }
++        }
++        if ((occ % CMAX) == 0) {
++            head_j = int(tid);
++            int c = 1;
++            for (int j = int(tid) + 1; j < total_slots && c < CMAX; ++j) c += int(tg_idx[j] == my_e);
++            hc = c;
++        }
++    }
++    int my_gid = -1, offset = 0;
++    #pragma unroll
++    for (int bucket = CMAX; bucket >= 1; --bucket) {
++        const int flag = int(hc == bucket);
++        const int pfx = simd_prefix_exclusive_sum(flag);
++        const int sum = simd_sum(flag);
++        if (lane == 0u) sg_cnt[sg] = sum;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        int base = offset;
++        for (uint s = 0; s < sg; ++s) base += sg_cnt[s];
++        if (flag) my_gid = base + pfx;
++        offset += sg_cnt[0] + sg_cnt[1] + sg_cnt[2] + sg_cnt[3]
++                + sg_cnt[4] + sg_cnt[5] + sg_cnt[6] + sg_cnt[7];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (hc > 0) {
++        tg_slot_gid[tid] = my_gid;
++        grp_meta[1 + my_gid * STRIDE + 0] = my_e;
++        grp_meta[1 + my_gid * STRIDE + 1] = hc;
++    }
++    if (tid == 0u) grp_meta[0] = offset;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (int(tid) < total_slots) {
++        const int gid = tg_slot_gid[head_j];
++        const int pos = occ % CMAX;
++        grp_meta[1 + gid * STRIDE + 2 + pos] = int(tid);
++    }
++"""
++
++_UP_SHARED_DEDUP_MMA32 = r"""
++    threadgroup float red[4 * 64], tile0[64], tile1[64];
++    const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
++    const uint idx0 = threadgroup_position_in_grid.x;
++    const int nb = nbp[0];
++    const bool is_w3 = idx0 >= uint(INTER / 8);
++    const uint r0 = (is_w3 ? (idx0 - uint(INTER / 8)) : idx0) * 8u;
++    for (int b0 = 0; b0 < nb; b0 += 16) {
++        const int nb_c = min(16, nb - b0);
++        if (!is_w3) {
++            if (nb_c > 8) {
++                fp8_mma16<DIM, 4>(sw1, ss1, r0, xq + size_t(b0) * DIM, uint(DIM), lane, sg, nb_c, red, tile0, tile1);
++            } else {
++                fp8_mma8<DIM, 4>(sw1, ss1, r0, xq + size_t(b0) * DIM, uint(DIM), lane, sg, nb_c, red, tile0);
++            }
++            for (uint i = tid; i < uint(8 * nb_c); i += 128u) {
++                const uint r = i % 8u, b = i / 8u;
++                const float val = (b < 8u) ? tile0[r * 8u + b] : tile1[r * 8u + (b - 8u)];
++                g_raw[size_t(b0 + int(b)) * INTER + r0 + r] = bfloat16_t(val);
++            }
++        } else {
++            if (nb_c > 8) {
++                fp8_mma16<DIM, 4>(sw3, ss3, r0, xq + size_t(b0) * DIM, uint(DIM), lane, sg, nb_c, red, tile0, tile1);
++            } else {
++                fp8_mma8<DIM, 4>(sw3, ss3, r0, xq + size_t(b0) * DIM, uint(DIM), lane, sg, nb_c, red, tile0);
++            }
++            for (uint i = tid; i < uint(8 * nb_c); i += 128u) {
++                const uint r = i % 8u, b = i / 8u;
++                const float val = (b < 8u) ? tile0[r * 8u + b] : tile1[r * 8u + (b - 8u)];
++                u_raw[size_t(b0 + int(b)) * INTER + r0 + r] = bfloat16_t(val);
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++"""
++
++_DOWN_DEDUP_SHARED_MMA32 = r"""
++    threadgroup float red[4 * 64], tile0[64], tile1[64];
++    const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup, tid = thread_index_in_threadgroup;
++    const uint r0 = threadgroup_position_in_grid.x * 8u;
++    const int nb = nbp[0];
++    for (int b0 = 0; b0 < nb; b0 += 16) {
++        const int nb_c = min(16, nb - b0);
++        if (nb_c > 8) {
++            fp8_mma16<INTER, 4>(sw2, ss2, r0, hqs + size_t(b0) * INTER, uint(INTER), lane, sg, nb_c, red, tile0, tile1);
++        } else {
++            fp8_mma8<INTER, 4>(sw2, ss2, r0, hqs + size_t(b0) * INTER, uint(INTER), lane, sg, nb_c, red, tile0);
++        }
++        for (uint i = tid; i < uint(8 * nb_c); i += 128u) {
++            const uint r = i % 8u, b = i / 8u;
++            const int tb = b0 + int(b);
++            float total = 0.0f;
++            for (int s = 0; s < TOPK; ++s) total += float(routed_out[(size_t(tb) * TOPK + s) * DIM + r0 + r]);
++            const float sv = (b < 8u) ? tile0[r * 8u + b] : tile1[r * 8u + (b - 8u)];
++            out[size_t(tb) * DIM + r0 + r] = bfloat16_t(total + float(bfloat16_t(sv)));
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++"""
++
++
+ @cache
+ def _kernels_dedup_shared(wide):
+     route_up_s = mx.fast.metal_kernel(
+@@ -2303,6 +2456,26 @@
+     return route_up_s, down_s
+ 
+ 
++@cache
++def _kernels_dedup_shared_wide32():
++    route256 = mx.fast.metal_kernel(
++        name="v41_decode_moe_route_lpt_256",
++        input_names=["scores", "bias", "route_scale", "nbp"],
++        output_names=["out_idx", "out_w", "grp_meta"],
++        source=_ROUTE_LPT_256, header=_HEADER)
++    up_s32 = mx.fast.metal_kernel(
++        name="v41_decode_moe_up_s_dedup_mma32",
++        input_names=["xq", "sw1", "ss1", "sw3", "ss3", "nbp"],
++        output_names=["g_raw", "u_raw"],
++        source=_UP_SHARED_DEDUP_MMA32, header=_HEADER)
++    down_s32 = mx.fast.metal_kernel(
++        name="v41_decode_moe_down_dedup_shared_mma32",
++        input_names=["hqs", "routed_out", "sw2", "ss2", "nbp"],
++        output_names=["out"],
++        source=_DOWN_DEDUP_SHARED_MMA32, header=_HEADER)
++    return route256, up_s32, down_s32
++
++
+ def _fused_decode_moe_nb_dedup(moe, x, config):
+     nb = x.shape[0]
+     dim, inter, ne, topk = config.dim, config.moe_inter_dim, config.n_routed_experts, config.n_activated_experts
+@@ -2311,19 +2484,34 @@
+     nbp = _const_i32((nb,) * 8)
+     max_g = nb * topk
+     group_major = max_g >= 24
+-    route_up_s, down_s = _kernels_dedup_shared(nb > 8)
+     ps1, ps3, ps2 = _get_packed_s8(e.w1), _get_packed_s8(e.w3), _get_packed_s8(e.w2)
+     use_s8_up = ps1 is not None and ps3 is not None and ps1.k_dim == dim and ps3.k_dim == dim
+     use_s8_dn = ps2 is not None and ps2.k_dim == inter
+     cmax = 3 if (nb <= 3 or use_s8_up or use_s8_dn) else 6
+     up_r, down_r = _kernels_dedup_routed_bf(cmax, group_major)
+-    g_raw, u_raw, idx, w, grp_meta = route_up_s(
+-        inputs=[scores, moe.gate.bias, _const((config.route_scale,)), xq,
+-                s.w1.weight, s.w1.scales, s.w3.weight, s.w3.scales, nbp],
+-        template=[("NE", ne), ("TOPK", topk), ("DIM", dim), ("INTER", inter), ("CMAX", cmax)],
+-        grid=((1 + 2 * (inter // 8)) * 128, 1, 1), threadgroup=(128, 1, 1),
+-        output_shapes=[(nb * inter,), (nb * inter,), (max_g,), (max_g,), (1 + max_g * (cmax + 2),)],
+-        output_dtypes=[mx.bfloat16, mx.bfloat16, mx.int32, mx.float32, mx.int32])
++    if nb > 16:
++        route256, up_s32, down_s = _kernels_dedup_shared_wide32()
++        idx, w, grp_meta = route256(
++            inputs=[scores, moe.gate.bias, _const((config.route_scale,)), nbp],
++            template=[("NE", ne), ("TOPK", topk), ("CMAX", cmax)],
++            grid=(256, 1, 1), threadgroup=(256, 1, 1),
++            output_shapes=[(max_g,), (max_g,), (1 + max_g * (cmax + 2),)],
++            output_dtypes=[mx.int32, mx.float32, mx.int32])
++        g_raw, u_raw = up_s32(
++            inputs=[xq, s.w1.weight, s.w1.scales, s.w3.weight, s.w3.scales, nbp],
++            template=[("DIM", dim), ("INTER", inter)],
++            grid=(2 * (inter // 8) * 128, 1, 1), threadgroup=(128, 1, 1),
++            output_shapes=[(nb * inter,), (nb * inter,)],
++            output_dtypes=[mx.bfloat16, mx.bfloat16])
++    else:
++        route_up_s, down_s = _kernels_dedup_shared(nb > 8)
++        g_raw, u_raw, idx, w, grp_meta = route_up_s(
++            inputs=[scores, moe.gate.bias, _const((config.route_scale,)), xq,
++                    s.w1.weight, s.w1.scales, s.w3.weight, s.w3.scales, nbp],
++            template=[("NE", ne), ("TOPK", topk), ("DIM", dim), ("INTER", inter), ("CMAX", cmax)],
++            grid=((1 + 2 * (inter // 8)) * 128, 1, 1), threadgroup=(128, 1, 1),
++            output_shapes=[(nb * inter,), (nb * inter,), (max_g,), (max_g,), (1 + max_g * (cmax + 2),)],
++            output_dtypes=[mx.bfloat16, mx.bfloat16, mx.int32, mx.float32, mx.int32])
+     if use_s8_up:
+         hq, hqs = _kernels_dedup_routed_s8_up(group_major)(
+             inputs=[_const((config.swiglu_limit,)), xq,
+@@ -2368,28 +2556,29 @@
+ 
+ 
+ def fused_decode_moe_nb(moe, x, config, mma=None):
+-    """NB tokens at once (NB = 1..16 natively; >16 chunked). x: [NB, dim] bf16 (ffn_norm
+-    outputs). Returns [NB, dim] bf16; each token's result equals fused_decode_moe on that
+-    token alone, bit for bit without matrix tiles (mma=False) and bit-for-bit identical
+-    across NB = 1..16 with matrix tiles (fp8_mma8 / fp8_mma16 + deduplicated MXFP4 routed
++    """NB tokens at once (NB = 1..32 natively via dedup MXFP4+MXFP8; >32 chunked). x: [NB, dim]
++    bf16 (ffn_norm outputs). Returns [NB, dim] bf16; each token's result equals fused_decode_moe
++    on that token alone, bit for bit without matrix tiles (mma=False) and bit-for-bit identical
++    across NB = 1..32 with matrix tiles (fp8_mma8 / fp8_mma16 + deduplicated MXFP4 routed
+     experts via fp4_r4_nw1_c, runtime nb)."""
+     nb = x.shape[0]
+     formats = _formats(moe)
+     use_tiles = (use_mma(nb) if mma is None else mma) and all(f[0] in ("mxfp8", "affine") for f in formats[3:])
+     wide_mxfp8 = use_tiles and formats[3] == MXFP8 and formats[4] == MXFP8 and formats[5] == MXFP8
+-    if nb > 16 or (nb > 8 and not wide_mxfp8):
+-        step = 16 if wide_mxfp8 else 8
+-        parts = [fused_decode_moe_nb(moe, x[i : i + step], config, mma=mma) for i in range(0, nb, step)]
+-        return tuple(mx.concatenate([p[j] for p in parts], 0) for j in range(3))
+     dim, inter, ne, topk = config.dim, config.moe_inter_dim, config.n_routed_experts, config.n_activated_experts
+     if (
+         wide_mxfp8
+         and formats[0] == MXFP4 and formats[1] == MXFP4 and formats[2] == MXFP4
+         and 1 <= topk <= 8
+-        and nb * topk <= 128
++        and nb <= 32
++        and nb * topk <= 256
+         and dim % 256 == 0 and inter % 256 == 0
+     ):
+         return _fused_decode_moe_nb_dedup(moe, x, config)
++    if nb > 16 or (nb > 8 and not wide_mxfp8):
++        step = 16 if wide_mxfp8 else 8
++        parts = [fused_decode_moe_nb(moe, x[i : i + step], config, mma=mma) for i in range(0, nb, step)]
++        return tuple(mx.concatenate([p[j] for p in parts], 0) for j in range(3))
+     if nb > 8:
+         up_k, down_r, down_s = _kernels_wide_mma(formats)
+     else:
+--- a/omlx/patches/deepseek_v41/decode_fused.py
++++ b/omlx/patches/deepseek_v41/decode_fused.py
+@@ -676,7 +676,7 @@
+         and p.mode == "mxfp8"
+         and v.ndim == 3
+         and v.shape[0] == 1
+-        and 2 <= v.shape[1] <= 16
++        and 2 <= v.shape[1] <= MAX_BATCH
+         and mx.default_device() == mx.gpu
+     ):
+         x = quantize_activation(v[0]) if p.quantize_input else v[0]
+@@ -1426,7 +1426,7 @@
+ 
+ 
+ # ---- batched decode: B requests, one token each --------------------------------------------
+-MAX_BATCH = 16
++MAX_BATCH = 32
+ 
+ 
+ def mix_nb(blk, kind, c, res, pre_in, sub=None, post=None, comb=None):
+--- a/omlx/patches/deepseek_v41/engram.py
++++ b/omlx/patches/deepseek_v41/engram.py
+@@ -185,8 +185,8 @@
+         return np.concatenate(hashes, -1) + self.offsets
+ 
+ 
+-# Inputs of up to this many rows (batched decode, wide MTP verify 1..16) are projected row by row.
+-_ROWWISE_ROWS = 16
++# Inputs of up to this many rows (batched decode, wide MTP verify 1..32) are projected row by row.
++_ROWWISE_ROWS = 32
+ 
+ 
+ def _project_each(p, flat):
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -459,7 +459,7 @@
+         or len(cache) != 3
+         or main_hidden.ndim != 3
+         or main_hidden.shape[0] != 1
+-        or not (1 <= main_hidden.shape[1] <= 16)
++        or not (1 <= main_hidden.shape[1] <= 32)
+         or main_hidden.dtype != mx.bfloat16
+         or len({item.offset for item in cache}) != 1
+         or c.dim % 128 != 0
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -184,7 +184,7 @@
+ 
+ 
+ MAX_DIRECT_ROWS = 12
+-MAX_ROWS = 17
++MAX_ROWS = 33
+ 
+ 
+ @cache
+@@ -282,9 +282,11 @@
+         if nq <= 16:
+             return _launch_mma(x_fp32, weight, rows, width, nq, (*x.shape[:-1], rows))
+         x_flat = x_fp32.reshape(nq, width)
+-        first = _launch_mma(x_flat[:16], weight, rows, width, 16, (16, rows))
+-        second = _launch_mma(x_flat[16:], weight, rows, width, nq - 16, (nq - 16, rows))
+-        return mx.concatenate([first, second], axis=0).reshape(*x.shape[:-1], rows)
++        parts = [
++            _launch_mma(x_flat[i : i + 16], weight, rows, width, min(16, nq - i), (min(16, nq - i), rows))
++            for i in range(0, nq, 16)
++        ]
++        return mx.concatenate(parts, axis=0).reshape(*x.shape[:-1], rows)
+     if nq <= MAX_DIRECT_ROWS:
+         return _launch(x_fp32, weight, rows, width, nq, (*x.shape[:-1], rows))
+     # Avoid register spilling above 12 rows while preserving bit-exact per-row
+@@ -449,24 +451,38 @@
+         and x.dtype == mx.bfloat16
+         and weight.dtype == mx.bfloat16
+         and x.shape[-1] == width
+-        and 1 <= nq <= 16
++        and 1 <= nq <= MAX_ROWS
+         and width % 256 == 0
+         and width >= 256
+         and rows >= 4096
+         and mx.default_device() != mx.cpu
+     ):
+-        return cert_g16_project_argmax(x, weight, cert_g16)
++        if nq <= 16:
++            return cert_g16_project_argmax(x, weight, cert_g16)
++        x_flat = x.reshape(nq, width)
++        parts = [
++            cert_g16_project_argmax(x_flat[i : i + 16], weight, cert_g16)
++            for i in range(0, nq, 16)
++        ]
++        return mx.concatenate(parts, axis=0).reshape(x.shape[:-1])
+     if (
+         cert is not None
+         and weight.dtype == mx.bfloat16
+         and x.shape[-1] == width
+-        and 1 <= nq <= 16
++        and 1 <= nq <= MAX_ROWS
+         and width % 64 == 0
+         and width >= 256
+         and rows >= 4096
+         and mx.default_device() != mx.cpu
+     ):
+-        return cert_project_argmax(x, weight, cert)
++        if nq <= 16:
++            return cert_project_argmax(x, weight, cert)
++        x_flat = x.reshape(nq, width)
++        parts = [
++            cert_project_argmax(x_flat[i : i + 16], weight, cert)
++            for i in range(0, nq, 16)
++        ]
++        return mx.concatenate(parts, axis=0).reshape(x.shape[:-1])
+     if (
+         weight.dtype != mx.bfloat16
+         or x.shape[-1] != width
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -1633,7 +1633,10 @@
+             else:
+                 lbf11 = (
+                     self._get_lbf11_head()
+-                    if getattr(self, "_omlx_lbf11_head_enabled", False)
++                    if (
++                        getattr(self, "_omlx_lbf11_head_enabled", False)
++                        and kwargs.get("_allow_lbf11", False)
++                    )
+                     else None
+                 )
+                 if _short_suffix_fused and len(h_chunks) > 1:
+@@ -1697,6 +1700,7 @@
+         return_dspark_hidden=False,
+         _branch_ids_host=None,
+         return_argmax_only=False,
++        _allow_lbf11=False,
+     ):
+         """Run B independent branches with ragged verify lengths sum(r_b) <= MAX_BATCH
+         in a single weight-streaming forward pass (bit-exact to B independent calls)."""
+@@ -1851,7 +1855,10 @@
+         else:
+             lbf11 = (
+                 self._get_lbf11_head()
+-                if getattr(self, "_omlx_lbf11_head_enabled", False)
++                if (
++                    getattr(self, "_omlx_lbf11_head_enabled", False)
++                    and _allow_lbf11
++                )
+                 else None
+             )
+             out_all = project_logits(
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -75,6 +75,9 @@
+         adaptive_km_max_depth=8,
+         dual_conf_cutoff=False,
+         stochastic_pld=False,
++        stochastic_cost_curve=None,
++        online_calibration=False,
++        renewal_reward=False,
+     ):
+         if enabled and not self._config.preserve_mtp:
+             raise ValueError("DSpark decoding requires preserved MTP weights")
+@@ -160,6 +163,17 @@
+         )
+         self._omlx_dspark_dual_conf_cutoff = bool(enabled and dual_conf_cutoff)
+         self._omlx_dspark_stochastic_pld = bool(enabled and stochastic_pld)
++        if stochastic_cost_curve is None:
++            self._omlx_dspark_stochastic_cost_curve = None
++        else:
++            import math as _math_st
++
++            scurve = tuple(float(v) for v in stochastic_cost_curve)
++            if len(scurve) < 2 or not all(v > 0.0 and _math_st.isfinite(v) for v in scurve):
++                raise ValueError("stochastic_cost_curve requires >=2 finite positive costs")
++            self._omlx_dspark_stochastic_cost_curve = scurve
++        self._omlx_dspark_online_calibration = bool(enabled and online_calibration)
++        self._omlx_dspark_renewal_reward = bool(enabled and renewal_reward)
+ 
+     def _prepare_dspark_draft_head(self, mode):
+         from . import head
+--- a/omlx/patches/mlx_lm_mtp/context_copy.py
++++ b/omlx/patches/mlx_lm_mtp/context_copy.py
+@@ -10,10 +10,12 @@
+ 
+ ENABLED = True
+ MAX_COPY = 15
++MAX_COPY_WIDE = 31
+ _NARROW_COPY = 7
+ _MIN_COPY = 2
+ _BITS = 20
+ _MATCH = 12
++_MID_VERBATIM = 32
+ _CAP = 64
+ _CANDIDATES = 32
+ 
+@@ -31,6 +33,7 @@
+         self.image_token_id = image_token_id
+         self.misses = self.quiet = 0
+         self.wide = False
++        self.wide_streak = 0
+         self.graft_misses = self.graft_quiet = 0
+ 
+     def _eligible(self, tokens):
+@@ -109,23 +112,40 @@
+         return self.ids[best_end + 1:best_end + 1 + depth] if best_len >= _MATCH else []
+ 
+     def propose_wide(self, anchor, *, room, narrow=_NARROW_COPY, wide=MAX_COPY):
+-        """Adaptive narrow -> wide consumed-source lookup (7 -> 15 drafts).
++        """Adaptive narrow -> mid -> wide consumed-source lookup (7 -> 15, or 7 -> 15 -> 31).
+ 
+-        Expands to ``wide`` only when the previous copy was accepted whole
+-        (``self.wide``) and the tail matches verbatim for all ``_CAP`` (64)
+-        tokens. Never reads past the consumed frontier ``len(self.ids)`` or
+-        across ``image_token_id``.
++        When ``wide <= MAX_COPY`` (15), preserves the exact 2-tier 7 -> 15 ramp requiring
++        a full ``_CAP`` (64) verbatim match after a full accept. When ``wide > MAX_COPY``
++        (e.g. 31 under 32-row single-pass verify), ramps 7 -> 15 (after 1 full accept +
++        ``_MID_VERBATIM`` = 32-token verbatim match) -> ``wide`` (after 2 consecutive full
++        accepts + >= 32-token verbatim match). Never reads past the consumed frontier
++        ``len(self.ids)`` or across ``image_token_id``.
+         """
+         if self.quiet:
+             self.quiet -= 1
+             self.wide = False
++            self.wide_streak = 0
+             return []
+         query = self.ids[-(_CAP - 1):] + [int(anchor)]
+         if self.image_token_id in query:
+             query = query[len(query) - 1 - query[::-1].index(self.image_token_id) + 1:]
+-        max_take = min(int(room), int(wide if self.wide else narrow))
++        three_tier = int(wide) > MAX_COPY
++        if three_tier:
++            # 3-tier ramp: narrow (7) -> mid (15, at >=32 verbatim + streak>=1)
++            # -> wide (31, at full _CAP=64 verbatim + streak>=2). Keeps short
++            # 32..63 verbatim spans (e.g. JSON tool blocks) on R=16 without
++            # risking a 140 ms R=32 pass until a 64-token copy streak is proven.
++            tier_mid = min(MAX_COPY, int(wide))
++            tier_cap = int(wide) if (self.wide and self.wide_streak >= 2) else (tier_mid if self.wide else int(narrow))
++            verbatim_min = _MID_VERBATIM
++        else:
++            tier_mid = int(wide)
++            tier_cap = int(wide if self.wide else narrow)
++            verbatim_min = _CAP
++        max_take = min(int(room), tier_cap)
+         if max_take < _MIN_COPY or len(query) < _MATCH:
+             self.wide = False
++            self.wide_streak = 0
+             return []
+         key = _key(*query[-3:])
+         candidates = self.recent.get(key, ())[-_CANDIDATES:][::-1]
+@@ -153,7 +173,16 @@
+                 if token == self.image_token_id or token != query[-1 - length]:
+                     break
+                 length += 1
+-            want_for_cand = min(int(room), int(wide if (self.wide and length == _CAP) else narrow))
++            if three_tier:
++                if self.wide and self.wide_streak >= 2 and length >= _CAP:
++                    cand_tier = tier_cap
++                elif self.wide and length >= _MID_VERBATIM:
++                    cand_tier = tier_mid
++                else:
++                    cand_tier = int(narrow)
++            else:
++                cand_tier = tier_cap if (self.wide and length >= verbatim_min) else int(narrow)
++            want_for_cand = min(int(room), cand_tier)
+             eff_avail = min(avail, want_for_cand)
+             if eff_avail < _MIN_COPY:
+                 continue
+@@ -163,11 +192,21 @@
+                     break
+         if best_len < _MATCH:
+             self.wide = False
++            self.wide_streak = 0
+             return []
+-        verbatim = self.wide and best_len == _CAP
+-        take = min(best_avail, int(room), int(wide if verbatim else narrow))
++        if three_tier:
++            if self.wide and self.wide_streak >= 2 and best_len >= _CAP:
++                final_tier = tier_cap
++            elif self.wide and best_len >= _MID_VERBATIM:
++                final_tier = tier_mid
++            else:
++                final_tier = int(narrow)
++        else:
++            final_tier = tier_cap if (self.wide and best_len >= verbatim_min) else int(narrow)
++        take = min(best_avail, int(room), final_tier)
+         if take < _MIN_COPY:
+             self.wide = False
++            self.wide_streak = 0
+             return []
+         return self.ids[best_end + 1:best_end + 1 + take]
+ 
+@@ -190,7 +229,8 @@
+         if self.graft_quiet:
+             self.graft_quiet -= 1
+             return []
+-        max_take = min(int(room), int(max_long))
++        wide_long = max(int(max_long), 26) if int(room) > int(max_long) else int(max_long)
++        max_take = min(int(room), wide_long)
+         if max_take < 1 or not self.ids or len(drafts) < 3:
+             return []
+         tail_keep = max(0, _CAP - 1 - len(drafts))
+@@ -228,7 +268,8 @@
+                 length += 1
+             if length < int(min_match):
+                 continue
+-            cap_for_cand = min(avail, int(max_long if length >= int(long_match) else max_short))
++            cand_lim = wide_long if length >= _CAP else (int(max_long) if length >= int(long_match) else int(max_short))
++            cap_for_cand = min(avail, cand_lim)
+             if length > best_len or (length == best_len and cap_for_cand > best_avail):
+                 best_end, best_len, best_avail = end, length, cap_for_cand
+                 if length == _CAP and cap_for_cand == max_take:
+@@ -246,7 +287,9 @@
+                 self.graft_misses, self.graft_quiet = 0, 8
+ 
+     def observe(self, accepted, drafted=None):
+-        self.wide = drafted is not None and drafted > 0 and accepted == drafted
++        full = drafted is not None and drafted > 0 and accepted == drafted
++        self.wide = full
++        self.wide_streak = (self.wide_streak + 1) if full else 0
+         self.misses = 0 if accepted else self.misses + 1
+         if self.misses >= 4:
+             self.misses, self.quiet = 0, 8
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -875,6 +875,7 @@
+     gumbel_pos: int = 0
+     pld_index: Optional[Any] = None
+     pld_cycle: bool = False
++    draft_cal: Optional[Any] = None
+     # A consumed priming context proves this request's hidden capture works.
+     head_history_primed: bool = False
+     # Sampler for draft tokens (lazily resolved). For stochastic target
+@@ -1315,6 +1316,7 @@
+         gen_batch._next_tokens[:, None],
+         gen_batch.prompt_cache,
+         capture_layer_ids=_drafter_capture_ids(gen_batch.model),
++        _allow_lbf11=(len(gen_batch.uids) == 1 and not _is_greedy(gen_batch)),
+     )
+     _clear_rollback(gen_batch.prompt_cache)
+     return logits, hidden, [offset + 1 for offset in offsets], captured
+@@ -2106,6 +2108,7 @@
+     verify_tree_parents: Optional[Tuple[int, ...]] = None,
+     _input_ids_host: Any = None,
+     return_argmax_only: bool = False,
++    _allow_lbf11: bool = False,
+ ) -> Tuple[Any, Any, Optional[list], Optional[List[Any]]]:
+     """``_call_backbone`` plus the drafter's layer captures as a 4th entry.
+ 
+@@ -2117,6 +2120,7 @@
+         and verify_tree_parents is None
+         and _input_ids_host is None
+         and not return_argmax_only
++        and not _allow_lbf11
+     ):
+         if n_confirmed:
+             plain = _call_backbone(model, inputs, cache, n_confirmed=n_confirmed)
+@@ -2132,6 +2136,7 @@
+         verify_tree_parents,
+         _input_ids_host=_input_ids_host,
+         return_argmax_only=return_argmax_only,
++        _allow_lbf11=_allow_lbf11,
+     )
+ 
+ 
+@@ -2144,6 +2149,7 @@
+     verify_tree_parents: Optional[Tuple[int, ...]] = None,
+     _input_ids_host: Any = None,
+     return_argmax_only: bool = False,
++    _allow_lbf11: bool = False,
+ ) -> Tuple[Any, Any, Optional[list], Optional[List[Any]]]:
+     """Run the backbone with ``return_hidden=True`` and normalise the result.
+ 
+@@ -2182,6 +2188,8 @@
+             kwargs["_input_ids_host"] = _input_ids_host
+         if return_argmax_only:
+             kwargs["return_argmax_only"] = True
++        if _allow_lbf11:
++            kwargs["_allow_lbf11"] = True
+     dspark_verify = bool(n_confirmed and ds_host is not None)
+     _rollback_mod.set_undo_armed(True)
+     # The affine verify qmm kernel is a Qwen-specific optimization. Keep the
+@@ -2995,6 +3003,17 @@
+     )
+     depth = min(int(depth), max_block_depth)
+     n = int(committed.shape[0])
++    if (
++        depth > 0
++        and state.draft_cal is not None
++        and state.draft_cal.consume_autoskip()
++    ):
++        host.dspark_append_context(hidden_rows, state.mtp_cache)
++        state.hist_offset += n
++        state.drafts = mx.zeros((0,), dtype=mx.uint32)
++        state.draft_lps = []
++        state.draft_accept_lps = []
++        return
+     if depth <= 0:
+         host.dspark_append_context(hidden_rows, state.mtp_cache)
+         state.hist_offset += n
+@@ -3225,10 +3244,27 @@
+                     state.draft_cut_k = dc_cut
+                 else:
+                     state.draft_cut_k = mx.minimum(state.draft_cut_k, dc_cut)
++            else:
++                dc_cut = None
++            if (
++                not is_greedy
++                and procs is None
++                and conf_cost is not None
++                and len(conf_cost) >= 2
++                and (
++                    getattr(host, "_omlx_dspark_online_calibration", False)
++                    or getattr(host, "_omlx_dspark_renewal_reward", False)
++                )
++            ):
++                state.draft_host_bundle = (depth, state.drafts, probs, dc_cut)
+     if state.draft_tree_bundle is not None:
+         mx.async_eval(state.draft_tree_bundle[3], state.draft_tree_bundle[4])
+     elif state.draft_host_bundle is not None:
+-        mx.async_eval(state.draft_host_bundle[1], state.draft_host_bundle[2])
++        hb = state.draft_host_bundle
++        if len(hb) >= 4 and hb[3] is not None:
++            mx.async_eval(hb[1], hb[2], hb[3])
++        else:
++            mx.async_eval(hb[1], hb[2])
+     elif state.draft_graft_s is not None:
+         eval_list = [state.drafts]
+         if state.draft_cut_k is not None:
+@@ -4074,13 +4110,12 @@
+         )
+     else:
+         depth_str = ""
+-    if stats.zero_cycles:
+-        depth_str += f" d0={stats.zero_cycles}"
++    d0_suffix = f" d0={stats.zero_cycles}" if stats.zero_cycles else ""
+     tpc = total_emits / stats.cycles if stats.cycles else 0.0
+     logger.info(
+         "MTP[%s] finish=%s tokens=%d cycles=%d tok/cycle=%.2f accept=%d/%d (%s)%s "
+         "emits[init=%d,draft=%d,bonus=%d,verify=%d] "
+-        "timing[backbone=%.1fms mtp=%.1fms sample=%.1fms cache=%.1fms]",
++        "timing[backbone=%.1fms mtp=%.1fms sample=%.1fms cache=%.1fms]%s",
+         uid,
+         finish_reason,
+         total_emits,
+@@ -4098,6 +4133,7 @@
+         stats.mtp_head_ms,
+         stats.sample_ms,
+         stats.cache_ops_ms,
++        d0_suffix,
+     )
+ 
+ 
+@@ -4313,7 +4349,7 @@
+     host = _dspark_host(gen_batch.model)
+     if not context_copy.ENABLED or host is None or len(gen_batch.uids) != 1:
+         return []
+-    if not _is_greedy(gen_batch) and bool(getattr(host, "_omlx_dspark_stochastic_pld", False)):
++    if bool(getattr(host, "_omlx_dspark_stochastic_pld", False)) and not _is_greedy(gen_batch):
+         from .stochastic_spec import is_pld_sampler_eligible
+ 
+         sampler = _resolve_sampler(gen_batch)
+@@ -4385,10 +4421,121 @@
+     if depth != state.depth or room < depth:
+         return []
+     return state.context_copy.propose(committed_ids[-1], depth)
++
++
++
++
++class _DraftCalibrator:
++    """Clock-free, request-local online calibration + Renewal-Reward rate tracker.
++
++    Strictly deterministic (zero wall-clock feedback): updates solely from observed
++    draft probabilities, acceptance counts, and static hardware cost curves so
++    greedy repeat hashes and checkpoint boundaries stay 100% reproducible.
++    """
++
++    RATE_WINDOW = 16
++    AUTOSKIP_WINDOW = 16
++    AUTOSKIP_MIN_ACC = 0.12
++    AUTOSKIP_INIT_BACKOFF = 16
++    AUTOSKIP_MAX_BACKOFF = 64
++
++    def __init__(self, *, is_sampled: bool = False):
++        self.is_sampled = bool(is_sampled)
++        self.decay = 0.95 if self.is_sampled else 0.97
++        self.prior = 2.0 if self.is_sampled else 3.0
++        self.kept: List[float] = [0.0] * 8
++        self.prob: List[float] = [0.0] * 8
++        self.sib_kept: float = 0.0
++        self.sib_pred: float = 0.0
++        self.sib_decay: float = 0.96
++        self.sib_prior: float = 2.0
++        self.ring: Deque[Tuple[float, float]] = deque(maxlen=self.RATE_WINDOW)
++        self.acc_ring: Deque[int] = deque(maxlen=self.AUTOSKIP_WINDOW)
++        self.skip_left: int = 0
++        self.skip_backoff: int = self.AUTOSKIP_INIT_BACKOFF
++
++    def factor(self, pos: int) -> float:
++        if pos >= len(self.kept):
++            return 1.0
++        raw = (self.kept[pos] + self.prior) / (self.prob[pos] + self.prior)
++        return max(0.25, min(2.0, raw))
++
++    def calibrate_probs(self, raw_probs: List[float]) -> List[float]:
++        return [
++            max(0.0, min(1.0, float(p) * self.factor(j)))
++            for j, p in enumerate(raw_probs)
++        ]
++
++    def sib_factor(self) -> float:
++        raw = (self.sib_kept + self.sib_prior) / (self.sib_pred + self.sib_prior)
++        return max(0.35, min(1.65, raw))
++
++    def calibrate_p2(self, cal_probs: List[float], raw_p2: List[float]) -> List[float]:
++        sf = self.sib_factor()
++        return [
++            min(max(0.0, 1.0 - q), max(0.0, float(p2) * sf))
++            for q, p2 in zip(cal_probs, raw_p2)
++        ]
+ 
++    def rate(self, cost_curve: Tuple[float, ...]) -> float:
++        ref_ms = float(cost_curve[min(2, len(cost_curve) - 1)])
++        default_rate = 2.5 / max(1e-3, ref_ms)
++        n = len(self.ring)
++        if n == 0:
++            return default_rate
++        w0 = max(0.0, 4.0 - float(n))
++        sum_tok = sum(item[0] for item in self.ring)
++        sum_ms = sum(item[1] for item in self.ring)
++        return (sum_tok + w0 * default_rate * ref_ms) / max(1e-3, sum_ms + w0 * ref_ms)
+ 
++    def consume_autoskip(self) -> bool:
++        if self.skip_left > 0:
++            self.skip_left -= 1
++            return True
++        return False
+ 
++    def observe(
++        self,
++        *,
++        raw_probs: Optional[List[float]],
++        native_k: int,
++        native_m: int,
++        emitted_tokens: int,
++        modelled_ms: float,
++        d0_match: Optional[bool] = None,
++        raw_p2: Optional[List[float]] = None,
++        sib_obs_limit: int = 0,
++        sib_hit_pos: int = -1,
++    ) -> None:
++        self.ring.append((float(emitted_tokens), max(1e-3, float(modelled_ms))))
++        if raw_probs is not None:
++            if native_k > 0:
++                obs_n = min(len(raw_probs), native_k, native_m + 1, len(self.kept))
++                for j in range(obs_n):
++                    self.kept[j] = self.kept[j] * self.decay + (1.0 if j < native_m else 0.0)
++                    self.prob[j] = self.prob[j] * self.decay + float(raw_probs[j])
++            elif d0_match is not None and len(raw_probs) > 0:
++                # Counterfactual bonus update for depth-0 skips prevents lock-in at k=0.
++                self.kept[0] = self.kept[0] * self.decay + (1.0 if d0_match else 0.0)
++                self.prob[0] = self.prob[0] * self.decay + float(raw_probs[0])
++        if raw_p2 is not None and sib_obs_limit > 0:
++            lim = min(sib_obs_limit, len(raw_p2), 3)
++            for j in range(lim):
++                self.sib_kept = self.sib_kept * self.sib_decay + (1.0 if j == sib_hit_pos else 0.0)
++                self.sib_pred = self.sib_pred * self.sib_decay + float(raw_p2[j])
++        if native_k > 0 or d0_match is not None:
++            eff_acc = native_m if native_k > 0 else (1 if d0_match else 0)
++            self.acc_ring.append(int(eff_acc))
++            if len(self.acc_ring) >= self.AUTOSKIP_WINDOW:
++                avg_acc = sum(self.acc_ring) / float(len(self.acc_ring))
++                if avg_acc < self.AUTOSKIP_MIN_ACC:
++                    self.skip_left = self.skip_backoff
++                    self.skip_backoff = min(self.AUTOSKIP_MAX_BACKOFF, self.skip_backoff * 2)
++                    self.acc_ring.clear()
++                else:
++                    self.skip_backoff = self.AUTOSKIP_INIT_BACKOFF
+ 
++
+ def _plan_markov_tree(
+     trunk_ids: List[int],
+     tree_ints: List[int],
+@@ -4400,9 +4547,15 @@
+     room_depth: int = 1000,
+     margin: float = 1.008,
+     lin_cost_curve: Optional[Tuple[float, ...]] = None,
++    rate: Optional[float] = None,
++    rr_margin: float = 0.03,
+ ) -> Optional[Tuple[List[int], Tuple[int, ...]]]:
+-    """Choose the globally optimal prefix-closed subtree (R <= max_nodes) maximizing E[tok]/T(R).
++    """Choose the globally optimal prefix-closed subtree (R <= max_nodes).
+ 
++    When ``rate`` is provided (Renewal-Reward / Dinkelbach mode), maximizes
++    ``E[tok] - rate * T(R)`` (requiring at least ``rr_margin`` extra expected
++    tokens over the best linear chain). When ``rate is None``, maximizes
++    ``E[tok] / T(R)`` with multiplicative ``margin``.
+     Returns ``(node_draft_tokens, parents)`` when a branched tree strictly beats the best
+     linear chain (where ``parents`` has length R = 1 + len(node_draft_tokens) with root -1),
+     or ``None`` when the best linear chain wins (letting the standard linear + suffix-graft
+@@ -4444,11 +4597,14 @@
+     def lin_cost_of(r_n: int) -> float:
+         return _lookup(lin_curve, r_n)
+ 
++    use_rr = rate is not None and float(rate) > 0.0
++    rr_val = float(rate) if use_rr else 0.0
++
+     # 1. Best linear chain score (b1 = 0, b2 = 0)
+-    best_lin_score = -1.0
++    best_lin_score = -1e18
+     for lt in range(min(min_k, max_d), max_d + 1):
+         exp_t = 1.0 + sum(surv[:lt])
+-        sc = exp_t / lin_cost_of(1 + lt)
++        sc = (exp_t - rr_val * lin_cost_of(1 + lt)) if use_rr else (exp_t / lin_cost_of(1 + lt))
+         if sc > best_lin_score:
+             best_lin_score = sc
+ 
+@@ -4481,7 +4637,7 @@
+             f2_best = j
+ 
+     # Require a clear margin over linear to avoid noisy borderline branches
+-    best_score = best_lin_score * margin
++    best_score = (best_lin_score + rr_margin) if use_rr else (best_lin_score * margin)
+     best_cfg = None
+ 
+     for lt in range(max(1, min(min_k, max_d)), max_d + 1):
+@@ -4493,12 +4649,13 @@
+                 break
+             e_b1 = base_exp + sum(b1_weights[:lb1])
+             if lb1 > 0:
+-                sc = e_b1 / cost_of(r_b1)
++                sc = (e_b1 - rr_val * cost_of(r_b1)) if use_rr else (e_b1 / cost_of(r_b1))
+                 if sc > best_score:
+                     best_score = sc
+                     best_cfg = (lt, lb1, False)
+             if f2_best >= 0 and lt >= f2_best + 1 and r_b1 + 1 <= max_nodes:
+-                sc2 = (e_b1 + w_f2) / cost_of(r_b1 + 1)
++                e_b2 = e_b1 + w_f2
++                sc2 = (e_b2 - rr_val * cost_of(r_b1 + 1)) if use_rr else (e_b2 / cost_of(r_b1 + 1))
+                 if sc2 > best_score:
+                     best_score = sc2
+                     best_cfg = (lt, lb1, True)
+@@ -4538,6 +4695,8 @@
+     room_depth: int = 1000,
+     margin: float = 1.008,
+     lin_cost_curve: Optional[Tuple[float, ...]] = None,
++    rate: Optional[float] = None,
++    rr_margin: float = 0.03,
+ ) -> int:
+     """Fast CPU pre-filter: return best fork f_star in {0, 1, 2} only if an optimistic
+     2-step continuation (p_alt=0.90) could beat the best linear chain; else -1."""
+@@ -4567,7 +4726,7 @@
+         _plan_markov_tree(
+             trunk_ids, opt_ints, opt_floats, depth, cost_curve, min_k,
+             max_nodes=max_nodes, room_depth=room_depth, margin=margin,
+-            lin_cost_curve=lin_cost_curve,
++            lin_cost_curve=lin_cost_curve, rate=rate, rr_margin=rr_margin,
+         )
+         is None
+     ):
+@@ -4588,31 +4747,51 @@
+     return tuple(float(v) + bump * idx for idx, v in enumerate(base_curve))
+ 
+ 
++def _curve_lookup(curve: Tuple[float, ...], r_n: int) -> float:
++    idx = max(0, int(r_n) - 1)
++    if idx < len(curve):
++        return float(curve[idx])
++    step = max(1e-3, float(curve[-1]) - float(curve[-2]))
++    return float(curve[-1]) + step * (idx - (len(curve) - 1))
++
++
+ def _choose_linear_cut_k(
+     probs: List[float],
+     cost_curve: Tuple[float, ...],
+     min_k: int,
++    rate: Optional[float] = None,
+ ) -> Tuple[int, float]:
+-    """Deterministic CPU DP maximizing E[tok]/cost[k] from ConfidenceHead probabilities."""
++    """Deterministic CPU DP maximizing E[tok] - rate*cost[k] (or E[tok]/cost[k] when rate=None)."""
+     depth = len(probs)
+     vals = [float(v) for v in cost_curve]
+     step = max(1e-3, vals[-1] - vals[-2])
+     while len(vals) <= depth:
+         vals.append(vals[-1] + step)
++    use_rr = rate is not None and float(rate) > 0.0
++    rr_val = float(rate) if use_rr else 0.0
++    # Under Renewal-Reward, allow k=0 only when d1 fails standalone ratio too
++    # (p1 <= (T(1)-T(0))/T(0) ~ 0.19), preventing false d0 skips during hot streaks
++    # where DSpark already ran and R=2 costs only +5.2 ms over R=1.
++    allow_k0 = (min_k == 0) and (
++        (not use_rr)
++        or (depth == 0)
++        or ((1.0 + float(probs[0])) / vals[1] <= 1.0 / vals[0] + 1e-12)
++    )
++    eff_min_k = 0 if allow_k0 else max(1, min_k)
+     surv_acc = 1.0
+     exp_tok = 1.0
+-    best_k = min_k
+-    best_sc = -1.0
+-    if min_k == 0:
+-        best_sc = exp_tok / vals[0]
++    best_k = eff_min_k
++    best_sc = -1e18
++    if eff_min_k == 0:
++        best_sc = (exp_tok - rr_val * vals[0]) if use_rr else (exp_tok / vals[0])
+         best_k = 0
+     for j, p in enumerate(probs):
+         surv_acc *= float(p)
+         exp_tok += surv_acc
+         k = j + 1
+-        if k >= min_k:
+-            sc = exp_tok / vals[k]
+-            if sc > best_sc:
++        if k >= eff_min_k:
++            sc = (exp_tok - rr_val * vals[k]) if use_rr else (exp_tok / vals[k])
++            if sc > best_sc + 1e-12:
+                 best_sc = sc
+                 best_k = k
+     return best_k, surv_acc
+@@ -4673,9 +4852,14 @@
+         draft_ids_host if (state.copy_drafts and draft_ids_host is not None) else None
+     )
+     _ds_host = _dspark_host(gen_batch.model)
++    cal_raw_probs: Optional[List[float]] = None
++    cal_raw_p2: Optional[List[float]] = None
++    cal_tok2_ids: Optional[List[int]] = None
++    cal_draft0: Optional[int] = None
++    cal_lin_curve: Optional[Tuple[float, ...]] = None
++    cal_tree_curve: Optional[Tuple[float, ...]] = None
+     if (
+         (tree_bundle is not None or host_bundle is not None)
+-        and is_greedy
+         and procs is None
+         and not state.copy_drafts
+         and verify_result is None
+@@ -4683,22 +4867,49 @@
+     ):
+         cache_start = gen_batch.prompt_cache[0].size() if gen_batch.prompt_cache else 0
+         min_k = int(getattr(_ds_host, "_omlx_dspark_confidence_min_depth", 0))
+-        lin_base_curve = (
+-            getattr(_ds_host, "_omlx_dspark_confidence_cost_curve", None)
+-            or (33.8, 38.3, 43.8, 48.3, 52.4, 55.6)
+-        )
++        if is_greedy:
++            lin_base_curve = (
++                getattr(_ds_host, "_omlx_dspark_confidence_cost_curve", None)
++                or (33.8, 38.3, 43.8, 48.3, 52.4, 55.6)
++            )
++        else:
++            lin_base_curve = (
++                getattr(_ds_host, "_omlx_dspark_stochastic_cost_curve", None)
++                or getattr(_ds_host, "_omlx_dspark_confidence_cost_curve", None)
++                or (33.8, 38.3, 43.8, 48.3, 52.4, 55.6)
++            )
+         lin_curve = _adjust_verify_cost_curve(lin_base_curve, cache_start)
++        cal_lin_curve = lin_curve
++        use_online_cal = bool(getattr(_ds_host, "_omlx_dspark_online_calibration", False))
++        use_rr = bool(getattr(_ds_host, "_omlx_dspark_renewal_reward", False))
++        cal: Optional[_DraftCalibrator] = None
++        if use_online_cal or use_rr:
++            if state.draft_cal is None or state.draft_cal.is_sampled != (not is_greedy):
++                state.draft_cal = _DraftCalibrator(is_sampled=not is_greedy)
++            cal = state.draft_cal
++        rr_rate = cal.rate(lin_curve) if (use_rr and cal is not None) else None
+         trunk_ids: List[int]
+         t_probs: List[float]
+-        if tree_bundle is not None:
++        dc_cut_arr: Optional[Any] = None
++        if tree_bundle is not None and is_greedy:
+             t_depth, t_logits, t_hidden, pack_ints, pack_floats = tree_bundle
+             mx.eval(pack_ints, pack_floats)
+             pi_vals = pack_ints.tolist()
+             pf_vals = pack_floats.tolist()
+             trunk_ids = [int(x) for x in pi_vals[:t_depth]]
+             tok2_ids = [int(x) for x in pi_vals[t_depth : 2 * t_depth]]
+-            t_probs = [float(x) for x in pf_vals[:t_depth]]
+-            t_p2 = [float(x) for x in pf_vals[t_depth : 2 * t_depth]]
++            raw_probs = [float(x) for x in pf_vals[:t_depth]]
++            raw_p2 = [float(x) for x in pf_vals[t_depth : 2 * t_depth]]
++            cal_raw_probs = raw_probs
++            cal_raw_p2 = raw_p2
++            cal_tok2_ids = tok2_ids
++            cal_draft0 = trunk_ids[0] if trunk_ids else None
++            # DSpark's ConfidenceHead is natively trained & calibrated for greedy
++            # (measured f0=0.92..0.95, f1=0.94..1.04 across Flash-1214 workloads),
++            # so keep raw greedy probabilities noise-free and reserve SplitCal
++            # online down-calibration for sampled T>0 decoding (+20% bias).
++            t_probs = raw_probs
++            t_p2 = raw_p2
+             min_k = max(0, min(t_depth, min_k))
+             _tree_ok_fn = getattr(_ds_host, "mtp_tree_verify_supported", None)
+             if (
+@@ -4711,10 +4922,12 @@
+                     or lin_base_curve
+                 )
+                 t_curve = _adjust_verify_cost_curve(t_base_curve, cache_start)
++                cal_tree_curve = t_curve
+                 room_d = max(0, gen_batch.max_tokens[0] - gen_batch._num_tokens[0] - 1)
+                 f_star = _select_markov_fork_candidate(
+                     trunk_ids, tok2_ids, t_probs, t_p2, t_depth, t_curve, min_k,
+                     max_nodes=8, room_depth=room_d, lin_cost_curve=lin_curve,
++                    rate=rr_rate,
+                 )
+                 if f_star >= 0:
+                     alt0_tok = tok2_ids[f_star]
+@@ -4748,12 +4961,16 @@
+                             alt2_tok = int(alt_toks_out[1])
+                             p_alt1 = float(alt_pr_out[0])
+                             p_alt2 = float(alt_pr_out[1]) if len(alt_pr_out) > 1 else 0.0
++                            if use_online_cal and cal is not None:
++                                p_alt1 = max(0.0, min(1.0, p_alt1 * cal.factor(f_star + 1)))
++                                p_alt2 = max(0.0, min(1.0, p_alt2 * cal.factor(f_star + 2)))
+                         state.stats.mtp_head_ms += (time.perf_counter() - _t_alt0) * 1000
+                     t_ints = [f_star] + tok2_ids + [alt0_tok, alt1_tok, alt2_tok]
+                     t_floats = t_probs + t_p2 + [p_alt1, p_alt2]
+                     plan = _plan_markov_tree(
+                         trunk_ids, t_ints, t_floats, t_depth, t_curve, min_k,
+                         max_nodes=8, room_depth=room_d, lin_cost_curve=lin_curve,
++                        rate=rr_rate,
+                     )
+                     if plan is not None:
+                         tree_draft_toks, tree_parents = plan
+@@ -4766,16 +4983,36 @@
+                         state.draft_cut_k = None
+                         graft_s = None
+         else:
+-            h_depth, hb_drafts, hb_probs = host_bundle
+-            mx.eval(hb_drafts, hb_probs)
++            if len(host_bundle) >= 4:
++                h_depth, hb_drafts, hb_probs, dc_cut_arr = host_bundle[:4]
++            else:
++                h_depth, hb_drafts, hb_probs = host_bundle[:3]
++            if dc_cut_arr is not None:
++                mx.eval(hb_drafts, hb_probs, dc_cut_arr)
++            else:
++                mx.eval(hb_drafts, hb_probs)
+             trunk_ids = [int(x) for x in hb_drafts.tolist()]
+-            t_probs = [float(x) for x in hb_probs.tolist()]
++            raw_probs = [float(x) for x in hb_probs.tolist()]
++            cal_raw_probs = raw_probs
++            cal_draft0 = trunk_ids[0] if trunk_ids else None
++            # Reserve SplitCal online probability calibration for sampled T>0
++            # (where greedy-trained ConfidenceHead over-predicts by ~20%).
++            t_probs = (
++                cal.calibrate_probs(raw_probs)
++                if (use_online_cal and cal is not None and not is_greedy)
++                else raw_probs
++            )
+             min_k = max(0, min(h_depth, min_k))
+ 
+         if tree_parents is None:
+             full_k = len(trunk_ids)
+-            cut_k, surv_end = _choose_linear_cut_k(t_probs, lin_curve, min_k)
++            cut_k, surv_end = _choose_linear_cut_k(t_probs, lin_curve, min_k, rate=rr_rate)
+             cut_k = max(0, min(full_k, cut_k))
++            if dc_cut_arr is not None:
++                dc_val = max(0, min(full_k, int(dc_cut_arr.item())))
++                if dc_val < cut_k:
++                    cut_k = dc_val
++                    state.stats.dual_conf_cuts += 1
+             state.draft_cut_k = None
+             if cut_k < full_k:
+                 state.drafts = state.drafts[:cut_k]
+@@ -4786,7 +5023,8 @@
+                 state.stats.confidence_saved_rows += full_k - cut_k
+                 chosen_draft_ids_host = trunk_ids[:cut_k]
+             elif (
+-                graft_s is not None
++                is_greedy
++                and graft_s is not None
+                 and state.context_copy is not None
+                 and hasattr(state.context_copy, "propose_graft")
+                 and surv_end >= 0.45
+@@ -4908,6 +5146,7 @@
+             verify_tree_parents=tree_parents,
+             _input_ids_host=input_ids_host,
+             return_argmax_only=use_argmax_only,
++            _allow_lbf11=not is_greedy,
+         )
+     logits, hidden, gdn_states = verify_result[:3]
+     captured = verify_result[3] if len(verify_result) > 3 else None
+@@ -5272,6 +5511,71 @@
+     ):
+         state.controller.observe(k, m, 0.0)
+         controller_observed = True
++    if (
++        state.draft_cal is not None
++        and not copy_cycle
++        and cal_lin_curve is not None
++    ):
++        if tree_parents is not None and tree_path is not None:
++            branch_idx = next((pos for pos, idx in enumerate(tree_path) if idx > tree_trunk_len), -1)
++            if branch_idx >= 1:
++                trunk_m = branch_idx - 1
++                sib_obs_lim = trunk_m + 1
++                sib_hit = trunk_m if (cal_tok2_ids is not None and trunk_m < len(cal_tok2_ids) and draft_ids[trunk_m] == cal_tok2_ids[trunk_m]) else -1
++            else:
++                trunk_m = min(m, tree_trunk_len)
++                sib_obs_lim = min(trunk_m + 1, tree_trunk_len) if trunk_m < tree_trunk_len else trunk_m
++                sib_hit = (
++                    trunk_m
++                    if (
++                        trunk_m < tree_trunk_len
++                        and cal_tok2_ids is not None
++                        and trunk_m < len(cal_tok2_ids)
++                        and emit_last_id == cal_tok2_ids[trunk_m]
++                    )
++                    else -1
++                )
++            mod_ms = _curve_lookup(cal_tree_curve or cal_lin_curve, len(tree_parents))
++            state.draft_cal.observe(
++                raw_probs=cal_raw_probs,
++                native_k=tree_trunk_len,
++                native_m=trunk_m,
++                emitted_tokens=m + 1,
++                modelled_ms=mod_ms,
++                raw_p2=cal_raw_p2,
++                sib_obs_limit=sib_obs_lim,
++                sib_hit_pos=sib_hit,
++            )
++        else:
++            native_k = graft_base_k if graft_count > 0 else k
++            native_m = min(m, native_k)
++            d0_hit = (emit_last_id == cal_draft0) if (native_k == 0 and cal_draft0 is not None) else None
++            if cal_raw_p2 is not None and cal_tok2_ids is not None:
++                if native_k > 0:
++                    sib_obs_lim = min(native_m + 1, native_k) if native_m < native_k else native_m
++                    sib_hit = (
++                        native_m
++                        if (native_m < native_k and native_m < len(cal_tok2_ids) and emit_last_id == cal_tok2_ids[native_m])
++                        else -1
++                    )
++                else:
++                    sib_obs_lim = 1
++                    sib_hit = 0 if (cal_tok2_ids and emit_last_id == cal_tok2_ids[0]) else -1
++            else:
++                sib_obs_lim = 0
++                sib_hit = -1
++            mod_ms = _curve_lookup(cal_lin_curve, k + 1)
++            state.draft_cal.observe(
++                raw_probs=cal_raw_probs,
++                native_k=native_k,
++                native_m=native_m,
++                emitted_tokens=m + 1,
++                modelled_ms=mod_ms,
++                d0_match=d0_hit,
++                raw_p2=cal_raw_p2,
++                sib_obs_limit=sib_obs_lim,
++                sib_hit_pos=sib_hit,
++            )
+ 
+     def draft_next():
+         state.copy_drafts = False
+@@ -5455,6 +5759,7 @@
+         boundary_tok[:, None],
+         gen_batch.prompt_cache,
+         capture_layer_ids=_drafter_capture_ids(gen_batch.model),
++        _allow_lbf11=not _is_greedy(gen_batch),
+     )
+     _clear_rollback(gen_batch.prompt_cache)
+     next_logits = _apply_processors(procs, prev_buf, logits[:, -1, :])
