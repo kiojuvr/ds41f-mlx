@@ -1,0 +1,211 @@
+--- a/omlx/patches/mlx_lm_mtp/stochastic_spec.py
++++ b/omlx/patches/mlx_lm_mtp/stochastic_spec.py
+@@ -164,7 +164,7 @@
+ 
+ 
+ _PHILOX_METAL_HDR = r"""
+-inline float philox_gumbel_f32(uint token_id, uint pos_lo, uint pos_hi, uint domain, uint k0, uint k1) {
++inline uint2 philox4x32_10_bits(uint token_id, uint pos_lo, uint pos_hi, uint domain, uint k0, uint k1) {
+     uint c0 = token_id;
+     uint c1 = pos_lo;
+     uint c2 = pos_hi;
+@@ -182,8 +182,10 @@
+         k0 += 0x9E3779B9u;
+         k1 += 0xBB67AE85u;
+     }
+-    const uint hi32 = c0;
+-    const uint lo20 = c1 & 0xFFFFFu;
++    return uint2(c0, c1 & 0xFFFFFu);
++}
++
++inline float philox_gumbel_from_bits(uint hi32, uint lo20) {
+     float e_val;
+     if ((hi32 & 0x80000000u) == 0u) {
+         const float u = fma(float(hi32), 2.3283064365386963e-10f, (float(lo20) + 0.5f) * 2.220446049250313e-16f);
+@@ -201,9 +203,58 @@
+     return -metal::precise::log(e_val);
+ }
+ 
++inline float philox_gumbel_f32(uint token_id, uint pos_lo, uint pos_hi, uint domain, uint k0, uint k1) {
++    const uint2 b = philox4x32_10_bits(token_id, pos_lo, pos_hi, domain, k0, k1);
++    return philox_gumbel_from_bits(b.x, b.y);
++}
++
+ inline bool cand_better_f32(float va, uint ida, float vb, uint idb) {
+     if (va != vb) return va > vb;
+     return ida < idb;
++}
++
++// 0-bit exact Skip-Bound Philox Gumbel-Max evaluation:
++//   - Max possible Gumbel(0,1) over 52-bit Philox is 53*ln(2) = 36.736801 < 38.0.
++//   - When |lv|, |best_v| <= 1e5f (worst-case FP32 ULP <= 0.015625), every threshold
++//     below keeps >= 0.10 safety margin (>6x ULP), guaranteeing 0-bit identical argmax
++//     while skipping Philox entirely for d >= 38.0 and skipping both precise::log calls
++//     for >98% of remaining candidates via exact integer bounds on hi32 / (~hi32).
++inline void sg_eval_skip_bound(
++    float lv,
++    uint v,
++    uint pos_lo,
++    uint pos_hi,
++    uint domain,
++    uint k0,
++    uint k1,
++    thread float &best_v,
++    thread uint &best_id
++) {
++    if (!(lv > -INFINITY)) return;
++    if (best_id != 0xFFFFFFFFu && fabs(lv) <= 1.0e5f && fabs(best_v) <= 1.0e5f) {
++        const float d = best_v - lv;
++        if (d >= 38.0f) return;
++        const uint2 bits = philox4x32_10_bits(v, pos_lo, pos_hi, domain, k0, k1);
++        const uint hi32 = bits.x;
++        if (d >= 0.5f && (hi32 & 0x80000000u) == 0u) return;
++        if ((hi32 & 0x80000000u) != 0u) {
++            const uint chi = ~hi32;
++            if (d >= 16.0f && chi > 536u) return;
++            if (d >= 8.0f && chi > 1593000u) return;
++            if (d >= 4.0f && chi > 86940000u) return;
++        }
++        const float sc = lv + philox_gumbel_from_bits(hi32, bits.y);
++        if (cand_better_f32(sc, v, best_v, best_id)) {
++            best_v = sc;
++            best_id = v;
++        }
++        return;
++    }
++    const float sc = lv + philox_gumbel_f32(v, pos_lo, pos_hi, domain, k0, k1);
++    if (best_id == 0xFFFFFFFFu || cand_better_f32(sc, v, best_v, best_id)) {
++        best_v = sc;
++        best_id = v;
++    }
+ }
+ """
+ 
+@@ -246,21 +297,107 @@
+             const uint pos_lo = pos_lo0 + row;
+             const uint pos_hi = pos_hi0 + ((pos_lo < pos_lo0) ? 1u : 0u);
+ 
+-            const uint chunk = (V + S - 1u) / S;
+-            const uint start = split * chunk;
++            // Align split boundaries to 4 elements when V is divisible by 4 for 4-wide fast skip.
++            const bool vec4_ok = ((V & 3u) == 0u);
++            const uint raw_chunk = (V + S - 1u) / S;
++            const uint chunk = vec4_ok ? ((raw_chunk + 3u) & ~3u) : raw_chunk;
++            const uint start = min(split * chunk, V);
+             const uint end = min(start + chunk, V);
+             const size_t row_off = size_t(row) * size_t(V);
+ 
+-            float best_v = -INFINITY;
+-            uint best_id = 0xFFFFFFFFu;
+-            for (uint v = start + tid; v < end; v += TG) {
+-                const float lv = scaled[row_off + v];
+-                if (lv > -INFINITY) {
+-                    const float sc = lv + philox_gumbel_f32(v, pos_lo, pos_hi, domain, k0, k1);
+-                    if (best_id == 0xFFFFFFFFu || cand_better_f32(sc, v, best_v, best_id)) {
+-                        best_v = sc;
+-                        best_id = v;
++            threadgroup float sh_v[8];
++            threadgroup uint sh_id[8];
++            threadgroup float sh_seed_v;
++            threadgroup uint sh_seed_id;
++
++            // Pass A: Find split-local maximum finite scaled logit to seed the Skip-Bound threshold
++            // (and early-exit empty -INFINITY splits common under top_p/top_k filtering).
++            float max_v = -INFINITY;
++            uint max_id = 0xFFFFFFFFu;
++            if (vec4_ok) {
++                const uint q0 = start >> 2u;
++                const uint q1 = end >> 2u;
++                for (uint q = q0 + tid; q < q1; q += TG) {
++                    const uint i0 = q << 2u;
++                    const size_t base = row_off + size_t(i0);
++                    const float4 v4 = float4(scaled[base], scaled[base + 1u], scaled[base + 2u], scaled[base + 3u]);
++                    if (!(v4.x > -INFINITY || v4.y > -INFINITY || v4.z > -INFINITY || v4.w > -INFINITY)) continue;
++                    if (v4.x > -INFINITY && (max_id == 0xFFFFFFFFu || cand_better_f32(v4.x, i0, max_v, max_id))) { max_v = v4.x; max_id = i0; }
++                    if (v4.y > -INFINITY && (max_id == 0xFFFFFFFFu || cand_better_f32(v4.y, i0 + 1u, max_v, max_id))) { max_v = v4.y; max_id = i0 + 1u; }
++                    if (v4.z > -INFINITY && (max_id == 0xFFFFFFFFu || cand_better_f32(v4.z, i0 + 2u, max_v, max_id))) { max_v = v4.z; max_id = i0 + 2u; }
++                    if (v4.w > -INFINITY && (max_id == 0xFFFFFFFFu || cand_better_f32(v4.w, i0 + 3u, max_v, max_id))) { max_v = v4.w; max_id = i0 + 3u; }
++                }
++            } else {
++                for (uint v = start + tid; v < end; v += TG) {
++                    const float lv = scaled[row_off + size_t(v)];
++                    if (lv > -INFINITY && (max_id == 0xFFFFFFFFu || cand_better_f32(lv, v, max_v, max_id))) {
++                        max_v = lv;
++                        max_id = v;
+                     }
++                }
++            }
++            #pragma unroll
++            for (uint off = 16u; off > 0u; off >>= 1u) {
++                const float ov = simd_shuffle_down(max_v, off);
++                const uint oid = simd_shuffle_down(max_id, off);
++                if (oid != 0xFFFFFFFFu && (max_id == 0xFFFFFFFFu || cand_better_f32(ov, oid, max_v, max_id))) {
++                    max_v = ov;
++                    max_id = oid;
++                }
++            }
++            if (lane == 0u) {
++                sh_v[sg] = max_v;
++                sh_id[sg] = max_id;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (tid == 0u) {
++                float fm = sh_v[0];
++                uint fid = sh_id[0];
++                for (uint s = 1u; s < 8u; ++s) {
++                    const float ov = sh_v[s];
++                    const uint oid = sh_id[s];
++                    if (oid != 0xFFFFFFFFu && (fid == 0xFFFFFFFFu || cand_better_f32(ov, oid, fm, fid))) {
++                        fm = ov;
++                        fid = oid;
++                    }
++                }
++                sh_seed_id = fid;
++                sh_seed_v = (fid != 0xFFFFFFFFu)
++                    ? (fm + philox_gumbel_f32(fid, pos_lo, pos_hi, domain, k0, k1))
++                    : -INFINITY;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
++            if (sh_seed_id == 0xFFFFFFFFu) {
++                if (tid == 0u) {
++                    const uint out_idx = row * S + split;
++                    part_val[out_idx] = -INFINITY;
++                    part_id[out_idx] = 0xFFFFFFFFu;
++                }
++                return;
++            }
++
++            // Pass B: 4-wide scan with exact integer Skip-Bound Gumbel-Max.
++            float best_v = sh_seed_v;
++            uint best_id = sh_seed_id;
++            if (vec4_ok) {
++                const uint q0 = start >> 2u;
++                const uint q1 = end >> 2u;
++                for (uint q = q0 + tid; q < q1; q += TG) {
++                    const uint i0 = q << 2u;
++                    const size_t base = row_off + size_t(i0);
++                    const float4 v4 = float4(scaled[base], scaled[base + 1u], scaled[base + 2u], scaled[base + 3u]);
++                    if (!(v4.x > -INFINITY || v4.y > -INFINITY || v4.z > -INFINITY || v4.w > -INFINITY)) continue;
++                    const float m4 = fmax(fmax(v4.x, v4.y), fmax(v4.z, v4.w));
++                    if (fabs(m4) <= 1.0e5f && fabs(best_v) <= 1.0e5f && (best_v - m4) >= 38.0f) continue;
++                    sg_eval_skip_bound(v4.x, i0, pos_lo, pos_hi, domain, k0, k1, best_v, best_id);
++                    sg_eval_skip_bound(v4.y, i0 + 1u, pos_lo, pos_hi, domain, k0, k1, best_v, best_id);
++                    sg_eval_skip_bound(v4.z, i0 + 2u, pos_lo, pos_hi, domain, k0, k1, best_v, best_id);
++                    sg_eval_skip_bound(v4.w, i0 + 3u, pos_lo, pos_hi, domain, k0, k1, best_v, best_id);
++                }
++            } else {
++                for (uint v = start + tid; v < end; v += TG) {
++                    sg_eval_skip_bound(scaled[row_off + size_t(v)], v, pos_lo, pos_hi, domain, k0, k1, best_v, best_id);
+                 }
+             }
+ 
+@@ -273,8 +410,6 @@
+                     best_id = oid;
+                 }
+             }
+-            threadgroup float sh_v[8];
+-            threadgroup uint sh_id[8];
+             if (lane == 0u) {
+                 sh_v[sg] = best_v;
+                 sh_id[sg] = best_id;

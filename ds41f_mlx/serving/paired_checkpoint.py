@@ -161,6 +161,27 @@ def image_ranges(identities):
     return [(s['start'], keys[:i+1]) for i, s in enumerate(identities)]
 
 
+def _checkpoint_extends(shorter, longer) -> bool:
+    """True iff `longer` strictly extends `shorter` in both tokens and images."""
+    short_len = len(shorter.tokens)
+    if len(longer.tokens) <= short_len:
+        return False
+    if longer.tokens[:short_len] != shorter.tokens:
+        return False
+    if not shorter.images:
+        return not any(s['start'] < short_len for s in longer.images)
+    longer_prefix_imgs = tuple(s for s in longer.images if s['start'] < short_len)
+    return longer_prefix_imgs == shorter.images
+
+
+def _checkpoints_diverge(a, b) -> bool:
+    """True iff neither checkpoint equals or extends the other."""
+    if len(a.tokens) == len(b.tokens):
+        return a.tokens != b.tokens or a.images != b.images
+    shorter, longer = (a, b) if len(a.tokens) < len(b.tokens) else (b, a)
+    return not _checkpoint_extends(shorter, longer)
+
+
 @dataclass(frozen=True)
 class PrefixProvenance:
     """Chunk/tile provenance of a PairedCheckpoint's compressed KV prefix."""
@@ -245,21 +266,128 @@ class PairedCheckpointAuthority:
         self.identity, self.mx = identity, mx
         self.context_tokens = context_tokens
         self._retained_checkpoints = int(retained_checkpoints)
-        self._tail_index_limit = None if tail_index_limit is None else max(8, int(tail_index_limit))
+        self._tail_index_limit = None if tail_index_limit is None else max(1, int(tail_index_limit))
         # Complete pairs are indivisible root tails, not token-grid KV blocks.
         # The null block consumes one slot. Live/restored handles are outside
         # this reusable-state capacity.
         self.paged = PagedCacheManager(block_size=context_tokens, max_blocks=retained_checkpoints+1,
                                       initial_blocks=retained_checkpoints+1, model_name=identity)
         self._payloads = {}
+        self._hit_counts = {}
+        self._first_continuations = {}
+        self._branched_keys = set()
+        self.eviction_stats = {'orphan': 0, 'superseded': 0, 'unhit': 0, 'lru': 0}
         self.last_restored_provenance = None
         self.paged.on_block_hash_dropped = self._drop_payload
-        self.paged.on_hash_map_cleared = self._payloads.clear
+        self.paged.on_hash_map_cleared = self._clear_payloads
+
+    def _clear_payloads(self):
+        self._payloads.clear()
+        self._hit_counts.clear()
+        self._first_continuations.clear()
+        self._branched_keys.clear()
 
     def _drop_payload(self, key):
         checkpoint = self._payloads.pop(key, None)
+        self._hit_counts.pop(key, None)
+        self._first_continuations.pop(key, None)
+        self._branched_keys.discard(key)
         if checkpoint is not None:
             self.paged.stats.total_tokens_cached -= len(checkpoint.tokens)
+
+    def _note_hit(self, key, checkpoint, prompt=None):
+        self._hit_counts[key] = self._hit_counts.get(key, 0) + 1
+        if prompt is not None and len(prompt) > len(checkpoint.tokens):
+            next_tok = int(prompt[len(checkpoint.tokens)])
+            first = self._first_continuations.get(key)
+            if first is None:
+                self._first_continuations[key] = next_tok
+            elif first != next_tok:
+                self._branched_keys.add(key)
+
+    def _select_eviction_victim(self, candidates, incoming):
+        """Choose one eviction victim from upstream's unpinned LRU candidates.
+
+        Priority (oldest upstream LRU first within each tier):
+          0. Orphan block missing payload
+          1. Superseded unhit non-prompt-end, non-branch checkpoint (strictly
+             extended by another retained checkpoint or `incoming`, `hit_count == 0`,
+             and `provenance.kind != 'prompt_end'` so a same-request `finish_end`
+             publication never evicts its own `prompt_end` checkpoint)
+          2. Never-hit (`hit_count == 0`) non-branch checkpoint (protects active
+             and recently-hit sessions like multi-turn roots from stale/one-off
+             prompts, while preserving oldest-LRU order so brand-new primes survive)
+          3. Superseded previously-hit non-prompt-end, non-branch checkpoint
+             (reached only when every unhit entry is already gone; evicts oldest
+             linear ancestors before active tips or branch points)
+          4. Fallback: oldest non-branch upstream LRU, else `candidates[0]`
+        """
+        if not candidates:
+            return None
+        all_checkpoints = list(self._payloads.values())
+        all_checkpoints.append(incoming)
+
+        for cand in candidates:
+            if cand.block_hash not in self._payloads:
+                self.eviction_stats['orphan'] += 1
+                return cand
+
+        superseded_unhit = None
+        superseded_hit = None
+        for cand in candidates:
+            key = cand.block_hash
+            cp = self._payloads[key]
+            extenders = [
+                other for other in all_checkpoints
+                if other is not cp and _checkpoint_extends(cp, other)
+            ]
+            if not extenders:
+                continue
+            if key not in self._branched_keys:
+                first_cont = self._first_continuations.get(key)
+                if first_cont is not None and any(
+                    ext.tokens[len(cp.tokens)] != first_cont for ext in extenders
+                ):
+                    self._branched_keys.add(key)
+                elif len(extenders) >= 2:
+                    for i in range(len(extenders)):
+                        for j in range(i + 1, len(extenders)):
+                            if _checkpoints_diverge(extenders[i], extenders[j]):
+                                self._branched_keys.add(key)
+                                break
+                        if key in self._branched_keys:
+                            break
+            if key in self._branched_keys:
+                continue
+            if cp.provenance.kind == 'prompt_end':
+                continue
+            if self._hit_counts.get(key, 0) == 0:
+                if superseded_unhit is None:
+                    superseded_unhit = cand
+            elif superseded_hit is None:
+                superseded_hit = cand
+
+        if superseded_unhit is not None:
+            self.eviction_stats['superseded'] += 1
+            return superseded_unhit
+
+        for cand in candidates:
+            key = cand.block_hash
+            if self._hit_counts.get(key, 0) == 0 and key not in self._branched_keys:
+                self.eviction_stats['unhit'] += 1
+                return cand
+
+        if superseded_hit is not None:
+            self.eviction_stats['superseded'] += 1
+            return superseded_hit
+
+        for cand in candidates:
+            if cand.block_hash not in self._branched_keys:
+                self.eviction_stats['lru'] += 1
+                return cand
+
+        self.eviction_stats['lru'] += 1
+        return candidates[0]
 
     def capture(self, target, rings, tokens, images=(), *, transfer=False, provenance=None):
         if len(tokens) + 3 > self.context_tokens:
@@ -276,10 +404,12 @@ class PairedCheckpointAuthority:
         if self.paged.find_cached_block(tokens, extra_keys=image_keys(checkpoint.images)) is not None:
             return
         if not self.paged.get_stats().free_blocks:
-            # Use the upstream LRU candidate/refcount policy, never a second
-            # retention index. Active acquisition leases are not evictable.
-            for candidate in self.paged.get_evictable_blocks(1):
-                self.paged.evict_block_permanently(candidate.block_id)
+            # Select over upstream's unpinned LRU candidate list only; active
+            # acquisition and session-pin leases remain sole upstream authority.
+            candidates = self.paged.get_evictable_blocks(max(1, len(self._payloads) + 1))
+            victim = self._select_eviction_victim(candidates, checkpoint)
+            if victim is not None:
+                self.paged.evict_block_permanently(victim.block_id)
         block = self.paged.allocate_block()
         if block is None:
             return
@@ -288,31 +418,39 @@ class PairedCheckpointAuthority:
             block.token_count = len(tokens)
             self._payloads[block.block_hash] = checkpoint
             self.paged.stats.total_tokens_cached += len(tokens)
-            # Upstream PagedCacheManager._TAIL_INDEX_PER_PARENT defaults to 8,
-            # which drops older root tails while retained_checkpoints (up to 18)
-            # still holds their live blocks in RAM. Scale the bounded FIFO hint
-            # to max(8, retained_checkpoints) while preserving upstream's exact
-            # bounded-hint eviction semantics under ordinary cache pressure.
+            # Upstream PagedCacheManager._TAIL_INDEX_PER_PARENT defaults to 8
+            # and does not prune evicted hashes from `_tail_index[None]`, which
+            # allows dead one-off hashes to push live retained sessions out of
+            # the hint table. When `tail_index_limit` is configured (as in
+            # ProductionScheduler), keep `_tail_index[None]` bounded to live
+            # payloads up to `tail_index_limit` while preserving unmodified
+            # upstream FIFO behavior when `tail_index_limit is None`.
             tail_index = getattr(self.paged, '_tail_index', None)
             lock = getattr(self.paged, '_lock', None)
             prior_root = None
             tail_limit = self._tail_index_limit
-            if tail_index is not None and lock is not None and tail_limit is not None and tail_limit > 8:
+            if tail_index is not None and lock is not None and tail_limit is not None:
                 with lock:
                     existing = tail_index.get(None)
                     if existing:
-                        prior_root = list(existing.items())
+                        prior_root = [
+                            (h, length)
+                            for h, length in existing.items()
+                            if h in self._payloads
+                        ]
             self.paged.register_tail_block(None, block.block_hash, len(tokens))
-            if prior_root is not None:
+            if tail_index is not None and lock is not None and tail_limit is not None:
                 with lock:
                     root = tail_index.setdefault(None, OrderedDict())
                     rebuilt = OrderedDict()
-                    for h, length in prior_root:
-                        if h != block.block_hash:
-                            rebuilt[h] = length
+                    if prior_root is not None:
+                        for h, length in prior_root:
+                            if h != block.block_hash and h in self._payloads:
+                                rebuilt[h] = length
                     for h, length in root.items():
-                        rebuilt.pop(h, None)
-                        rebuilt[h] = length
+                        if h in self._payloads:
+                            rebuilt.pop(h, None)
+                            rebuilt[h] = length
                     while len(rebuilt) > tail_limit:
                         rebuilt.popitem(last=False)
                     tail_index[None] = rebuilt
@@ -376,6 +514,7 @@ class PairedCheckpointAuthority:
                                                cache_lookup_s=perf_counter()-lookup_t0-restore_s)
                         if timings is not None:
                             timings['cache_outcome'] = RESTORED
+                        self._note_hit(key, checkpoint, prompt)
                         self.last_restored_provenance = checkpoint.provenance
                         return target, rings, tokens
                     except (ValueError, TypeError, AttributeError, IndexError):
@@ -432,6 +571,7 @@ class PairedCheckpointAuthority:
                 note(RETAINED_RESTORE_FAILED)
                 raise
             note(RESTORED)
+            self._note_hit(key, checkpoint, prompt)
             self.last_restored_provenance = checkpoint.provenance
             if timings is not None:
                 timings.update(cache_lookup_s=restore_t0-t0, paired_restore_s=perf_counter()-restore_t0)
@@ -483,6 +623,7 @@ class PairedCheckpointAuthority:
             child_target, child_rings, guard = prepare_resume_state(
                 donor, plan, self.mx, hasher=hasher, attach_guard=True
             )
+            self._note_hit(block.block_hash, donor, prompt)
             return plan, donor, child_target, child_rings, guard
         finally:
             self.paged.release_for_eviction([block.block_id])

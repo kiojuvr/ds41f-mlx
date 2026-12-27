@@ -1,0 +1,18 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "topk512-bounded",
+  "base": "engram-stage3a-lut-cache",
+  "scope": "W3-2 0-ULP 2-pass Chunk-Upper-Bound Top-512 (`index_select` for n > 16,384 and 1 <= K <= 512) plus warp-aggregated `-inf`/shared-bin histogram counting (`v41_sel_count`) in kernels.py. Pass 1 computes 32-key simd_max bounds across all GPU cores (zero prefill certificate cost); Pass 2 finds the K-th largest bound, gathers surviving candidates via simd_ballot/ctz into TGSM (<=2048) in ascending index order, and runs 11/11/10 radix select (falling back seamlessly to full-row radix select if >2048 keys tie at the threshold). 0/512 mismatches vs Overlay #38.",
+  "patch_sha256": "08ab5370d2996aae164c54ec8d0b294abb5a41c8e9444a7ef83daf3af86d3576",
+  "files": {
+    "omlx/patches/deepseek_v41/kernels.py": {
+      "before": "dbd6b6500c70a402d639c494bf4dc1ecc2f628b238a5abd730ea8abbc094b132",
+      "after": "0f97c5ee2f88acb0e24ca196f268ade51250d803f5910f019eb10084b02a51a4"
+    }
+  },
+  "retained": [
+    "0-bit exact Top-K output vs Overlay #38 across n=1..200K, ties, heavy -INFINITY masks, NaNs, +Inf, and explicit candidates",
+    "Zero prefill-side certificate overhead (bounds computed directly on scores in Pass 1 across all 80 GPU cores)",
+    "Warp-aggregated v41_sel_count reduces atomic contention on causally masked -INFINITY bins up to 32x"
+  ]
+}

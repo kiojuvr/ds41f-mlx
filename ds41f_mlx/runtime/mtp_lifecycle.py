@@ -85,6 +85,69 @@ DSPARK_TREE_COST_CURVE: tuple[float, ...] = (
 )
 
 
+def configure_mtp_production_defaults(language_model) -> None:
+    """Apply production DSpark/MTP configuration idempotently (CertG16 + INT8 draft head).
+
+    Safe to call at startup (`InternalMTPQualificationBackend.load`) and again on
+    session construction (`OMLXMTPGenerationSession.__post_init__`): downstream
+    head caches (`_get_cert_g16_head`, `_get_cert_int8_head`) key on weight
+    identity, so startup pre-builds the final target head directly with zero
+    first-request CertG16 compilation spike.
+    """
+    if not hasattr(language_model, "configure_mtp"):
+        return
+    cfg = getattr(language_model, "_config", object())
+    depth = int(getattr(cfg, "dspark_block_size", 0) or getattr(cfg, "n_mtp_layers", 5) or 5)
+    base_kwargs = {
+        "confidence_threshold": DSPARK_CONFIDENCE_THRESHOLD,
+        "confidence_min_depth": DSPARK_CONFIDENCE_MIN_DEPTH,
+        "confidence_cost_curve": DSPARK_CONFIDENCE_COST_CURVE,
+        "suffix_graft": DSPARK_SUFFIX_GRAFT,
+        "markov_tree": DSPARK_MARKOV_TREE,
+        "tree_cost_curve": DSPARK_TREE_COST_CURVE,
+        "draft_head_mode": DSPARK_DRAFT_HEAD_MODE,
+        "target_head_mode": DSPARK_TARGET_HEAD_MODE,
+        "pack_moe_scales": DSPARK_PACK_MOE_SCALES,
+        "shared_gumbel": DSPARK_SHARED_GUMBEL,
+        "shared_gumbel_top16_switch": DSPARK_SHARED_GUMBEL_TOP16,
+        "adaptive_km_depth": DSPARK_ADAPTIVE_KM_DEPTH,
+        "dual_conf_cutoff": DSPARK_DUAL_CONF_CUTOFF,
+        "stochastic_pld": DSPARK_STOCHASTIC_PLD,
+    }
+    drop_groups = (
+        (),
+        ("target_head_mode",),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+         "draft_head_mode"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+         "draft_head_mode", "markov_tree", "tree_cost_curve"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+         "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft"),
+        ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
+         "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
+         "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft",
+         "confidence_cost_curve"),
+    )
+    for dropped in drop_groups:
+        try:
+            language_model.configure_mtp(
+                True,
+                depth,
+                **{k: v for k, v in base_kwargs.items() if k not in dropped},
+            )
+            return
+        except TypeError:
+            continue
+    language_model.configure_mtp(True, depth)
+
+
 class MTPLifecycleError(RuntimeError):
     """Unsupported or incoherent MTP lifecycle state."""
 
@@ -663,58 +726,7 @@ class OMLXMTPGenerationSession:
         if self.semantic_guard is not None and not all(callable(getattr(self.language_model, name, None)) for name in (
                 'mtp_validate_committed_context', 'mtp_take_committed_context', 'mtp_install_committed_context')):
             raise MTPLifecycleError('guarded MTP requires native committed-context ownership hooks')
-        if hasattr(self.language_model, "configure_mtp"):
-            cfg = getattr(self.language_model, "_config", object())
-            depth = int(getattr(cfg, "dspark_block_size", 0) or getattr(cfg, "n_mtp_layers", 5) or 5)
-            base_kwargs = {
-                "confidence_threshold": DSPARK_CONFIDENCE_THRESHOLD,
-                "confidence_min_depth": DSPARK_CONFIDENCE_MIN_DEPTH,
-                "confidence_cost_curve": DSPARK_CONFIDENCE_COST_CURVE,
-                "suffix_graft": DSPARK_SUFFIX_GRAFT,
-                "markov_tree": DSPARK_MARKOV_TREE,
-                "tree_cost_curve": DSPARK_TREE_COST_CURVE,
-                "draft_head_mode": DSPARK_DRAFT_HEAD_MODE,
-                "target_head_mode": DSPARK_TARGET_HEAD_MODE,
-                "pack_moe_scales": DSPARK_PACK_MOE_SCALES,
-                "shared_gumbel": DSPARK_SHARED_GUMBEL,
-                "shared_gumbel_top16_switch": DSPARK_SHARED_GUMBEL_TOP16,
-                "adaptive_km_depth": DSPARK_ADAPTIVE_KM_DEPTH,
-                "dual_conf_cutoff": DSPARK_DUAL_CONF_CUTOFF,
-                "stochastic_pld": DSPARK_STOCHASTIC_PLD,
-            }
-            drop_groups = (
-                (),
-                ("target_head_mode",),
-                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld"),
-                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales"),
-                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-                 "draft_head_mode"),
-                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-                 "draft_head_mode", "markov_tree", "tree_cost_curve"),
-                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-                 "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft"),
-                ("target_head_mode", "shared_gumbel", "shared_gumbel_top16_switch",
-                 "adaptive_km_depth", "dual_conf_cutoff", "stochastic_pld", "pack_moe_scales",
-                 "draft_head_mode", "markov_tree", "tree_cost_curve", "suffix_graft",
-                 "confidence_cost_curve"),
-            )
-            for dropped in drop_groups:
-                try:
-                    self.language_model.configure_mtp(
-                        True,
-                        depth,
-                        **{k: v for k, v in base_kwargs.items() if k not in dropped},
-                    )
-                    break
-                except TypeError:
-                    continue
-            else:
-                self.language_model.configure_mtp(True, depth)
+        configure_mtp_production_defaults(self.language_model)
         self.sampler = self.sampler or (lambda logits: self.mx.argmax(logits, axis=-1))
         ids = np.asarray(self.initial_token_ids, dtype=np.int64).reshape(1, -1)
         self.prefix_tokens = [int(x) for x in ids[0].tolist()]

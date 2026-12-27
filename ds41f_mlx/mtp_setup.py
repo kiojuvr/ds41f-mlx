@@ -31,7 +31,8 @@ OVERLAYS = ('compressed-growth', 'bit-exact-kernels', 'template-reuse', 'context
             'dspark-stochastic-opt', 'lmhead-g16-target', 'csa2-layer20-shared',
             'prefix-resume-guard', 'compress-index-fused', 'hc-cross-layer-fused',
             'moe-bf16-c6-mma', 'short-suffix-decode-fused', 'decode-mix-cert-tree-opt',
-            'decode-attn-index-bf16-opt')
+            'decode-attn-index-bf16-opt', 'parallel-readonly-load', 'lbf11-lmhead-gemv',
+            'skip-bound-gumbel', 'engram-stage3a-lut-cache', 'topk512-bounded')
 
 
 def apply_mtp_patches(source):

@@ -1,0 +1,420 @@
+--- a/omlx/patches/deepseek_v41/storage.py
++++ b/omlx/patches/deepseek_v41/storage.py
+@@ -15,8 +15,9 @@
+ import time
+ from concurrent.futures import ThreadPoolExecutor, wait
+ from contextlib import contextmanager
++from functools import cache
+ from pathlib import Path
+-from threading import RLock
++from threading import Event, RLock
+ 
+ import mlx.core as mx
+ import mlx.nn as nn
+@@ -37,11 +38,94 @@
+     "F8_E8M0FNU": "u1",
+ }
+ PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+-PAGE_PREFETCH_MIN_ROWS = 128
++# W3-1 (Stage 3a): allow parallel pread down to 4 rows so cold decode benefits too.
++PAGE_PREFETCH_MIN_ROWS = 4
+ PAGE_IO_WORKERS = 48
+ _PAGE_IO_POOL = ThreadPoolExecutor(
+     max_workers=PAGE_IO_WORKERS, thread_name_prefix="v41-page-io"
+ )
++# Stage 3a bounded packed-FP8 hot-row RAM cache (262,144 rows ~= 68 MiB/layer;
++# strictly bounded, zero Stage 3b full-table RAM pinning, zero SSD writes).
++ENGRAM_HOT_CACHE_DEFAULT_SLOTS = 1 << 18
++ENGRAM_HOT_CACHE_MIN_SLOTS = 64
++ENGRAM_COALESCE_MAX_ROWS = 64
++ENGRAM_COALESCE_MAX_GAP_BYTES = 16384
++# Measured M3 Ultra crossover: CPU 65K LUT beats GPU from_fp8+exp2 by 1.9-2.6x
++# for decode batches (<=48 rows); larger prefill batches return raw packed FP8
++# + E8M0 bytes to GPU (20x faster at 16K rows) while keeping coalesced pread + cache.
++ENGRAM_LUT_MAX_ROWS = 48
++
++
++@cache
++def _fp8_e8m0_bf16_lut() -> np.ndarray:
++    """Build 65,536-entry (e8m0, e4m3) -> uint16(bf16) LUT (128 KiB, L1/L2-hot).
++
++    Materialized once via the active MLX device (`mx.from_fp8` * `exp2(s - 127)`
++    rounded to `mx.bfloat16`) so all 65,280 valid `(scale < 255, e4m3)` entries
++    match the reference path 0-bit identically including device FTZ / NaN semantics.
++    """
++    e4m3 = mx.from_fp8(mx.arange(256, dtype=mx.uint8), dtype=mx.float32)
++    scales = mx.array(np.exp2(np.arange(255, dtype=np.float32) - np.float32(127.0)))
++    table_bf16 = (scales[:, None] * e4m3[None, :]).astype(mx.bfloat16)
++    mx.eval(table_bf16)
++    lut = np.empty((256, 256), dtype=np.uint16)
++    lut[:255] = np.asarray(table_bf16.view(mx.uint16))
++    lut[255] = np.uint16(0x7FC0)
++    lut.setflags(write=False)
++    return lut
++
++
++def dequant_fp8_e8m0_bf16_lut(raw_w: np.ndarray, raw_s: np.ndarray) -> np.ndarray:
++    """CPU 65K-LUT dequant of packed (F8_E4M3, F8_E8M0) rows -> raw uint16 BF16."""
++    if np.any(raw_s == 255):
++        raise ValueError("NaN E8M0 scale in checkpoint")
++    lut = _fp8_e8m0_bf16_lut()
++    n_rows, dim = raw_w.shape
++    return lut[raw_s[:, :, None], raw_w.reshape(n_rows, -1, 32)].reshape(n_rows, dim)
++
++
++def _pread_exact_into(fd: int, buf: bytearray, file_offset: int) -> None:
++    mv = memoryview(buf)
++    total = len(mv)
++    preadv = getattr(os, "preadv", None)
++    off = 0
++    while off < total:
++        if preadv is not None:
++            n = preadv(fd, [mv[off:]], file_offset + off)
++            if not n:
++                raise ValueError("Truncated Engram pread")
++            off += n
++        else:
++            chunk = os.pread(fd, total - off, file_offset + off)
++            if not chunk:
++                raise ValueError("Truncated Engram pread")
++            mv[off : off + len(chunk)] = chunk
++            off += len(chunk)
++
++
++def _coalesce_sorted_rows(uniq_rows: np.ndarray, row_bytes: int):
++    """Group sorted ascending unique row IDs into coalesced <=64-row extents."""
++    n = int(uniq_rows.size)
++    if n == 0:
++        return []
++    extents = []
++    start_idx = 0
++    ext_start = int(uniq_rows[0])
++    prev = ext_start
++    for i in range(1, n):
++        rid = int(uniq_rows[i])
++        if (
++            rid - ext_start < ENGRAM_COALESCE_MAX_ROWS
++            and (rid - prev) * row_bytes <= ENGRAM_COALESCE_MAX_GAP_BYTES
++        ):
++            prev = rid
++        else:
++            extents.append((ext_start, prev, start_idx, i))
++            start_idx = i
++            ext_start = rid
++            prev = rid
++    extents.append((ext_start, prev, start_idx, n))
++    return extents
+ 
+ 
+ def _resident_buffer(shape, dtype):
+@@ -311,6 +395,7 @@
+         bias_key=None,
+         bits=None,
+         group_size=32,
++        hot_cache_slots=ENGRAM_HOT_CACHE_DEFAULT_SLOTS,
+     ):
+         super().__init__()
+         self._lock = RLock()
+@@ -336,6 +421,181 @@
+         self._resident = None
+         self._prefetched = None
+ 
++        # Stage 3a: bounded direct-mapped packed-FP8 hot-row RAM cache + pread metadata.
++        self._fp8_fast = False
++        self._hot_slots = 0
++        self._hot_shift = 0
++        self._hot_keys = None
++        self._hot_w = None
++        self._hot_s = None
++        self._hot_hits = 0
++        self._hot_misses = 0
++        self._hot_pread_calls = 0
++        if bits is None and scale_key is not None:
++            w_shape, w_dtype, w_dt, w_off, _ = self._weights.tensor_meta(weight_key)
++            s_shape, s_dtype, s_dt, s_off, _ = self._scales.tensor_meta(scale_key)
++            if (
++                w_dtype.startswith("F8_E4M3")
++                and s_dtype.startswith("F8_E8M0")
++                and len(w_shape) == 2
++                and len(s_shape) == 2
++                and w_shape[0] == s_shape[0]
++                and w_shape[1] % 32 == 0
++                and s_shape[1] == w_shape[1] // 32
++                and w_dt == np.dtype("u1")
++                and s_dt == np.dtype("u1")
++            ):
++                self._fp8_fast = True
++                # Pre-materialize the 128 KiB LUT on the caller thread so background
++                # EngramPrefetch threads execute pure CPU NumPy + pread with zero MLX calls.
++                _fp8_e8m0_bf16_lut()
++                self._fp8_num_rows = int(w_shape[0])
++                self._fp8_dim = int(w_shape[1])
++                self._fp8_sdim = int(s_shape[1])
++                self._fp8_w_off = int(w_off)
++                self._fp8_s_off = int(s_off)
++                req_slots = int(hot_cache_slots)
++                if req_slots > 0 and self._fp8_num_rows > 0:
++                    cap = min(req_slots, max(ENGRAM_HOT_CACHE_MIN_SLOTS, 1 << (self._fp8_num_rows - 1).bit_length()))
++                    # Round down to power of two >= ENGRAM_HOT_CACHE_MIN_SLOTS (bounded!).
++                    slots = 1 << (cap.bit_length() - 1)
++                    slots = max(ENGRAM_HOT_CACHE_MIN_SLOTS, min(slots, req_slots))
++                    bits_pow = slots.bit_length() - 1
++                    self._hot_slots = slots
++                    self._hot_shift = np.uint64(64 - bits_pow)
++                    self._hot_keys = np.full(slots, -1, dtype=np.int64)
++                    self._hot_w = np.empty((slots, self._fp8_dim), dtype=np.uint8)
++                    self._hot_s = np.empty((slots, self._fp8_sdim), dtype=np.uint8)
++
++    def _hash_slots(self, row_ids: np.ndarray) -> np.ndarray:
++        return ((row_ids.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)) >> self._hot_shift).astype(np.intp)
++
++    def _fetch_fp8_rows_pread(self, uniq_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
++        """Fetch unique ascending FP8 rows via coalesced parallel os.pread (zero mmap faults)."""
++        u_cnt = int(uniq_rows.size)
++        w_dim, s_dim = self._fp8_dim, self._fp8_sdim
++        w_out = np.empty((u_cnt, w_dim), dtype=np.uint8)
++        s_out = np.empty((u_cnt, s_dim), dtype=np.uint8)
++        extents = _coalesce_sorted_rows(uniq_rows, w_dim)
++        w_fd, s_fd = self._weights._fd, self._scales._fd
++        w_base, s_base = self._fp8_w_off, self._fp8_s_off
++
++        def run_extent(ext):
++            ext_start, ext_end, i0, i1 = ext
++            span = ext_end - ext_start + 1
++            w_buf = bytearray(span * w_dim)
++            s_buf = bytearray(span * s_dim)
++            _pread_exact_into(w_fd, w_buf, w_base + ext_start * w_dim)
++            _pread_exact_into(s_fd, s_buf, s_base + ext_start * s_dim)
++            w_view = np.frombuffer(w_buf, dtype=np.uint8).reshape(span, w_dim)
++            s_view = np.frombuffer(s_buf, dtype=np.uint8).reshape(span, s_dim)
++            rel = uniq_rows[i0:i1] - ext_start
++            w_out[i0:i1] = w_view[rel]
++            s_out[i0:i1] = s_view[rel]
++
++        if len(extents) <= 1:
++            for ext in extents:
++                run_extent(ext)
++        else:
++            futures = [_PAGE_IO_POOL.submit(run_extent, ext) for ext in extents]
++            try:
++                wait(futures)
++            finally:
++                for fut in futures:
++                    fut.result()
++        self._hot_pread_calls += len(extents)
++        return w_out, s_out
++
++    def _read_rows_fp8_cached(self, host: np.ndarray, *, warm_only: bool = False):
++        """Stage 3a fast path: bounded hot-row cache + coalesced parallel pread + 65K LUT."""
++        flat = host.reshape(-1)
++        if flat.size and (int(flat.min()) < 0 or int(flat.max()) >= self._fp8_num_rows):
++            raise IndexError("Engram row outside table")
++        if flat.size == 0:
++            if warm_only:
++                return None
++            return ("BF16_LUT", np.empty((0, self._fp8_dim), dtype=np.uint16))
++
++        w_dim, s_dim = self._fp8_dim, self._fp8_sdim
++        if self._hot_slots > 0:
++            slots = self._hash_slots(flat)
++            hit_mask = self._hot_keys[slots] == flat
++            n_hits = int(np.count_nonzero(hit_mask))
++            n_misses = int(flat.size) - n_hits
++            self._hot_hits += n_hits
++            self._hot_misses += n_misses
++            if n_misses == 0:
++                if warm_only:
++                    return None
++                w_res = self._hot_w[slots]
++                s_res = self._hot_s[slots]
++                if flat.size <= ENGRAM_LUT_MAX_ROWS:
++                    return ("BF16_LUT", dequant_fp8_e8m0_bf16_lut(w_res, s_res))
++                return [(w_res, "F8_E4M3"), (s_res, "F8_E8M0")]
++
++            miss_idx = np.flatnonzero(~hit_mask)
++            uniq_miss, inv = np.unique(flat[miss_idx], return_inverse=True)
++            mw, ms = self._fetch_fp8_rows_pread(uniq_miss)
++            if warm_only:
++                u_slots = self._hash_slots(uniq_miss)
++                self._hot_keys[u_slots] = uniq_miss
++                self._hot_w[u_slots] = mw
++                self._hot_s[u_slots] = ms
++                return None
++            w_res = np.empty((flat.size, w_dim), dtype=np.uint8)
++            s_res = np.empty((flat.size, s_dim), dtype=np.uint8)
++            # Copy cached hits BEFORE updating cache slots so same-batch slot collisions
++            # between a hit row and a miss row can never corrupt hit outputs.
++            if n_hits > 0:
++                hit_idx = np.flatnonzero(hit_mask)
++                h_slots = slots[hit_idx]
++                w_res[hit_idx] = self._hot_w[h_slots]
++                s_res[hit_idx] = self._hot_s[h_slots]
++            w_res[miss_idx] = mw[inv]
++            s_res[miss_idx] = ms[inv]
++            # Populate bounded direct-mapped hot cache (zero unbounded growth).
++            u_slots = self._hash_slots(uniq_miss)
++            self._hot_keys[u_slots] = uniq_miss
++            self._hot_w[u_slots] = mw
++            self._hot_s[u_slots] = ms
++            if flat.size <= ENGRAM_LUT_MAX_ROWS:
++                return ("BF16_LUT", dequant_fp8_e8m0_bf16_lut(w_res, s_res))
++            return [(w_res, "F8_E4M3"), (s_res, "F8_E8M0")]
++
++        # Cache disabled (hot_cache_slots=0): still use coalesced parallel pread.
++        uniq, inv = np.unique(flat, return_inverse=True)
++        mw, ms = self._fetch_fp8_rows_pread(uniq)
++        if warm_only:
++            return None
++        w_res, s_res = mw[inv], ms[inv]
++        if flat.size <= ENGRAM_LUT_MAX_ROWS:
++            return ("BF16_LUT", dequant_fp8_e8m0_bf16_lut(w_res, s_res))
++        return [(w_res, "F8_E4M3"), (s_res, "F8_E8M0")]
++
++    def warm_cache_rows(self, host: np.ndarray, cancel_event: Event | None = None) -> None:
++        """Low-priority background warm-up into the bounded packed-FP8 hot cache.
++
++        Only decode-scale batches (`<= ENGRAM_LUT_MAX_ROWS`) warm the packed-FP8
++        hot-row cache; large prefill tiles stream via C-vectorized `mmap` +
++        `_seen_pages` so background warming never triggers `preadv` future storms.
++        """
++        if not self._fp8_fast or self._hot_slots <= 0 or self._resident is not None:
++            return
++        flat = np.asarray(host, dtype=np.int64).reshape(-1)
++        if not flat.size or flat.size > ENGRAM_LUT_MAX_ROWS:
++            return
++        if cancel_event is not None and cancel_event.is_set():
++            return
++        with self._lock:
++            if self._closed or self._resident is not None:
++                return
++            self._read_rows_fp8_cached(flat, warm_only=True)
++
++    def hot_cache_bytes(self) -> int:
++        if self._hot_slots <= 0 or self._hot_keys is None:
++            return 0
++        return int(self._hot_keys.nbytes + self._hot_w.nbytes + self._hot_s.nbytes)
++
+     def make_resident(self):
+         """Keep packed tensors in Metal-managed RAM with shared CPU views."""
+         with self._lock:
+@@ -353,6 +613,10 @@
+                     self._bias_key, metal_backed=True
+                 )
+             self._resident = resident
++            self._hot_keys = None
++            self._hot_w = None
++            self._hot_s = None
++            self._hot_slots = 0
+             self._weights.close()
+             if self._scales is not self._weights:
+                 self._scales.close()
+@@ -374,6 +638,12 @@
+         with self._lock:
+             if self._closed:
+                 raise RuntimeError("Engram embedding is closed")
++            if (
++                self._resident is None
++                and self._fp8_fast
++                and host.size <= ENGRAM_LUT_MAX_ROWS
++            ):
++                return self._read_rows_fp8_cached(host)
+             result = []
+             for reader, key in (
+                 (self._weights, self._weight_key),
+@@ -390,6 +660,15 @@
+                     if rows.size and (rows.min() < 0 or rows.max() >= raw.shape[0]):
+                         raise IndexError("Engram row outside table")
+                     result.append((raw[rows], dtype))
++            if (
++                self._resident is not None
++                and self._fp8_fast
++                and len(result) == 2
++                and result[0][0].shape[0] <= ENGRAM_LUT_MAX_ROWS
++                and result[0][1].startswith("F8_E4M3")
++                and result[1][1].startswith("F8_E8M0")
++            ):
++                return ("BF16_LUT", dequant_fp8_e8m0_bf16_lut(result[0][0], result[1][0]))
+             return result
+ 
+     def __call__(self, indices):
+@@ -402,6 +681,9 @@
+                 data = self._read_rows(host)
+         else:
+             data = self._read_rows(host)
++        if isinstance(data, tuple) and len(data) == 2 and data[0] == "BF16_LUT":
++            bf16_u16 = data[1]
++            return mx.array(bf16_u16).view(mx.bfloat16).reshape(*host.shape, bf16_u16.shape[-1])
+         values = decode_array(*data[0])
+         if self._bits is not None:
+             values = mx.dequantize(
+@@ -423,22 +705,32 @@
+         with self._lock:
+             self._closed = True
+             self._resident = None
++            self._hot_keys = None
++            self._hot_w = None
++            self._hot_s = None
++            self._hot_slots = 0
+             self._weights.close()
+             if self._scales is not self._weights:
+                 self._scales.close()
+ 
+ 
+-PREFETCH_BYTES = 16 * 1024 * 1024
++# Stage 3a: raise prefetch cap to 64 MiB so full 8192-row prefill tiles fit cleanly.
++PREFETCH_BYTES = 64 * 1024 * 1024
+ 
+ 
+ class EngramPrefetch:
+-    """One pending CPU read per model, drained at each forward boundary."""
++    """Two-tier CPU Engram prefetcher: urgent consumer lane + cancellable bg cache warm lane."""
+ 
+     def __init__(self):
+         self._executor = ThreadPoolExecutor(
+             max_workers=1, thread_name_prefix="v41-engram"
+         )
++        self._bg_executor = ThreadPoolExecutor(
++            max_workers=1, thread_name_prefix="v41-engram-warm"
++        )
+         self._pending = None
++        self._bg_pending = None
++        self._bg_cancel = Event()
+         self._closed = False
+ 
+     def submit(self, embed, ids):
+@@ -454,7 +746,30 @@
+         embed._prefetched = (host, future)
+         self._pending = (embed, future)
+ 
++    def preissue_warm(self, embed, ids):
++        """Low-priority background warm-up for upcoming prefill microtiles (Stage 3a)."""
++        if self._closed:
++            return
++        if not isinstance(embed, DiskEngramEmbedding) or embed._resident is not None:
++            return
++        self._drain_bg()
++        host = np.asarray(ids, dtype=np.int64).copy()
++        if not host.size or embed.selected_bytes(host.size) + host.nbytes > PREFETCH_BYTES:
++            return
++        self._bg_cancel.clear()
++        self._bg_pending = self._bg_executor.submit(
++            embed.warm_cache_rows, host, self._bg_cancel
++        )
++
++    def _drain_bg(self):
++        bg, self._bg_pending = self._bg_pending, None
++        if bg is not None:
++            self._bg_cancel.set()
++            if not bg.cancel():
++                bg.result()
++
+     def drain(self):
++        self._drain_bg()
+         pending, self._pending = self._pending, None
+         if pending is not None:
+             embed, future = pending
+@@ -475,3 +790,4 @@
+             self.drain()
+         finally:
+             self._executor.shutdown(wait=True, cancel_futures=True)
++            self._bg_executor.shutdown(wait=True, cancel_futures=True)

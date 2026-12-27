@@ -197,6 +197,17 @@ class EngramPrefetchController:
         target = self._next_microtarget_after(command.index, self.active_layer)
         if target is not None:
             self._submit_microtarget(target, arena, hash_slice_fn)
+            # Stage 3a: while GPU runs preceding layers, also pre-warm the remaining
+            # microtiles of this command into DiskEngramEmbedding's bounded FP8 cache
+            # when supported by the model-owned EngramPrefetch donor.
+            preissue = getattr(self.donor, "preissue_warm", None)
+            if callable(preissue) and target.command_rows > target.rows:
+                rem_offset = target.offset + target.rows
+                rem_rows = target.command_rows - target.rows
+                rem_ids = hash_slice_fn(arena.engram.hashes.value, rem_offset, rem_rows, target.layer, self.language_model)
+                if rem_ids is not None:
+                    embed = _engram_storage_embed(self.language_model, target.layer)
+                    preissue(embed, rem_ids)
 
     def before_microtarget(self, target: EngramMicrotarget) -> bool:
         self._assert_live()

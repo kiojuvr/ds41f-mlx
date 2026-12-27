@@ -20,6 +20,13 @@ from .paired_checkpoint import PairedCheckpointAuthority
 from .capacity import context_envelope, validate_ordinary_capacity
 from ds41f_mlx.capacity_rejection import COVERAGE, CapacityRejection
 from ds41f_mlx.observability import phase, metrics, failure
+from ds41f_mlx.runtime.mtp_resources import (
+    DEFAULT_IDLE_CACHE_CLEAR_THRESHOLD_BYTES,
+    DEFAULT_IDLE_RESIDENCY_REFRESH_SECONDS,
+    DEFAULT_IDLE_WIRED_HOLD_SECONDS,
+    MAX_IDLE_WIRED_HOLD_SECONDS,
+    IdleWiredLimitHold,
+)
 
 logger = logging.getLogger('ds41f.operator.settlement')
 
@@ -247,6 +254,10 @@ class ProductionScheduler(Scheduler):
             request.native_started = True
             trace['native_started'] = True
             metrics(self.backend, trace)
+            acquire_hold = getattr(self.backend, '_acquire_idle_wired_hold', None)
+            if callable(acquire_hold):
+                acquire_hold()
+                request._wired_hold_acquired = True
             self.backend._start(rec, request.prepared, request.recipe_tokenizer, trace,
                                 checkpoint_capture=capture, batch_generator_factory=self._new_batch)
             # P5 revoked the producer and inserted the held-out terminal into
@@ -386,6 +397,14 @@ class ProductionScheduler(Scheduler):
                     self.checkpoints.clear()
                 except BaseException as exc:
                     secondary.append(exc)
+            if getattr(request, '_wired_hold_acquired', False):
+                request._wired_hold_acquired = False
+                release_hold = getattr(self.backend, '_release_idle_wired_hold', None)
+                if callable(release_hold):
+                    try:
+                        release_hold(force=bool(self.backend.fatal_error))
+                    except BaseException as exc:
+                        secondary.append(exc)
             self.waiting = type(self.waiting)(r for r in self.waiting if r.request_id != request.request_id)
             self.batch_generator = None
             uid = self.request_id_to_uid.pop(request.request_id, None)
@@ -613,16 +632,37 @@ class ProductionScheduler(Scheduler):
             self._do_abort_request(rid)
         self.session_leases.clear()
         self.checkpoints.clear()
+        shutdown_hold = getattr(self.backend, '_shutdown_idle_wired_hold', None)
+        if callable(shutdown_hold):
+            shutdown_hold()
         self.shutdown()
 
 
 class ProductionMTPBackend(InternalMTPQualificationBackend):
-    def __init__(self, *, decode_pipeline: DecodePipeline | None = None, **kwargs):
+    def __init__(
+        self,
+        *,
+        decode_pipeline: DecodePipeline | None = None,
+        idle_wired_hold_seconds: float = DEFAULT_IDLE_WIRED_HOLD_SECONDS,
+        idle_wired_watermark_bytes: int | None = None,
+        idle_cache_clear_threshold_bytes: int = DEFAULT_IDLE_CACHE_CLEAR_THRESHOLD_BYTES,
+        **kwargs,
+    ):
         if decode_pipeline is not None and not isinstance(decode_pipeline, DecodePipeline):
             raise TypeError('decode_pipeline must be a DecodePipeline')
+        hold_f = float(idle_wired_hold_seconds)
+        if not (0.0 <= hold_f <= MAX_IDLE_WIRED_HOLD_SECONDS):
+            raise ValueError(
+                f'idle_wired_hold_seconds must be in [0, {MAX_IDLE_WIRED_HOLD_SECONDS}], got {idle_wired_hold_seconds!r}'
+            )
         super().__init__(**kwargs)
         # Off unless injected explicitly; `ds41f-serve` never passes one.
         self.decode_pipeline = decode_pipeline
+        self._idle_wired_hold_seconds = hold_f
+        self._idle_wired_watermark_bytes = idle_wired_watermark_bytes
+        self._idle_cache_clear_threshold_bytes = int(idle_cache_clear_threshold_bytes)
+        self._idle_wired_hold: IdleWiredLimitHold | None = None
+        self._wired_hold_timer_task = None
         self.scheduler = None
         self._deliveries = {}
         self._settled = {}
@@ -635,16 +675,134 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         self.production_sessions = ProductionSessions(self)
         self.sessions = self.production_sessions.records
 
+    def _ensure_idle_wired_hold(self) -> IdleWiredLimitHold | None:
+        if self._idle_wired_hold_seconds <= 0.0:
+            return None
+        if self._idle_wired_hold is None:
+            import mlx.core as mx
+            from mlx_lm.generate import generation_stream
+            self._idle_wired_hold = IdleWiredLimitHold(
+                mx,
+                generation_stream,
+                hold_seconds=self._idle_wired_hold_seconds,
+                watermark_bytes=self._idle_wired_watermark_bytes,
+                on_release_clear_cache=lambda: self.clear_mlx_cache(force=True),
+            )
+        return self._idle_wired_hold
+
+    def _acquire_idle_wired_hold(self) -> None:
+        hold = self._ensure_idle_wired_hold()
+        if hold is not None:
+            hold.acquire()
+
+    def _release_idle_wired_hold(self, *, force: bool = False) -> None:
+        hold = getattr(self, '_idle_wired_hold', None)
+        if hold is not None:
+            hold.release_to_idle(force=force)
+
+    def tick_idle_wired_hold(self) -> bool:
+        hold = getattr(self, '_idle_wired_hold', None)
+        if hold is None:
+            return False
+        return hold.tick()
+
+    def _tick_and_refresh_idle_wired_hold(self) -> bool:
+        """Tick TTL/watermark first; if still held and idle, refresh Metal residency."""
+        hold = getattr(self, '_idle_wired_hold', None)
+        if hold is None:
+            return True
+        if hold.tick() or hold.state != 'held':
+            return True
+        sched = getattr(self, 'scheduler', None)
+        if sched is not None and (sched.running or sched.waiting):
+            return False
+        hold.refresh_residency()
+        return False
+
+    def _shutdown_idle_wired_hold(self) -> None:
+        hold = getattr(self, '_idle_wired_hold', None)
+        if hold is not None:
+            hold.shutdown()
+
+    def clear_mlx_cache(self, *, force: bool = False):
+        hold = getattr(self, '_idle_wired_hold', None)
+        if not force and hold is not None:
+            if hold.tick():
+                return
+            if hold.should_skip_cache_clear(threshold_bytes=self._idle_cache_clear_threshold_bytes):
+                hold.stats.cache_clears_skipped += 1
+                return
+        super().clear_mlx_cache()
+        if hold is not None:
+            hold.stats.cache_clears_executed += 1
+
+    def _cancel_wired_hold_timer(self) -> None:
+        task = getattr(self, '_wired_hold_timer_task', None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._wired_hold_timer_task = None
+
+    def _schedule_wired_hold_timer(self) -> None:
+        hold = getattr(self, '_idle_wired_hold', None)
+        if hold is None or hold.state != 'held':
+            return
+        self._cancel_wired_hold_timer()
+        async def _watch():
+            try:
+                while True:
+                    remaining = hold.time_until_expiry()
+                    if remaining is None:
+                        return
+                    # Wake every 4s to check TTL/watermark and refresh Metal
+                    # residency before macOS IOGPU's ~10s idle unwire window.
+                    await asyncio.sleep(
+                        min(DEFAULT_IDLE_RESIDENCY_REFRESH_SECONDS, max(0.05, remaining))
+                    )
+                    released = await self._call(self._tick_and_refresh_idle_wired_hold)
+                    if released or hold.state != 'held':
+                        return
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._wired_hold_timer_task is asyncio.current_task():
+                    self._wired_hold_timer_task = None
+        self._wired_hold_timer_task = asyncio.create_task(_watch())
+
     def load(self):
         # Freeze the admitted capacity document before the long model load; a
         # later loss of checkpoint file access must not break a loaded Runtime.
+        if self._model is not None:
+            return
+        t_prod0 = perf_counter()
         from .capacity import freeze_checkpoint_config
+        t_freeze0 = perf_counter()
         freeze_checkpoint_config(self.checkpoint)
+        freeze_config_s = perf_counter() - t_freeze0
         super().load()
+        t_pipe0 = perf_counter()
         if self.decode_pipeline is not None and not self.decode_pipeline.installed:
             self.decode_pipeline.install()
+        decode_pipeline_install_s = perf_counter() - t_pipe0
+        total_s = perf_counter() - t_prod0
+        if self.load_timings is None:
+            self.load_timings = {}
+        self.load_timings.update(
+            freeze_config_s=freeze_config_s,
+            decode_pipeline_install_s=decode_pipeline_install_s,
+            total_load_s=total_s,
+        )
+        logging.getLogger('ds41f.operator.startup').info(
+            'ProductionMTP load breakdown: total=%.3fs freeze=%.3fs omlx_load=%.3fs configure_mtp=%.3fs pipeline=%.3fs',
+            total_s,
+            freeze_config_s,
+            self.load_timings.get('omlx_load_s', 0.0),
+            self.load_timings.get('configure_mtp_s', 0.0),
+            decode_pipeline_install_s,
+        )
 
     def close(self):
+        self._cancel_wired_hold_timer()
+        self._shutdown_idle_wired_hold()
         if getattr(self, 'vision_feature_cache', None) is not None:
             self.vision_feature_cache.clear()
         if self.decode_pipeline is not None and self.decode_pipeline.installed:
@@ -738,6 +896,7 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         phase(self, request.trace, 'QUEUED')
 
     async def _pump(self):
+        self._cancel_wired_hold_timer()
         try:
             while True:
                 result = await self._call(self.scheduler.step)
@@ -761,6 +920,7 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
                         # message_stop before freeing Metal cache buffers on idle.
                         await asyncio.sleep(0)
                         await self._call(self.scheduler.flush_deferred_cache_clear)
+                    self._schedule_wired_hold_timer()
                     break
                 await asyncio.sleep(0)
         finally:
@@ -951,6 +1111,8 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         while True:
             await asyncio.sleep(30)
             await self.retire_idle_sessions()
+            if getattr(self, '_idle_wired_hold', None) is not None:
+                await self._call(self.tick_idle_wired_hold)
 
     async def retire_idle_sessions(self):
         for sid in self.production_sessions.expired():
@@ -1030,6 +1192,7 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
         raise RuntimeError('standard-OFF execution is not a production capability')
 
     async def shutdown_serving(self):
+        self._cancel_wired_hold_timer()
         if self._retirement_task is not None:
             self._retirement_task.cancel()
             await asyncio.gather(self._retirement_task, return_exceptions=True)
@@ -1042,4 +1205,6 @@ class ProductionMTPBackend(InternalMTPQualificationBackend):
             if self.scheduler is not None:
                 await self._call(self.scheduler.close_serving)
                 self.scheduler = None
+            if getattr(self, '_idle_wired_hold', None) is not None:
+                await self._call(self._shutdown_idle_wired_hold)
         self.close()

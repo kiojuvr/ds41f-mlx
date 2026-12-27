@@ -1,0 +1,603 @@
+--- a/omlx/patches/deepseek_v41/head.py
++++ b/omlx/patches/deepseek_v41/head.py
+@@ -250,10 +250,23 @@
+     )[0]
+ 
+ 
+-def project_logits(x, weight):
++def project_logits(x, weight, *, lbf11=None):
+     """Keep the full logits contract for prefill and multi-token verification."""
+     rows, width = weight.shape
+     nq = x.size // width
++    # Measured M3 Ultra crossover: LBF11 8-SG GEMV is 1.34-1.45x faster than
++    # BF16 MMA8 for R=1..4 (memory-bandwidth bound); for R>=5 hardware 8x8 MMA
++    # stays flat at ~0.96 ms and remains faster.
++    if (
++        lbf11 is not None
++        and weight.dtype == mx.bfloat16
++        and x.shape[-1] == width
++        and 1 <= nq <= 4
++        and width >= 8
++        and width % 8 == 0
++        and mx.default_device() != mx.cpu
++    ):
++        return lbf11_project_logits(x, lbf11)
+     if (
+         weight.dtype != mx.bfloat16
+         or x.shape[-1] != width
+@@ -1487,8 +1500,10 @@
+     return (w_q4, scales, biases)
+ 
+ 
+-def draft_project_logits(x, weight, *, draft_q4=None, cert_int8=None):
++def draft_project_logits(x, weight, *, draft_q4=None, cert_int8=None, lbf11=None):
+     """Bandwidth-reduced drafter LM head projection for DSpark proposal_forward (TVD=0)."""
++    if lbf11 is not None:
++        return project_logits(x, weight, lbf11=lbf11)
+     rows, width = weight.shape
+     nq = x.size // width
+     if (
+@@ -3196,3 +3211,429 @@
+         output_shapes=[x.shape[:-1]],
+         output_dtypes=[mx.int32],
+     )[0]
++
++
++# ---------------------------------------------------------------------------
++# W2-1 (Overlay #36): Pure Metal 3 LBF11 Lossless 11.2-bit BF16 Packer & GEMV
++# ---------------------------------------------------------------------------
++# Bit-exact lossless BF16 compression (memcmp == 0 on all 65,536 BF16 bit
++# patterns including NaN, +/-Inf, subnormals, +/-0) cutting LM head weight
++# DRAM bandwidth by ~31% (352 B vs 512 B per 256-element wave) with pure FP32
++# accumulation and 0-bit R=1..16 batch invariance. Zero M5 NAX dependencies.
++
++_LBF11_HEADER = r"""
++#include <metal_stdlib>
++using namespace metal;
++
++constant constexpr size_t LBF11_WAVE_BYTES = 352ul;
++
++inline float4 lbf11_bf16x4(uint2 u) {
++    return float4(
++        float(as_type<bfloat16_t>(ushort(u.x & 0xFFFFu))),
++        float(as_type<bfloat16_t>(ushort(u.x >> 16))),
++        float(as_type<bfloat16_t>(ushort(u.y & 0xFFFFu))),
++        float(as_type<bfloat16_t>(ushort(u.y >> 16)))
++    );
++}
++
++inline uint4 lbf11_unpack8(
++    uint2 sm2,
++    uint bits24,
++    const device uchar* esc,
++    thread uint& esc_cur,
++    uint base_pair
++) {
++    const uint m7 = bits24 & (bits24 >> 1) & (bits24 >> 2) & 0x00249249u;
++    const uint e01 = (base_pair + ((bits24 & 0x000007u) << 7) + ((bits24 & 0x000038u) << 20)) & 0x7F807F80u;
++    const uint e23 = (base_pair + ((bits24 & 0x0001C0u) << 1) + ((bits24 & 0x000E00u) << 14)) & 0x7F807F80u;
++    const uint e45 = (base_pair + ((bits24 & 0x007000u) >> 5) + ((bits24 & 0x038000u) << 8)) & 0x7F807F80u;
++    const uint e67 = (base_pair + ((bits24 & 0x1C0000u) >> 11) + ((bits24 & 0xE00000u) << 2)) & 0x7F807F80u;
++
++    uint b01 = ((sm2.x & 0x00800080u) << 8) | (sm2.x & 0x007F007Fu) | e01;
++    uint b23 = (sm2.x & 0x80008000u) | ((sm2.x >> 8) & 0x007F007Fu) | e23;
++    uint b45 = ((sm2.y & 0x00800080u) << 8) | (sm2.y & 0x007F007Fu) | e45;
++    uint b67 = (sm2.y & 0x80008000u) | ((sm2.y >> 8) & 0x007F007Fu) | e67;
++
++    if (simd_any(m7 != 0u)) {
++        const uint my_esc = popcount(m7);
++        const uint pfx = simd_prefix_exclusive_sum(my_esc);
++        uint le = esc_cur + pfx;
++        esc_cur += simd_broadcast(pfx + my_esc, 31u);
++        if (m7 != 0u) {
++            if ((m7 & 0x000001u) != 0u) b01 = (b01 & 0xFFFF807Fu) | (uint(esc[le++]) << 7);
++            if ((m7 & 0x000008u) != 0u) b01 = (b01 & 0x807FFFFFu) | (uint(esc[le++]) << 23);
++            if ((m7 & 0x000040u) != 0u) b23 = (b23 & 0xFFFF807Fu) | (uint(esc[le++]) << 7);
++            if ((m7 & 0x000200u) != 0u) b23 = (b23 & 0x807FFFFFu) | (uint(esc[le++]) << 23);
++            if ((m7 & 0x001000u) != 0u) b45 = (b45 & 0xFFFF807Fu) | (uint(esc[le++]) << 7);
++            if ((m7 & 0x008000u) != 0u) b45 = (b45 & 0x807FFFFFu) | (uint(esc[le++]) << 23);
++            if ((m7 & 0x040000u) != 0u) b67 = (b67 & 0xFFFF807Fu) | (uint(esc[le++]) << 7);
++            if ((m7 & 0x200000u) != 0u) b67 = (b67 & 0x807FFFFFu) | (uint(esc[le++]) << 23);
++        }
++    }
++    return uint4(b01, b23, b45, b67);
++}
++"""
++
++_LBF11_HIST_SRC = r"""
++    const uint gid = thread_position_in_grid.x;
++    const uint grid_th = threads_per_grid.x;
++    const uint tid = thread_index_in_threadgroup;
++    const uint total_u4 = params[0];
++    const device uint4* W = reinterpret_cast<const device uint4*>(w_u16);
++    threadgroup atomic_uint lhist[256];
++    atomic_store_explicit(&lhist[tid], 0u, memory_order_relaxed);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint i = gid; i < total_u4; i += grid_th) {
++        const uint4 v = W[i];
++        #pragma unroll
++        for (uint j = 0u; j < 4u; ++j) {
++            const uint w = v[j];
++            atomic_fetch_add_explicit(&lhist[(w >> 7) & 0xFFu], 1u, memory_order_relaxed);
++            atomic_fetch_add_explicit(&lhist[(w >> 23) & 0xFFu], 1u, memory_order_relaxed);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint c = atomic_load_explicit(&lhist[tid], memory_order_relaxed);
++    if (c > 0u) {
++        atomic_fetch_add_explicit(
++            reinterpret_cast<device atomic_uint*>(g_hist) + tid,
++            c,
++            memory_order_relaxed
++        );
++    }
++"""
++
++_LBF11_FIND_BASE_SRC = r"""
++    const uint tid = thread_index_in_threadgroup;
++    threadgroup uint h[256];
++    h[tid] = g_hist[tid];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid == 0u) {
++        uint best_b = 116u, best_cov = 0u, total = 0u;
++        for (uint e = 0u; e < 256u; ++e) total += h[e];
++        // Upper bound 248 guarantees e_base + 7 <= 255 (zero sign-bit carry on escapes).
++        for (uint b = 0u; b <= 248u; ++b) {
++            const uint cov = h[b] + h[b + 1u] + h[b + 2u] + h[b + 3u]
++                           + h[b + 4u] + h[b + 5u] + h[b + 6u];
++            if (cov > best_cov) { best_cov = cov; best_b = b; }
++        }
++        meta[0] = best_b;
++        meta[1] = (best_b << 7) | (best_b << 23);
++        meta[2] = total - best_cov;
++        meta[3] = ((nk[1] >> 3) + 31u) >> 5;
++    }
++"""
++
++_LBF11_COUNT_ROWS_SRC = r"""
++    const uint N = nk[0], K = nk[1];
++    const uint n = threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    if (n >= N) return;
++    const uint e_base = meta[0];
++    const uint blocks = K >> 3;
++    const device uint4* wr = reinterpret_cast<const device uint4*>(w_u16 + size_t(n) * K);
++    uint esc = 0u;
++    for (uint b = lane; b < blocks; b += 32u) {
++        const uint4 v = wr[b];
++        #pragma unroll
++        for (uint j = 0u; j < 4u; ++j) {
++            const uint w = v[j];
++            esc += uint((((w >> 7) & 0xFFu) - e_base) >= 7u);
++            esc += uint((((w >> 23) & 0xFFu) - e_base) >= 7u);
++        }
++    }
++    esc = simd_sum(esc);
++    if (lane == 0u) row_cnt[n] = esc;
++"""
++
++_LBF11_PACK_ROWS_SRC = r"""
++    const uint N = nk[0], K = nk[1];
++    const uint n = threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    if (n >= N) return;
++    const uint e_base = meta[0];
++    const uint blocks = K >> 3;
++    const uint n_waves = (blocks + 31u) >> 5;
++    const device uint4* wr = reinterpret_cast<const device uint4*>(w_u16 + size_t(n) * K);
++    device uchar* row_p = data_out + size_t(n) * size_t(n_waves) * LBF11_WAVE_BYTES;
++    uint esc_cur = row_esc[n];
++    const uint w1 = (n_waves == 3u) ? 1u : (n_waves >> 2);
++    const uint w2 = (n_waves == 3u) ? 2u : (n_waves >> 1);
++    const uint w3 = (n_waves == 3u) ? 3u : ((n_waves * 3u) >> 2);
++    uint e0 = esc_cur, e1 = esc_cur, e2 = esc_cur, e3 = esc_cur;
++
++    for (uint wv = 0u; wv < n_waves; ++wv) {
++        if (wv == w1) e1 = esc_cur;
++        if (wv == w2) e2 = esc_cur;
++        if (wv == w3) e3 = esc_cur;
++        const uint b = wv * 32u + lane;
++        uint sm0 = 0u, sm1 = 0u, bits24 = 0u;
++        uchar my_escs[8];
++        uint my_cnt = 0u;
++        if (b < blocks) {
++            const uint4 v = wr[b];
++            uchar smb[8];
++            #pragma unroll
++            for (uint j = 0u; j < 8u; ++j) {
++                const uint word = v[j >> 1];
++                const uint u16 = ((j & 1u) == 0u) ? (word & 0xFFFFu) : (word >> 16);
++                smb[j] = uchar(((u16 >> 8) & 0x80u) | (u16 & 0x7Fu));
++                const uint exp = (u16 >> 7) & 0xFFu;
++                const uint diff = exp - e_base;
++                const uint ec = (diff < 7u) ? diff : 7u;
++                bits24 |= (ec << (j * 3u));
++                if (ec == 7u) my_escs[my_cnt++] = uchar(exp);
++            }
++            sm0 = uint(smb[0]) | (uint(smb[2]) << 8) | (uint(smb[1]) << 16) | (uint(smb[3]) << 24);
++            sm1 = uint(smb[4]) | (uint(smb[6]) << 8) | (uint(smb[5]) << 16) | (uint(smb[7]) << 24);
++        }
++        device uchar* wp = row_p + size_t(wv) * LBF11_WAVE_BYTES;
++        reinterpret_cast<device uint2*>(wp)[lane] = uint2(sm0, sm1);
++        reinterpret_cast<device ushort*>(wp + 256u)[lane] = ushort(bits24 & 0xFFFFu);
++        (wp + 320u)[lane] = uchar(bits24 >> 16);
++        const uint pfx = simd_prefix_exclusive_sum(my_cnt);
++        for (uint k = 0u; k < my_cnt; ++k) esc_out[esc_cur + pfx + k] = my_escs[k];
++        esc_cur += simd_broadcast(pfx + my_cnt, 31u);
++    }
++    if (lane == 0u) {
++        const size_t o = size_t(n) * 4u;
++        row_esc4_out[o + 0u] = e0;
++        row_esc4_out[o + 1u] = e1;
++        row_esc4_out[o + 2u] = e2;
++        row_esc4_out[o + 3u] = e3;
++    }
++"""
++
++_LBF11_UNPACK_SRC = r"""
++    const uint N = nk[0], K = nk[1];
++    const uint n = threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    if (n >= N) return;
++    const uint blocks = K >> 3;
++    const uint n_waves = (blocks + 31u) >> 5;
++    const uint base_pair = meta[1];
++    const device uchar* dp = data + size_t(n) * size_t(n_waves) * LBF11_WAVE_BYTES;
++    device uint4* dst = reinterpret_cast<device uint4*>(w_out + size_t(n) * K);
++    uint esc_cur = row_esc4[size_t(n) * 4u];
++    for (uint wv = 0u; wv < n_waves; ++wv) {
++        const uint b = wv * 32u + lane;
++        const device uchar* wp = dp + size_t(wv) * LBF11_WAVE_BYTES;
++        const uint2 sm2 = reinterpret_cast<const device uint2*>(wp)[lane];
++        const uint bits24 = uint(reinterpret_cast<const device ushort*>(wp + 256u)[lane])
++                          | (uint(wp[320u + lane]) << 16);
++        const uint4 wv4 = lbf11_unpack8(sm2, bits24, esc, esc_cur, base_pair);
++        if (b < blocks) dst[b] = wv4;
++    }
++"""
++
++_LBF11_HEAD_8SG_SRC = r"""
++    const uint n = threadgroup_position_in_grid.x * 8u + simdgroup_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    if (n >= uint(N)) return;
++    const uint actual_rows = params[0];
++    const uint base_pair = params[1];
++    constexpr uint BLOCKS = uint(K) >> 3u;
++    constexpr uint N_WAVES = (BLOCKS + 31u) >> 5u;
++    const device uchar* wp = data + size_t(n) * size_t(N_WAVES) * LBF11_WAVE_BYTES;
++    const device float4* X4 = reinterpret_cast<const device float4*>(x);
++    constexpr size_t XS4 = size_t(K) >> 2u;
++    uint esc_cur = row_esc4[size_t(n) * 4u];
++
++    float acc[RB];
++    #pragma unroll
++    for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
++
++    uint2 sm2 = reinterpret_cast<const device uint2*>(wp)[lane];
++    uint b24 = uint(reinterpret_cast<const device ushort*>(wp + 256u)[lane])
++             | (uint(wp[320u + lane]) << 16u);
++    for (uint wv = 0u; wv < N_WAVES; ++wv) {
++        wp += LBF11_WAVE_BYTES;
++        uint2 sm2_n = sm2;
++        uint b24_n = b24;
++        if (wv + 1u < N_WAVES) {
++            sm2_n = reinterpret_cast<const device uint2*>(wp)[lane];
++            b24_n = uint(reinterpret_cast<const device ushort*>(wp + 256u)[lane])
++                  | (uint(wp[320u + lane]) << 16u);
++        }
++        const uint4 wv4 = lbf11_unpack8(sm2, b24, esc, esc_cur, base_pair);
++        const uint b = wv * 32u + lane;
++        if (b < BLOCKS) {
++            const float4 w0 = lbf11_bf16x4(wv4.xy);
++            const float4 w1 = lbf11_bf16x4(wv4.zw);
++            #pragma unroll
++            for (int r = 0; r < RB; ++r) {
++                const uint rr = min(uint(r), actual_rows - 1u);
++                const size_t xbase = size_t(rr) * XS4 + size_t(b) * 2u;
++                acc[r] += dot(X4[xbase], w0) + dot(X4[xbase + 1u], w1);
++            }
++        }
++        sm2 = sm2_n;
++        b24 = b24_n;
++    }
++    #pragma unroll
++    for (int r = 0; r < RB; ++r) {
++        const float v = simd_sum(acc[r]);
++        if (lane == 0u && uint(r) < actual_rows) {
++            y[size_t(r) * size_t(N) + size_t(n)] = v;
++        }
++    }
++"""
++
++
++@cache
++def _lbf11_kernels():
++    k_hist = mx.fast.metal_kernel(
++        name="deepseek_v41_lbf11_hist",
++        input_names=["w_u16", "params"],
++        output_names=["g_hist"],
++        source=_LBF11_HIST_SRC,
++        header=_LBF11_HEADER,
++    )
++    k_find = mx.fast.metal_kernel(
++        name="deepseek_v41_lbf11_find_base",
++        input_names=["g_hist", "nk"],
++        output_names=["meta"],
++        source=_LBF11_FIND_BASE_SRC,
++        header=_LBF11_HEADER,
++    )
++    k_cnt = mx.fast.metal_kernel(
++        name="deepseek_v41_lbf11_count_rows",
++        input_names=["w_u16", "meta", "nk"],
++        output_names=["row_cnt"],
++        source=_LBF11_COUNT_ROWS_SRC,
++        header=_LBF11_HEADER,
++    )
++    k_pack = mx.fast.metal_kernel(
++        name="deepseek_v41_lbf11_pack_rows",
++        input_names=["w_u16", "meta", "row_esc", "nk"],
++        output_names=["data_out", "esc_out", "row_esc4_out"],
++        source=_LBF11_PACK_ROWS_SRC,
++        header=_LBF11_HEADER,
++    )
++    k_unpack = mx.fast.metal_kernel(
++        name="deepseek_v41_lbf11_unpack",
++        input_names=["data", "esc", "row_esc4", "meta", "nk"],
++        output_names=["w_out"],
++        source=_LBF11_UNPACK_SRC,
++        header=_LBF11_HEADER,
++    )
++    k_gemv = mx.fast.metal_kernel(
++        name="deepseek_v41_lbf11_head_8sg",
++        input_names=["x", "data", "esc", "row_esc4", "params"],
++        output_names=["y"],
++        source=_LBF11_HEAD_8SG_SRC,
++        header=_LBF11_HEADER,
++    )
++    return k_hist, k_find, k_cnt, k_pack, k_unpack, k_gemv
++
++
++def unpack_lbf11_bf16(lbf11):
++    """Unpack an LBF11 bundle back to raw BF16 [N, K] for 0-bit memcmp verification."""
++    data, esc, row_esc4, meta, rows, width, _base_pair = lbf11
++    k_unpack = _lbf11_kernels()[4]
++    nk = mx.array([rows, width], dtype=mx.uint32)
++    ntg = (rows + 3) // 4
++    (w_u16,) = k_unpack(
++        inputs=[data, esc, row_esc4, meta, nk],
++        grid=(ntg * 128, 1, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(rows, width)],
++        output_dtypes=[mx.uint16],
++    )
++    return w_u16.view(mx.bfloat16)
++
++
++def build_lbf11_head(weight, *, verify=True, min_rows=4096):
++    """Pack BF16 weight [N, K] (K % 8 == 0) into 100% lossless 11.2-bit LBF11 on GPU.
++
++    When `verify=True`, runs an on-GPU unpack self-check verifying 0-bit equality
++    against raw BF16 bits (memcmp == 0).
++    """
++    rows, width = weight.shape
++    if (
++        weight.dtype != mx.bfloat16
++        or rows < min_rows
++        or width < 8
++        or width % 8 != 0
++        or mx.default_device() == mx.cpu
++    ):
++        return None
++    total_u4 = (rows * width) // 8
++    if total_u4 > 0xFFFFFFFF:
++        return None
++
++    k_hist, k_find, k_cnt, k_pack, _, _ = _lbf11_kernels()
++    w_u16 = mx.contiguous(weight).view(mx.uint16)
++    nk = mx.array([rows, width], dtype=mx.uint32)
++    hist_ntg = min(4096, max(1, (total_u4 + 255) // 256))
++    (g_hist,) = k_hist(
++        inputs=[w_u16, mx.array([total_u4], dtype=mx.uint32)],
++        grid=(hist_ntg * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(256,)],
++        output_dtypes=[mx.uint32],
++        init_value=0,
++    )
++    (meta,) = k_find(
++        inputs=[g_hist, nk],
++        grid=(256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(4,)],
++        output_dtypes=[mx.uint32],
++    )
++    cnt_ntg = (rows + 3) // 4
++    (row_cnt,) = k_cnt(
++        inputs=[w_u16, meta, nk],
++        grid=(cnt_ntg * 128, 1, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(rows,)],
++        output_dtypes=[mx.uint32],
++    )
++    row_esc = mx.concatenate(
++        [mx.zeros((1,), dtype=mx.uint32), mx.cumsum(row_cnt.astype(mx.uint64), axis=0).astype(mx.uint32)]
++    )
++    mx.eval(meta, row_esc)
++    base_pair = int(meta[1].item())
++    total_esc = int(row_esc[rows].item())
++    n_waves = int(meta[3].item())
++
++    esc_len = max(total_esc, 16)
++    data, esc, row_esc4 = k_pack(
++        inputs=[w_u16, meta, row_esc, nk],
++        grid=(cnt_ntg * 128, 1, 1),
++        threadgroup=(128, 1, 1),
++        output_shapes=[(rows, n_waves, 352), (esc_len,), (rows, 4)],
++        output_dtypes=[mx.uint8, mx.uint8, mx.uint32],
++        init_value=0,
++    )
++    mx.eval(data, esc, row_esc4)
++    bundle = (data, esc, row_esc4, meta, rows, width, base_pair)
++    if verify:
++        unpacked = unpack_lbf11_bf16(bundle)
++        ok = bool(mx.array_equal(unpacked.view(mx.uint16), w_u16).item())
++        if not ok:
++            raise RuntimeError("LBF11 GPU unpack self-check failed (memcmp != 0)")
++    return bundle
++
++
++def lbf11_project_logits(x, lbf11):
++    """Lossless 11.2-bit LBF11 8-SG SW-pipelined GEMV -> FP32 logits (0-bit R=1..16 batch invariant)."""
++    data, esc, row_esc4, _meta, rows, width, base_pair = lbf11
++    nq = x.size // width
++    x_fp32 = mx.contiguous(x.astype(mx.float32)).reshape(nq, width)
++    if nq > 8:
++        chunks = [lbf11_project_logits(x_fp32[i : i + 8], lbf11) for i in range(0, nq, 8)]
++        return mx.concatenate(chunks, axis=0).reshape(*x.shape[:-1], rows)
++    rb = 1 if nq == 1 else (2 if nq == 2 else (4 if nq <= 4 else (6 if nq <= 6 else 8)))
++    k_gemv = _lbf11_kernels()[5]
++    ntg = (rows + 7) // 8
++    params = mx.array([nq, base_pair], dtype=mx.uint32)
++    (out,) = k_gemv(
++        inputs=[x_fp32, data, esc, row_esc4, params],
++        template=[("N", rows), ("K", width), ("RB", rb)],
++        grid=(ntg * 256, 1, 1),
++        threadgroup=(256, 1, 1),
++        output_shapes=[(nq, rows)],
++        output_dtypes=[mx.float32],
++    )
++    return out.reshape(*x.shape[:-1], rows)
+--- a/omlx/patches/deepseek_v41/language.py
++++ b/omlx/patches/deepseek_v41/language.py
+@@ -31,7 +31,13 @@
+     decode_pooled_kv_bf16,
+     prefill_two_stage_attention_fused,
+ )
+-from .head import build_cert_g16_head, build_cert_int8_head, project_argmax, project_logits
++from .head import (
++    build_cert_g16_head,
++    build_cert_int8_head,
++    build_lbf11_head,
++    project_argmax,
++    project_logits,
++)
+ from .hyper_connection import (
+     fused_hc_post,
+     fused_hc_pre_norm,
+@@ -1163,6 +1169,18 @@
+         cert = build_cert_g16_head(w)
+         object.__setattr__(head_mod, "_ds41_cert_g16_cache", (w, cert))
+         return cert
++
++    def _get_lbf11_head(self):
++        head_mod = getattr(self, "head", None)
++        if head_mod is None or not hasattr(head_mod, "weight"):
++            return None
++        w = head_mod.weight
++        cached = getattr(head_mod, "_ds41_lbf11_cache", None)
++        if cached is not None and cached[0] is w:
++            return cached[1]
++        lbf11 = build_lbf11_head(w, verify=True)
++        object.__setattr__(head_mod, "_ds41_lbf11_cache", (w, lbf11))
++        return lbf11
+ 
+     def _target_argmax_certs(self):
+         mode = getattr(self, "_omlx_target_head_mode", "int8")
+@@ -1613,11 +1631,18 @@
+                         )
+                     )
+             else:
++                lbf11 = (
++                    self._get_lbf11_head()
++                    if getattr(self, "_omlx_lbf11_head_enabled", False)
++                    else None
++                )
+                 if _short_suffix_fused and len(h_chunks) > 1:
+                     logits = mx.concatenate(
+                         [
+                             project_logits(
+-                                self.norm(hc_pre(hc_i, pc_i)), self.head.weight
++                                self.norm(hc_pre(hc_i, pc_i)),
++                                self.head.weight,
++                                lbf11=lbf11,
+                             )
+                             for hc_i, pc_i in zip(h_chunks, pre_chunks)
+                         ],
+@@ -1625,7 +1650,9 @@
+                     )
+                 else:
+                     logits = project_logits(
+-                        self.norm(hc_pre(h, pre)), self.head.weight
++                        self.norm(hc_pre(h, pre)),
++                        self.head.weight,
++                        lbf11=lbf11,
+                     )
+                 # The scheduler discards this tail-only result. Ordinary forward
+                 # calls still return real logits for every input token.
+@@ -1822,7 +1849,16 @@
+                 cert_g16=cert_g16,
+             )
+         else:
+-            out_all = project_logits(self.norm(hc_pre(h, pre)), self.head.weight)
++            lbf11 = (
++                self._get_lbf11_head()
++                if getattr(self, "_omlx_lbf11_head_enabled", False)
++                else None
++            )
++            out_all = project_logits(
++                self.norm(hc_pre(h, pre)),
++                self.head.weight,
++                lbf11=lbf11,
++            )
+         logits_list = []
+         off = 0
+         for r_b in row_counts:
+--- a/omlx/patches/deepseek_v41/mtp.py
++++ b/omlx/patches/deepseek_v41/mtp.py
+@@ -123,14 +123,15 @@
+         self._omlx_copy_max_depth = (
+             wide_copy if enabled and wide_copy > self._omlx_mtp_depth else None
+         )
+-        if draft_head_mode is not None and draft_head_mode not in ("bf16", "q4", "int8"):
++        if draft_head_mode is not None and draft_head_mode not in ("bf16", "q4", "int8", "lbf11"):
+             raise ValueError(f"Unsupported draft_head_mode: {draft_head_mode!r}")
+         if target_head_mode not in ("bf16", "int8", "g16"):
+             raise ValueError(f"Unsupported target_head_mode: {target_head_mode!r}")
+         self._omlx_dspark_draft_head_mode = (
+-            draft_head_mode if enabled and draft_head_mode in ("q4", "int8") else None
++            draft_head_mode if enabled and draft_head_mode in ("q4", "int8", "lbf11") else None
+         )
+         self._omlx_target_head_mode = target_head_mode if enabled else "int8"
++        self._omlx_lbf11_head_enabled = bool(enabled)
+         if enabled:
+             if target_head_mode == "g16":
+                 get_g16 = getattr(self, "_get_cert_g16_head", None)
+@@ -177,6 +178,10 @@
+             get_cert = getattr(self, "_get_cert_int8_head", None)
+             cert = get_cert() if callable(get_cert) else head.build_cert_int8_head(w)
+             return ("int8", cert)
++        if mode == "lbf11":
++            get_lbf11 = getattr(self, "_get_lbf11_head", None)
++            lbf11 = get_lbf11() if callable(get_lbf11) else head.build_lbf11_head(w, verify=True)
++            return ("lbf11", lbf11)
+         return None
+ 
+     def make_mtp_depth_controller(self, depth):
+--- a/omlx/patches/deepseek_v41/dspark.py
++++ b/omlx/patches/deepseek_v41/dspark.py
+@@ -957,12 +957,14 @@
+     h = hc_pre(h, pre)
+     x_head = final.norm(h)
+     draft_mode = getattr(model, "_omlx_dspark_draft_head_mode", None)
+-    if draft_mode in ("q4", "int8") and hasattr(model, "_prepare_dspark_draft_head"):
++    if draft_mode in ("q4", "int8", "lbf11") and hasattr(model, "_prepare_dspark_draft_head"):
+         kind, payload = model._prepare_dspark_draft_head(draft_mode) or (None, None)
+         if kind == "q4" and payload is not None:
+             logits = draft_project_logits(x_head, model.head.weight, draft_q4=payload)
+         elif kind == "int8" and payload is not None:
+             logits = draft_project_logits(x_head, model.head.weight, cert_int8=payload)
++        elif kind == "lbf11" and payload is not None:
++            logits = draft_project_logits(x_head, model.head.weight, lbf11=payload)
+         else:
+             logits = project_logits(x_head, model.head.weight)
+     else:

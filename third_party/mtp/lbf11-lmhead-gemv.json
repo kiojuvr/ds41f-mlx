@@ -1,0 +1,31 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "lbf11-lmhead-gemv",
+  "base": "parallel-readonly-load",
+  "scope": "W2-1 Pure Metal 3 lossless 11.2-bit LBF11 BF16 packer, memcmp==0 GPU unpack verifier, and 8-SG software-pipelined FP32 GEMV for target stochastic/logprobs LM head (R=1..16) and optional draft_head_mode='lbf11'. Cuts LM head DRAM bandwidth ~31% (352 B vs 512 B per 256-weight wave) with zero M5 NAX dependencies, true FP32 accumulation, and 0-bit R=1..16 batch invariance while leaving greedy CertG16 argmax untouched.",
+  "patch_sha256": "af6051b3f7ecdc9c3c76aecd70120a77332b7db58cd6c403d65bcc81ae1bc469",
+  "files": {
+    "omlx/patches/deepseek_v41/head.py": {
+      "before": "41e4513c4a7c01c2becf5f38be251434d25d5e47ef1e8e6ef061c87cab565130",
+      "after": "6b708c059b3491f0881c2bf179af9506688753b42320f85709e3111dc94df905"
+    },
+    "omlx/patches/deepseek_v41/language.py": {
+      "before": "297b96f55a002fe647f733cca7f61d16639db13cffde5070e37681d31d789353",
+      "after": "78bf4ffb8e0ef715e4e07cb3c983ea5b9dd2d4f9e9d89cacf65367ab28939257"
+    },
+    "omlx/patches/deepseek_v41/mtp.py": {
+      "before": "e766d5a01959dd8a94192ee9e3b46e2d82d38ba1334ee0ebeebe6faf6be86b99",
+      "after": "b0615fe848fdd025727c2dbfedfa52bb8d678e8f590df2106830c5ae070ff1e0"
+    },
+    "omlx/patches/deepseek_v41/dspark.py": {
+      "before": "e20b628e631d8ac4fab8dd82a53c40146e783b47d2800cc02b4c2c3cd853aa05",
+      "after": "34d92986f8050c1875167ed0dc3a698035ef2df7e61b5044926ace755067c92e"
+    }
+  },
+  "retained": [
+    "100% lossless BF16 round-trip (memcmp==0 across all 65,536 BF16 bit patterns including NaN/Inf/subnormals)",
+    "Safe e_base <= 248 upper bound + 0x7F807F80 mask prevents sign-bit carry on extreme exponents",
+    "Pure Metal 3 (zero M5 NAX), passes all 5 kernel contract gates including FP32 2^20 cancellation and 0-bit R=1..16 batch invariance",
+    "Greedy T=0 without logprobs stays on CertG16 (zero change to deterministic argmax path)"
+  ]
+}

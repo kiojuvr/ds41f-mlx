@@ -1,0 +1,26 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "parallel-readonly-load",
+  "base": "decode-attn-index-bf16-opt",
+  "scope": "W1-2 zero-SSD-write read-only parallel checkpoint loader: (1) TensorFile(..., use_mmap=False) with permanent F_NOCACHE=1, lock-free positional os.preadv/os.pread via read_into(), and fail-closed (dev, ino, size, mtime_ns) verify_unchanged() integrity check; (2) persistent shard readers, single-slot reusable NumPy staging buffers, bounded multi-threaded MXFP MoE expert packing, and bit-exact GPU-owned buffer transfer (_to_gpu_owned via bitwise_or 0 over raw integer bit-views, keeping CPU RSS <= ~5 GiB on 280+ GiB checkpoints and avoiding XNU 205 GiB CPU-RSS compressor thrashing/SIGKILL); (3) threshold-batched mx.eval() (256 MiB small-group batch, immediate flush for >=64 MiB groups), post-stream mx.clear_cache(), and object.__setattr__(model, \"_ds41_load_timings\", ...) startup telemetry.",
+  "patch_sha256": "23498a1f1b18f40f0a02b258883ee10aa68ddfa3a32da922fd486a123eb2e457",
+  "files": {
+    "omlx/patches/deepseek_v41/storage.py": {
+      "before": "fc08a960e047a2bc71a56bc1025671862644000b98ffd8d1507af0a9420fa08c",
+      "after": "6fbc67b3b6ac4207108845e010d3f4d562b70c04028f0e861f01b2e5f6950955"
+    },
+    "omlx/patches/deepseek_v41/convert.py": {
+      "before": "c08f8b21e63ad5612f3392302545007462044096fca3f5a51bdb33435bb86e7c",
+      "after": "a4d94ee24daec02c632863f37840a852c31510f960d4186b2ed961d73d8c0946"
+    },
+    "omlx/patches/deepseek_v41/loading.py": {
+      "before": "104408ea7dfa05b886bd0d8ecc0359c31317f581f4538b5860cd1951edc062a1",
+      "after": "11097bf4cd74e541fcda95ac722e5f01fc3ce3e51876d57567b49f0b196dd0f3"
+    }
+  },
+  "retained": [
+    "Strictly read-only (zero SSD writes); verifies shard stat stamps before closing readers",
+    "0-bit identical MXFP4/MXFP8/BF16/affine weights and specs vs serial Overlay #34 loader",
+    "DiskEngramEmbedding default use_mmap=True row-gather path remains unchanged"
+  ]
+}

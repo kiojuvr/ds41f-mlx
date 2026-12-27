@@ -1,0 +1,18 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "skip-bound-gumbel",
+  "base": "lbf11-lmhead-gemv",
+  "scope": "W2-2 0-bit exact Skip-Bound Philox4x32-10 Shared-Gumbel argmax in stochastic_spec.py: adds coalesced float4 Pass-A local-max seeding (with instant early-exit for empty -INF splits under top_p/top_k masks), 4-wide d >= 38.0 Philox skip, and mathematically exact integer hi32/(~hi32) skip-bounds (d >= 0.5/4/8/16 with >=0.10 safety margin >6x FP32 ULP) that bypass both precise::log calls on >98% of vocab candidates with TVD = 0.0 / 0-bit identical winners vs Overlay #36.",
+  "patch_sha256": "221ec1eb718010ce349a1bc8c9f4bbc31472a948d891c8530b55c6eb03f06d1d",
+  "files": {
+    "omlx/patches/mlx_lm_mtp/stochastic_spec.py": {
+      "before": "d8e7ebe09915bf27473b9dec0a57b556d7a00e4c39e53531bad20f764604d1c5",
+      "after": "8d22d6c2aa563a8bf3de3379ad6bc91c4d8284cd83807b9a5419b8c4c2c0de0f"
+    }
+  },
+  "retained": [
+    "0-bit identical sampled token IDs (TVD = 0.0) across all seeds, positions, vocab sizes, ties, and non-finite inputs",
+    "Instant early-exit on all--INFINITY splits under top_p/top_k/min_p masks",
+    "Coalesced float4 reads when V % 4 == 0 with exact scalar fallback for arbitrary V"
+  ]
+}

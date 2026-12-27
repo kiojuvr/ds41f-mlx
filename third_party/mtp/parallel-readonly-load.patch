@@ -1,0 +1,728 @@
+--- a/omlx/patches/deepseek_v41/storage.py
++++ b/omlx/patches/deepseek_v41/storage.py
+@@ -66,45 +66,117 @@
+ 
+ 
+ class TensorFile:
+-    def __init__(self, path):
++    def __init__(self, path, *, use_mmap=True):
+         self._lock = RLock()
+-        self._file = Path(path).open("rb")  # noqa: SIM115 -- owned until close()
++        self._path = Path(path)
++        self._file = self._path.open("rb")  # noqa: SIM115 -- owned until close()
++        self._fd = self._file.fileno()
++        self._closed = False
++        self._mapping = None
++        self._nocache_permanent = False
+         try:
++            st = os.fstat(self._fd)
++            self._file_size = st.st_size
++            self._stat_stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+             length = struct.unpack("<Q", self._file.read(8))[0]
+             self.header = json.loads(self._file.read(length))
+             self._start = length + 8
+-            self._mapping = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
+-            self._file_size = os.fstat(self._file.fileno()).st_size
+             self._seen_pages = None
+             self._last_rearm = 0.0
+-            # Engram hashes select sparse rows throughout the table. Whole-tensor
+-            # resident reads use readinto below and do not use this mapping.
+-            if hasattr(self._mapping, "madvise"):
+-                self._mapping.madvise(mmap.MADV_RANDOM)
++            if use_mmap:
++                self._mapping = mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ)
++                # Engram hashes select sparse rows throughout the table. Whole-tensor
++                # resident reads use pread/readinto below and do not use this mapping.
++                if hasattr(self._mapping, "madvise"):
++                    self._mapping.madvise(mmap.MADV_RANDOM)
++            else:
++                nocache = getattr(fcntl, "F_NOCACHE", None)
++                if nocache is not None:
++                    fcntl.fcntl(self._fd, nocache, 1)
++                self._nocache_permanent = True
+         except Exception:
+             mapping = getattr(self, "_mapping", None)
+             if mapping is not None:
+                 mapping.close()
+             self._file.close()
++            self._closed = True
+             raise
+ 
++    def verify_unchanged(self):
++        """Verify the opened read-only shard was not modified or replaced mid-load."""
++        if self._closed:
++            raise RuntimeError("Tensor file is closed")
++        f_st = os.fstat(self._fd)
++        p_st = os.stat(self._path)
++        f_stamp = (f_st.st_dev, f_st.st_ino, f_st.st_size, f_st.st_mtime_ns)
++        p_stamp = (p_st.st_dev, p_st.st_ino, p_st.st_size, p_st.st_mtime_ns)
++        if f_stamp != self._stat_stamp or p_stamp != self._stat_stamp:
++            raise RuntimeError(f"Checkpoint shard changed during load: {self._path}")
++
++    def tensor_meta(self, key):
++        """Return (shape, dtype_str, np_dtype, file_offset, byte_len) without I/O."""
++        entry = self.header[key]
++        dtype = entry["dtype"]
++        if dtype not in SAFETENSORS_NUMPY_DTYPES:
++            raise ValueError(f"Unsupported source tensor dtype: {dtype}")
++        dt = np.dtype(SAFETENSORS_NUMPY_DTYPES[dtype])
++        shape = tuple(entry["shape"])
++        start, end = entry["data_offsets"]
++        byte_len = end - start
++        if byte_len != math.prod(shape) * dt.itemsize:
++            raise ValueError(f"Invalid tensor byte length: {key}")
++        return shape, dtype, dt, self._start + start, byte_len
++
++    def read_into(self, key, out_buf):
++        """Thread-safe positional read directly into a pre-allocated byte buffer."""
++        if self._closed:
++            raise RuntimeError("Tensor file is closed")
++        _, dtype, _, file_offset, byte_len = self.tensor_meta(key)
++        target = memoryview(out_buf).cast("B")
++        if len(target) != byte_len:
++            raise ValueError(f"Destination buffer length mismatch for {key}: {len(target)} != {byte_len}")
++        if byte_len == 0:
++            return dtype
++        fd = self._fd
++        preadv = getattr(os, "preadv", None)
++        offset = 0
++        while offset < byte_len:
++            stop = min(offset + RESIDENT_READ_BYTES, byte_len)
++            if preadv is not None:
++                count = preadv(fd, [target[offset:stop]], file_offset + offset)
++                if not count:
++                    raise ValueError(f"Truncated tensor data: {key}")
++                offset += count
++            else:
++                chunk = os.pread(fd, stop - offset, file_offset + offset)
++                if not chunk:
++                    raise ValueError(f"Truncated tensor data: {key}")
++                target[offset : offset + len(chunk)] = chunk
++                offset += len(chunk)
++        return dtype
++
+     def read(self, key, rows=None, *, metal_backed=False):
++        if rows is None and self._nocache_permanent:
++            if self._closed:
++                raise RuntimeError("Tensor file is closed")
++            shape, dtype, dt, _, byte_len = self.tensor_meta(key)
++            result = (
++                _resident_buffer(shape, dt)
++                if metal_backed and byte_len
++                else np.empty(shape, dtype=dt)
++            )
++            if byte_len:
++                self.read_into(key, result)
++            return result, dtype
+         with self._lock:
+-            if self._mapping is None:
++            if self._closed or self._mapping is None:
+                 raise RuntimeError("Engram tensor file is closed")
+-            entry = self.header[key]
+-            dtype = entry["dtype"]
+-            if dtype not in SAFETENSORS_NUMPY_DTYPES:
+-                raise ValueError(f"Unsupported source tensor dtype: {dtype}")
+-            dt = np.dtype(SAFETENSORS_NUMPY_DTYPES[dtype])
+-            start, end = entry["data_offsets"]
+-            if end - start != math.prod(entry["shape"]) * dt.itemsize:
+-                raise ValueError(f"Invalid tensor byte length: {key}")
++            shape, dtype, dt, file_offset, byte_len = self.tensor_meta(key)
+             view = np.ndarray(
+-                entry["shape"],
++                shape,
+                 dtype=dt,
+                 buffer=self._mapping,
+-                offset=self._start + start,
++                offset=file_offset,
+             )
+             if rows is None:
+                 # Avoid faulting a whole mmap alongside its resident copy.
+@@ -121,9 +193,9 @@
+                 # retaining a second copy in the macOS unified file cache.
+                 nocache = getattr(fcntl, "F_NOCACHE", None)
+                 if nocache is not None:
+-                    fcntl.fcntl(self._file.fileno(), nocache, 1)
++                    fcntl.fcntl(self._fd, nocache, 1)
+                 try:
+-                    self._file.seek(self._start + start)
++                    self._file.seek(file_offset)
+                     offset = 0
+                     while offset < len(target):
+                         stop = min(offset + RESIDENT_READ_BYTES, len(target))
+@@ -133,18 +205,18 @@
+                         offset += count
+                 finally:
+                     if nocache is not None:
+-                        fcntl.fcntl(self._file.fileno(), nocache, 0)
++                        fcntl.fcntl(self._fd, nocache, 0)
+                 return result, dtype
+             if rows is not None:
+                 rows = np.asarray(rows, dtype=np.intp)
+                 if rows.size and (rows.min() < 0 or rows.max() >= view.shape[0]):
+                     raise IndexError("Engram row outside table")
+                 gather_start = None
+-                row_bytes = (end - start) // view.shape[0] if view.shape[0] else 0
++                row_bytes = byte_len // view.shape[0] if view.shape[0] else 0
+                 if (
+                     rows.size > PAGE_PREFETCH_MIN_ROWS
+                     and 0 < row_bytes <= PAGE_SIZE
+-                    and self._prefetch_pages(rows, self._start + start, row_bytes)
++                    and self._prefetch_pages(rows, file_offset, row_bytes)
+                 ):
+                     gather_start = time.perf_counter()
+                 copied = view[rows]  # Advanced indexing already copies the rows.
+@@ -177,7 +249,7 @@
+         fresh = pages[self._seen_pages[pages] == 0]
+         if not fresh.size:
+             return True
+-        fd = self._file.fileno()
++        fd = self._fd
+ 
+         def touch(group):
+             for page in group:
+@@ -205,11 +277,13 @@
+ 
+     def close(self):
+         with self._lock:
++            self._closed = True
+             self._seen_pages = None
+             if self._mapping is not None:
+                 self._mapping.close()
+                 self._mapping = None
+-            self._file.close()
++            if not self._file.closed:
++                self._file.close()
+ 
+ 
+ def decode_array(raw, dtype):
+--- a/omlx/patches/deepseek_v41/convert.py
++++ b/omlx/patches/deepseek_v41/convert.py
+@@ -7,11 +7,13 @@
+ """
+ 
+ import argparse
++from concurrent.futures import ThreadPoolExecutor
+ import json
+ import os
+ import re
+ import shutil
+ from pathlib import Path
++from threading import RLock
+ 
+ import mlx.core as mx
+ import numpy as np
+@@ -20,6 +22,47 @@
+ from .storage import TensorFile, decode_array
+ 
+ _FLOAT_DTYPES = frozenset({"BF16", "F16", "F32"})
++LOAD_IO_WORKERS = min(12, max(2, os.cpu_count() or 4))
++_GPU_TRANSFER_MIN_BYTES = 16 * 1024 * 1024
++_INT_DTYPES = (
++    mx.uint8,
++    mx.uint16,
++    mx.uint32,
++    mx.uint64,
++    mx.int8,
++    mx.int16,
++    mx.int32,
++    mx.int64,
++)
++
++
++def _to_gpu_owned(arr):
++    """Transfer a large CPU-materialized MLX array into a GPU-faulted buffer.
++
++    Direct `mx.array(np_buf)` copies via CPU `memcpy`, faulting all pages into
++    the process CPU page tables; exceeding ~200 GiB of CPU-faulted pages on
++    macOS triggers XNU VM compressor thrashing and SIGKILL even with hundreds
++    of GiB of free RAM.  A bit-exact GPU `bitwise_or(..., 0)` (over integer
++    bit-views for floats, preserving every NaN/Inf/-0.0/subnormal bit pattern)
++    materializes the resident weight in a GPU-written Metal buffer while
++    keeping CPU RSS bounded to a single reusable staging buffer.
++    """
++    if arr.nbytes < _GPU_TRANSFER_MIN_BYTES or mx.default_device() == mx.cpu:
++        return arr
++    if arr.dtype in _INT_DTYPES:
++        dst = mx.bitwise_or(arr, mx.zeros((), dtype=arr.dtype))
++    elif arr.dtype.size == 2:
++        dst = mx.bitwise_or(
++            arr.view(mx.uint16), mx.zeros((), dtype=mx.uint16)
++        ).view(arr.dtype)
++    elif arr.dtype.size == 4:
++        dst = mx.bitwise_or(
++            arr.view(mx.uint32), mx.zeros((), dtype=mx.uint32)
++        ).view(arr.dtype)
++    else:
++        return arr
++    mx.eval(dst)
++    return dst
+ 
+ 
+ def source_quantization_spec(config, path):
+@@ -188,21 +231,41 @@
+             values["dspark_target_layer_ids"] = []
+ 
+ 
+-def iter_source_weights(source, config, mapping, *, preserve_mtp=False):
+-    """Repack one projection at a time for either direct loading or export."""
++def iter_source_weights(
++    source, config, mapping, *, preserve_mtp=False, io_workers=None
++):
++    """Repack one projection at a time for either direct loading or export.
++
++    Strictly read-only: keeps persistent `use_mmap=False` `TensorFile` handles
++    with `F_NOCACHE=1` across projections, uses bounded multi-threaded `preadv`
++    directly into contiguous stacked NumPy buffers for routed MoE projections
++    (zero intermediate per-expert MLX arrays or GPU `mx.stack`), and verifies
++    every shard's `(dev, ino, size, mtime_ns)` stamp before closing.
++    """
+     source = Path(source)
++    worker_count = (
++        LOAD_IO_WORKERS if io_workers is None else max(1, int(io_workers))
++    )
+     # Sorted mlx_lm indexes put biases before weights.
+     # Claim metadata first so only its weight emits it.
+-    readers, consumed = (
++    readers, reader_lock, consumed = (
+         {},
++        RLock(),
+         {key for key in mapping if key.endswith((".scales", ".biases", ".scale"))},
+     )
+ 
++    def get_reader(filename):
++        reader = readers.get(filename)
++        if reader is None:
++            with reader_lock:
++                reader = readers.get(filename)
++                if reader is None:
++                    reader = TensorFile(source / filename, use_mmap=False)
++                    readers[filename] = reader
++        return reader
++
+     def read(key):
+-        filename = mapping[key]
+-        if filename not in readers:
+-            readers[filename] = TensorFile(source / filename)
+-        return readers[filename].read(key)
++        return get_reader(mapping[key]).read(key)
+ 
+     def matrix(key, force_dense=False):
+         # Affine sources use scales/biases; official MXFP sources use scale.
+@@ -230,12 +293,154 @@
+             spec=spec,
+         )
+ 
+-    def release_readers():
+-        # Every tensor read owns its bytes. Drop source mappings before yielding
+-        # so their resident pages do not accumulate beside the loaded model.
+-        for reader in readers.values():
+-            reader.close()
+-        readers.clear()
++    # Single-slot reusable CPU staging buffers for MoE weight/scale packing so
++    # repeated 2+ GiB projections avoid ~280 GiB of mmap/munmap page faults.
++    moe_staging = {}
++
++    def _get_staging(slot, shape, dtype):
++        cached = moe_staging.get(slot)
++        if cached is not None and cached.shape == shape and cached.dtype == dtype:
++            return cached
++        moe_staging.pop(slot, None)
++        buf = np.empty(shape, dtype=dtype)
++        moe_staging[slot] = buf
++        return buf
++
++    def _try_pack_mxfp_moe(base, projection, count, pool):
++        """Read & pack all `count` MXFP MoE experts concurrently into 2 arrays."""
++        if count <= 0:
++            return None
++        w0_key = f"{base}.0.{projection}.weight"
++        prefix0 = w0_key.removesuffix(".weight")
++        if (prefix0 + ".bias") in mapping or (prefix0 + ".biases") in mapping:
++            return None
++        w0_reader = get_reader(mapping[w0_key])
++        w0_shape, w0_dtype, _, _, _ = w0_reader.tensor_meta(w0_key)
++        if not (w0_dtype.startswith("F8_E4M3") or w0_dtype in ("I8", "U8")):
++            return None
++        s0_key = (
++            prefix0 + ".scales"
++            if (prefix0 + ".scales") in mapping
++            else (prefix0 + ".scale" if (prefix0 + ".scale") in mapping else None)
++        )
++        if s0_key is None or len(w0_shape) != 2 or w0_shape[1] % 4 != 0:
++            return None
++        s0_reader = get_reader(mapping[s0_key])
++        s0_shape, s0_dtype, _, _, _ = s0_reader.tensor_meta(s0_key)
++        if not s0_dtype.startswith("F8_E8M0"):
++            return None
++        bits = 8 if w0_dtype.startswith("F8_E4M3") else 4
++        rows, cols_bytes = w0_shape
++        width = cols_bytes * (8 // bits)
++        expected_scale_cols = width // 32
++        if len(s0_shape) != 2 or s0_shape[1] != expected_scale_cols:
++            return None
++        if bits == 8:
++            if s0_shape[0] * 32 < rows:
++                return None
++        elif s0_shape[0] != rows:
++            return None
++
++        # Pre-validate metadata and open all needed shard readers on the caller
++        # thread before worker dispatch so workers do zero lock/dict mutations.
++        plan = []
++        for expert in range(count):
++            w_key = f"{base}.{expert}.{projection}.weight"
++            eprefix = w_key.removesuffix(".weight")
++            if (eprefix + ".bias") in mapping or (eprefix + ".biases") in mapping:
++                return None
++            w_file = mapping[w_key]
++            w_reader = get_reader(w_file)
++            w_shape, w_dtype, _, w_off, _ = w_reader.tensor_meta(w_key)
++            if not (w_dtype.startswith("F8_E4M3") or w_dtype in ("I8", "U8")):
++                raise ValueError("Mixed expert formats within one projection")
++            bits_e = 8 if w_dtype.startswith("F8_E4M3") else 4
++            if bits_e != bits:
++                raise ValueError("Mixed expert formats within one projection")
++            if w_shape != w0_shape:
++                raise ValueError("Mixed expert shapes within one projection")
++            s_key = (
++                eprefix + ".scales"
++                if (eprefix + ".scales") in mapping
++                else (eprefix + ".scale" if (eprefix + ".scale") in mapping else None)
++            )
++            if s_key is None:
++                raise ValueError("Quantized weights require published E8M0 scales")
++            s_reader = get_reader(mapping[s_key])
++            s_shape, s_dtype, _, _, _ = s_reader.tensor_meta(s_key)
++            if not s_dtype.startswith("F8_E8M0"):
++                raise ValueError("Quantized weights require published E8M0 scales")
++            if len(s_shape) != 2 or s_shape[1] != expected_scale_cols:
++                raise ValueError("Unexpected block scale shape")
++            if bits == 8:
++                if s_shape[0] * 32 < rows:
++                    raise ValueError("Unexpected block scale shape")
++            elif s_shape[0] != rows:
++                raise ValueError("Unexpected block scale shape")
++            plan.append((w_file, w_off, expert, w_reader, w_key, s_reader, s_key, s_shape))
++
++        # Claim all weight and metadata keys identically to serial matrix().
++        for expert in range(count):
++            eprefix = f"{base}.{expert}.{projection}"
++            for field in ("weight", "scales", "biases", "scale"):
++                sibling = eprefix + "." + field
++                if sibling in mapping:
++                    consumed.add(sibling)
++
++        # Order reads by (shard, file_offset) for sequential NVMe access patterns.
++        plan.sort(key=lambda item: (item[0], item[1]))
++        stacked_w = _get_staging("w", (count, rows, cols_bytes // 4), np.dtype("<u4"))
++        stacked_w_bytes = stacked_w.view(np.uint8)
++        stacked_s = _get_staging("s", (count, rows, expected_scale_cols), np.uint8)
++
++        def load_chunk(chunk):
++            for _, _, expert, w_reader, w_key, s_reader, s_key, s_shape in chunk:
++                w_reader.read_into(w_key, stacked_w_bytes[expert])
++                if bits == 4:
++                    s_reader.read_into(s_key, stacked_s[expert])
++                    if np.any(stacked_s[expert] == 255):
++                        raise ValueError("NaN E8M0 scale")
++                else:
++                    raw_s = np.empty(s_shape, dtype=np.uint8)
++                    s_reader.read_into(s_key, raw_s)
++                    if np.any(raw_s == 255):
++                        raise ValueError("NaN E8M0 scale")
++                    stacked_s[expert] = np.repeat(raw_s, 32, axis=0)[:rows]
++
++        if pool is None or len(plan) <= 1:
++            load_chunk(plan)
++        else:
++            n_chunks = min(worker_count, len(plan))
++            chunk_size = (len(plan) + n_chunks - 1) // n_chunks
++            futures = [
++                pool.submit(load_chunk, plan[i : i + chunk_size])
++                for i in range(0, len(plan), chunk_size)
++            ]
++            for fut in futures:
++                fut.result()
++
++        prefix = mapped(f"{base}.{projection}")
++        src_w = mx.array(stacked_w)
++        gpu_w = _to_gpu_owned(src_w)
++        del src_w
++        src_s = mx.array(stacked_s)
++        gpu_s = _to_gpu_owned(src_s)
++        del src_s, stacked_w_bytes
++        tensors = {
++            prefix + ".weight": gpu_w,
++            prefix + ".scales": gpu_s,
++        }
++        return tensors, {prefix: {"bits": bits, "mode": f"mxfp{bits}"}}
++
++    def release_readers(*, verify=False):
++        try:
++            if verify:
++                for reader in list(readers.values()):
++                    reader.verify_unchanged()
++        finally:
++            for reader in list(readers.values()):
++                reader.close()
++            readers.clear()
+ 
+     for table in source_engram_tables(mapping, config).values():
+         consumed.add(table["weight_key"])
+@@ -243,6 +448,13 @@
+             consumed.add(table["scale_key"])
+         if table["bias_key"]:
+             consumed.add(table["bias_key"])
++
++    pool = (
++        ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="v41-load-io")
++        if worker_count > 1
++        else None
++    )
++    completed = False
+     try:
+         for key in mapping:
+             if key in consumed or (key.startswith("mtp.") and not preserve_mtp):
+@@ -256,22 +468,27 @@
+                 count = text_config["n_routed_experts"]
+                 if base.startswith("mtp."):
+                     count = text_config.get("dspark_n_routed_experts") or count
+-                values, spec = [], None
+-                for expert in range(count):
+-                    parts, current = matrix(f"{base}.{expert}.{projection}.weight")
+-                    if expert and current != spec:
+-                        raise ValueError("Mixed expert formats within one projection")
+-                    spec = current
+-                    values.append(parts)
+-                prefix = mapped(f"{base}.{projection}")
+-                tensors = {
+-                    prefix + "." + name: mx.stack([v[name] for v in values])
+-                    for name in values[0]
+-                }
+-                del values
+-                release_readers()
+-                yield tensors, {prefix: spec} if spec else {}
+-                del tensors
++                packed = _try_pack_mxfp_moe(base, projection, count, pool)
++                if packed is not None:
++                    tensors, specs = packed
++                    yield tensors, specs
++                    del tensors
++                else:
++                    values, spec = [], None
++                    for expert in range(count):
++                        parts, current = matrix(f"{base}.{expert}.{projection}.weight")
++                        if expert and current != spec:
++                            raise ValueError("Mixed expert formats within one projection")
++                        spec = current
++                        values.append(parts)
++                    prefix = mapped(f"{base}.{projection}")
++                    tensors = {
++                        prefix + "." + name: mx.stack([v[name] for v in values])
++                        for name in values[0]
++                    }
++                    del values
++                    yield tensors, {prefix: spec} if spec else {}
++                    del tensors
+             elif key.endswith(".weight"):
+                 force_dense = key.endswith(
+                     (
+@@ -285,16 +502,17 @@
+                 )
+                 values, spec = matrix(key, force_dense)
+                 prefix = mapped(key.removesuffix(".weight"))
+-                release_readers()
+                 yield (
+-                    {prefix + "." + name: value for name, value in values.items()},
++                    {
++                        prefix + "." + name: _to_gpu_owned(value)
++                        for name, value in values.items()
++                    },
+                     {prefix: spec} if spec else {},
+                 )
+                 del values
+             else:
+                 raw, dtype = read(key)
+                 value = decode_array(raw, dtype)
+-                release_readers()
+                 yield {mapped(key): value}, {}
+                 del value
+                 consumed.add(key)
+@@ -306,8 +524,12 @@
+         )
+         if leftover:
+             raise ValueError(f"Unconverted target tensors: {sorted(leftover)[:10]}")
++        completed = True
+     finally:
+-        release_readers()
++        moe_staging.clear()
++        if pool is not None:
++            pool.shutdown(wait=True, cancel_futures=True)
++        release_readers(verify=completed)
+ 
+ 
+ def convert(source, destination, *, preserve_mtp=False):
+--- a/omlx/patches/deepseek_v41/loading.py
++++ b/omlx/patches/deepseek_v41/loading.py
+@@ -4,6 +4,7 @@
+ import fcntl
+ import json
+ import logging
++import time
+ from contextlib import ExitStack, closing
+ from pathlib import Path
+ 
+@@ -20,6 +21,8 @@
+ from .storage import DiskEngramEmbedding, EngramPrefetch, TensorFile, decode_array
+ 
+ logger = logging.getLogger(__name__)
++_EVAL_BATCH_BYTES = 256 * 1024 * 1024
++_EVAL_LARGE_GROUP_BYTES = 64 * 1024 * 1024
+ 
+ 
+ def _load_shard(path):
+@@ -63,6 +66,7 @@
+     moe_expert_offload_resident_fraction=None,
+     ced_prefill=False,
+ ):
++    t_total0 = time.perf_counter()
+     path = Path(path)
+     if (path / "conversion.inprogress.json").exists():
+         raise ValueError("DeepSeek V4.1 checkpoint conversion is still in progress")
+@@ -112,10 +116,13 @@
+     memory_scope = ExitStack()
+     offload = None
+     try:
+-        if not engram_ssd_offload and config.engram_layer_ids:
+-            # Include packed Engram storage in the normal MLX residency budget
+-            # during loading, before BatchGenerator takes ownership.
++        if mx.default_device() != mx.cpu:
++            # Establish Metal wired residency during streaming weight load in
++            # both SSD-offload and host-RAM modes so 200+ GiB incompressible
++            # checkpoints evict clean file cache instead of triggering XNU VM
++            # compressor thrashing / SIGKILL.
+             memory_scope.enter_context(wired_limit(model))
++        t_engram0 = time.perf_counter()
+         engram_keys = set()
+         for module, spec in format_spec.get("engram_tables", {}).items():
+             for key_field, file_field in (
+@@ -150,6 +157,7 @@
+             # Keep the GPU submission boundaries in both modes. Resident tables
+             # are excluded by submit(), so RAM mode schedules no disk reads.
+             model.language_model._engram_prefetch = EngramPrefetch()
++        engram_setup_s = time.perf_counter() - t_engram0
+         expected_shapes = {
+             name: value.shape for name, value in tree_flatten(model.parameters())
+         }
+@@ -201,12 +209,13 @@
+                     if keys.intersection(engram_keys | offload_keys):
+                         # Shared shards must not pull SSD-offloaded tables onto
+                         # the GPU when loading their ordinary projections.
+-                        reader = TensorFile(path / filename)
++                        reader = TensorFile(path / filename, use_mmap=False)
+                         try:
+                             values = {
+                                 key: decode_array(*reader.read(key))
+                                 for key in normal_keys
+                             }
++                            reader.verify_unchanged()
+                         finally:
+                             reader.close()
+                     else:
+@@ -224,6 +233,10 @@
+ 
+         seen, replaced, all_quantized = set(), set(), {}
+         loaded_bytes = 0
++        pending_eval = []
++        pending_eval_bytes = 0
++        eval_s = 0.0
++        t_stream0 = time.perf_counter()
+         with closing(batches()) as stream:
+             for number, (values, quantized) in enumerate(stream):
+                 if seen.intersection(values):
+@@ -274,9 +287,26 @@
+                     ):
+                         raise ValueError(f"Unexpected target tensor shape: {key}")
+                 model.load_weights(list(values.items()), strict=False)
+-                mx.eval(values)
++                group_bytes = sum(value.nbytes for value in values.values())
++                if group_bytes >= _EVAL_LARGE_GROUP_BYTES:
++                    t_ev0 = time.perf_counter()
++                    if pending_eval:
++                        mx.eval(*pending_eval)
++                        pending_eval.clear()
++                        pending_eval_bytes = 0
++                    mx.eval(values)
++                    eval_s += time.perf_counter() - t_ev0
++                else:
++                    pending_eval.extend(values.values())
++                    pending_eval_bytes += group_bytes
++                    if pending_eval_bytes >= _EVAL_BATCH_BYTES:
++                        t_ev0 = time.perf_counter()
++                        mx.eval(*pending_eval)
++                        eval_s += time.perf_counter() - t_ev0
++                        pending_eval.clear()
++                        pending_eval_bytes = 0
+                 seen.update(values)
+-                loaded_bytes += sum(value.nbytes for value in values.values())
++                loaded_bytes += group_bytes
+                 if number % 25 == 0:
+                     logger.info(
+                         "DeepSeek V4.1 loaded %d tensor groups (%.1f GiB tensors, %.1f GiB active, %.1f GiB cached)",
+@@ -285,6 +315,14 @@
+                         mx.get_active_memory() / 1024**3,
+                         mx.get_cache_memory() / 1024**3,
+                     )
++        if pending_eval:
++            t_ev0 = time.perf_counter()
++            mx.eval(*pending_eval)
++            eval_s += time.perf_counter() - t_ev0
++            pending_eval.clear()
++            pending_eval_bytes = 0
++        mx.clear_cache()
++        stream_load_s = time.perf_counter() - t_stream0
+         expected = {name for name, _ in tree_flatten(model.parameters())}
+         if (
+             seen != expected
+@@ -305,6 +343,7 @@
+             raise ValueError(
+                 f"Incomplete V4.1 checkpoint; missing={sorted(expected-seen)[:8]}, extra={sorted(seen-expected)[:8]}"
+             )
++        t_tok0 = time.perf_counter()
+         tokenizer = PreTrainedTokenizerFast.from_pretrained(path)
+         from .tool_parser import parse_tool_call, tool_call_end, tool_call_start
+ 
+@@ -315,15 +354,33 @@
+         processor = Processor(tokenizer, model.config)
+         if model.config.engram_layer_ids:
+             model.language_model.set_tokenizer(tokenizer)
++        tokenizer_s = time.perf_counter() - t_tok0
+         # Load the backbone before reserving RAM for large Engram tables.
++        t_res0 = time.perf_counter()
+         if not engram_ssd_offload:
+             for layer in model.language_model.layers:
+                 if "engram" in layer and isinstance(
+                     layer.engram.embed, DiskEngramEmbedding
+                 ):
+                     layer.engram.embed.make_resident()
++        engram_resident_s = time.perf_counter() - t_res0
++        t_fev0 = time.perf_counter()
+         mx.eval(model.parameters())
++        final_eval_s = time.perf_counter() - t_fev0
+         model.eval()
++        object.__setattr__(
++            model,
++            "_ds41_load_timings",
++            {
++                "engram_setup_s": engram_setup_s,
++                "stream_load_s": stream_load_s,
++                "eval_s": eval_s,
++                "tokenizer_s": tokenizer_s,
++                "engram_resident_s": engram_resident_s,
++                "final_eval_s": final_eval_s,
++                "total_s": time.perf_counter() - t_total0,
++            },
++        )
+         return model, processor
+     except BaseException:
+         model.close()

@@ -1,0 +1,309 @@
+--- a/omlx/patches/deepseek_v41/kernels.py
++++ b/omlx/patches/deepseek_v41/kernels.py
+@@ -1039,6 +1039,64 @@
+     const uint u = as_type<uint>(x == 0.0f ? 0.0f : x);
+     return (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
+ }
++
++// Warp-aggregated histogram increment: when all live lanes in a simdgroup hit the
++// same bin (e.g. causally masked -INFINITY scores), collapses 32 atomics into 1.
++// Caller must invoke this in uniform simdgroup lockstep (loop over base += TPG).
++inline void v41_sel_count(threadgroup atomic_uint* bins, bool live, uint bin) {
++    const uint lo = simd_min(live ? bin : 0xFFFFFFFFu);
++    const uint hi = simd_max(live ? bin : 0u);
++    if (lo == hi) {
++        const uint all = simd_sum(live ? 1u : 0u);
++        if (simd_is_first() && all != 0u) {
++            atomic_fetch_add_explicit(bins + lo, all, memory_order_relaxed);
++        }
++    } else if (live) {
++        atomic_fetch_add_explicit(bins + bin, 1u, memory_order_relaxed);
++    }
++}
++
++// Pick the bin holding the `want`-th largest key across `nb` bins (nb in {1024, 2048})
++// for a 1024-thread group, returning uint2(bin, strictly_above_count).
++inline uint2 v41_sel_pick_2k(
++    threadgroup atomic_uint* bins,
++    uint nb,
++    uint want,
++    threadgroup uint* part,
++    threadgroup uint& found_bin,
++    threadgroup uint& found_above,
++    uint tid,
++    uint lane,
++    uint sg
++) {
++    const uint per = nb >> 10u; // 2 for 2048 bins, 1 for 1024 bins
++    uint local = 0u;
++    for (uint j = 0u; j < per; ++j) {
++        local += atomic_load_explicit(bins + (nb - 1u - (tid * per + j)), memory_order_relaxed);
++    }
++    const uint incl = simd_prefix_inclusive_sum(local);
++    if (lane == 31u) part[sg] = incl;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint before = incl - local;
++    for (uint q = 0u; q < sg; ++q) before += part[q];
++    if (before < want && before + local >= want) {
++        uint acc = before;
++        for (uint j = 0u; j < per; ++j) {
++            const uint bin = nb - 1u - (tid * per + j);
++            const uint c = atomic_load_explicit(bins + bin, memory_order_relaxed);
++            if (acc + c >= want) {
++                found_bin = bin;
++                found_above = acc;
++                break;
++            }
++            acc += c;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint2 res = uint2(found_bin, found_above);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    return res;
++}
+ """
+ 
+ # Exact top-k of each score row with two reads of the row:
+@@ -1244,10 +1302,12 @@
+         const uint shift = p == 0 ? 20u : p == 1 ? 8u : 0u, bits = p == 2 ? 8u : 12u, nb = 1u << bits;
+         for (uint b = tid; b < nb; b += TPG) atomic_store_explicit(hist + b, 0u, memory_order_relaxed);
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+-        for (uint i = tid; i < n; i += TPG) {
+-            const uint key = v41_score_key(s[i]);
+-            if (p == 0 || (key >> (shift + bits)) == prefix)
+-                atomic_fetch_add_explicit(hist + ((key >> shift) & (nb - 1u)), 1u, memory_order_relaxed);
++        for (uint base = 0u; base < n; base += TPG) {
++            const uint i = base + tid;
++            const bool valid = i < n;
++            const uint key = valid ? v41_score_key(s[i]) : 0u;
++            const bool live = valid && (p == 0u || (key >> (shift + bits)) == prefix);
++            v41_sel_count(hist, live, (key >> shift) & (nb - 1u));
+         }
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+         // Thread t owns bins counted down from the top: nb - 1 - (t * per) - j.
+@@ -1303,6 +1363,175 @@
+ """
+ 
+ 
++# W3-2 (Overlay #39): 0-ULP 2-pass Chunk-Upper-Bound Top-512 (`n > 16384`, `1 <= K <= 512`).
++# Pass 1 computes 32-key simd_max upper bounds across all GPU cores (1/32 size of scores).
++# Pass 2 finds the K-th largest chunk bound `thr`, gathers only keys >= thr from chunks with
++# bound >= thr via simd_ballot/ctz into TGSM (<=2048), and selects exact top-K in ascending
++# index order (seamlessly falling back to full-row radix select if >2048 keys tie at `thr`).
++# Measured M3 Ultra crossover: <=64K scores stay SLC/L2-hot where single-kernel
++# _INDEX_SELECT (with warp-aggregated v41_sel_count) avoids a 2nd launch barrier;
++# above 64K (128K..1M) 2-pass chunk-upper-bound selection delivers 1.14-1.48x speedup.
++_INDEX_SELECT_BOUNDS_LONG = 65536
++
++_INDEX_SELECT_BOUNDS = r"""
++    const uint n = meta[0], chunks = meta[1];
++    const uint c = threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup;
++    const uint row = threadgroup_position_in_grid.y;
++    const uint lane = thread_index_in_simdgroup;
++    if (c >= chunks) return;
++    const uint i = c * 32u + lane;
++    const uint key = (i < n) ? v41_score_key(scores[size_t(row) * n + i]) : 0u;
++    const uint top = simd_max(key);
++    if (lane == 0u) bounds[size_t(row) * chunks + c] = top;
++"""
++
++_INDEX_SELECT_BOUNDED = r"""
++    constexpr uint TPG = 1024u, BINS = 2048u, CAP = 2048u;
++    const uint tid = thread_index_in_threadgroup;
++    const uint lane = thread_index_in_simdgroup;
++    const uint sg = simdgroup_index_in_threadgroup;
++    const uint row = threadgroup_position_in_grid.x;
++    const uint n = meta[0], K = meta[1], chunks = meta[2];
++    const uint k = min(K, n);
++    const auto s = scores + size_t(row) * n;
++    const auto b = bounds + size_t(row) * chunks;
++    device int* out = ids + size_t(row) * K;
++
++    threadgroup atomic_uint hist[BINS];
++    threadgroup uint ci[CAP];
++    threadgroup uint part[64], pg[32], pe[32];
++    threadgroup uint found_bin, found_above;
++
++    // Step 1: Find K-th largest chunk upper bound `thr` over bounds[0..chunks).
++    uint thr = 0u, b_above = 0u;
++    for (uint p = 0u; p < 3u; ++p) {
++        const uint shift = (p == 0u) ? 21u : ((p == 1u) ? 10u : 0u);
++        const uint bits = (p == 2u) ? 10u : 11u;
++        const uint nb = 1u << bits;
++        const uint mask = nb - 1u;
++        for (uint bi = tid; bi < nb; bi += TPG) atomic_store_explicit(hist + bi, 0u, memory_order_relaxed);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint base = 0u; base < chunks; base += TPG) {
++            const uint c = base + tid;
++            const bool valid = c < chunks;
++            const uint key = valid ? b[c] : 0u;
++            const bool live = valid && (p == 0u || (key >> (shift + bits)) == thr);
++            v41_sel_count(hist, live, (key >> shift) & mask);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        const uint2 r = v41_sel_pick_2k(hist, nb, k - b_above, part, found_bin, found_above, tid, lane, sg);
++        thr = (thr << bits) | r.x;
++        b_above += r.y;
++    }
++
++    // Step 2: Gather candidate indices in strictly ascending index order via simd_ballot + ctz.
++    uint run = 0u;
++    for (uint base = 0u; base < chunks && run <= CAP; base += TPG) {
++        const uint c0 = base + 32u * sg;
++        const uint mine = c0 + lane;
++        const uint hit = uint(static_cast<simd_vote::vote_t>(simd_ballot(mine < chunks && b[mine] >= thr)));
++        uint count = 0u;
++        for (uint v = hit; v != 0u; v &= v - 1u) {
++            const uint i = (c0 + ctz(v)) * 32u + lane;
++            const bool take = (i < n) && (v41_score_key(s[i]) >= thr);
++            count += simd_sum(take ? 1u : 0u);
++        }
++        threadgroup uint* pbuf = part + 32u * ((base >> 10u) & 1u);
++        if (lane == 0u) pbuf[sg] = count;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        uint at = run, total = 0u;
++        for (uint q = 0u; q < 32u; ++q) {
++            at += (q < sg) ? pbuf[q] : 0u;
++            total += pbuf[q];
++        }
++        for (uint v = hit; v != 0u; v &= v - 1u) {
++            const uint i = (c0 + ctz(v)) * 32u + lane;
++            const bool take = (i < n) && (v41_score_key(s[i]) >= thr);
++            const uint to = at + simd_prefix_exclusive_sum(take ? 1u : 0u);
++            if (take && to < CAP) ci[to] = i;
++            at += simd_sum(take ? 1u : 0u);
++        }
++        run += total;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    // Step 3: Exact 3-pass radix select on TGSM candidates `ci[0..run)` (or full row if run > CAP).
++    const bool use_cand = (run <= CAP);
++    const uint m = use_cand ? run : n;
++    uint prefix = 0u, above = 0u;
++    for (uint p = 0u; p < 3u; ++p) {
++        const uint shift = (p == 0u) ? 21u : ((p == 1u) ? 10u : 0u);
++        const uint bits = (p == 2u) ? 10u : 11u;
++        const uint nb = 1u << bits;
++        const uint mask = nb - 1u;
++        for (uint bi = tid; bi < nb; bi += TPG) atomic_store_explicit(hist + bi, 0u, memory_order_relaxed);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (uint base = 0u; base < m; base += TPG) {
++            const uint j = base + tid;
++            const bool valid = j < m;
++            const uint idx = valid ? (use_cand ? ci[j] : j) : 0u;
++            const uint key = valid ? v41_score_key(s[idx]) : 0u;
++            const bool live = valid && (p == 0u || (key >> (shift + bits)) == prefix);
++            v41_sel_count(hist, live, (key >> shift) & mask);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        const uint2 r = v41_sel_pick_2k(hist, nb, k - above, part, found_bin, found_above, tid, lane, sg);
++        prefix = (prefix << bits) | r.x;
++        above += r.y;
++    }
++
++    // Step 4: Write -1 lead padding for selected -INFINITY scores, then ascending winners.
++    const uint kinf = v41_score_key(-INFINITY);
++    const uint ties = (prefix == kinf) ? 0u : (k - above);
++    const uint lead = (K - k) + ((prefix == kinf) ? (k - above) : 0u);
++    const uint first = uint((ulong(m) * tid) / TPG);
++    const uint last = uint((ulong(m) * (tid + 1u)) / TPG);
++    uint ng = 0u, ne = 0u;
++    for (uint j = first; j < last; ++j) {
++        const uint idx = use_cand ? ci[j] : j;
++        const uint key = v41_score_key(s[idx]);
++        ng += (key > prefix);
++        ne += (key == prefix);
++    }
++    const uint ig = simd_prefix_inclusive_sum(ng), ie = simd_prefix_inclusive_sum(ne);
++    if (lane == 31u) { pg[sg] = ig; pe[sg] = ie; }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint gb = ig - ng, eb = ie - ne;
++    for (uint q = 0u; q < sg; ++q) { gb += pg[q]; eb += pe[q]; }
++    for (uint i = tid; i < lead; i += TPG) out[i] = -1;
++    uint o = lead + gb + min(eb, ties), r = eb;
++    for (uint j = first; j < last; ++j) {
++        const uint idx = use_cand ? ci[j] : j;
++        const uint key = v41_score_key(s[idx]);
++        const bool take = (key > prefix) || (key == prefix && r < ties);
++        r += (key == prefix);
++        if (take) out[o++] = CAND ? cand[size_t(row) * n + idx] : int(idx);
++    }
++"""
++
++
++@cache
++def _index_select_bounds_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_index_select_bounds",
++        input_names=["scores", "meta"],
++        output_names=["bounds"],
++        source=_INDEX_SELECT_BOUNDS,
++        header=_RADIX_HEADER,
++    )
++
++
++@cache
++def _index_select_bounded_kernel():
++    return mx.fast.metal_kernel(
++        name="deepseek_v41_index_select_bounded",
++        input_names=["scores", "bounds", "cand", "meta"],
++        output_names=["ids"],
++        source=_INDEX_SELECT_BOUNDED,
++        header=_RADIX_HEADER,
++    )
++
++
+ @cache
+ def _index_select_kernel():
+     return mx.fast.metal_kernel(
+@@ -1321,10 +1550,29 @@
+     rows, n = scores.shape[1], scores.shape[2]
+     if not min(n, count):
+         return mx.full((1, rows, count), -1, mx.int32)
++    scores_f32 = scores.astype(mx.float32)
++    cand_arg = mx.zeros((8,), mx.int32) if candidates is None else candidates.astype(mx.int32)
++    if n > _INDEX_SELECT_BOUNDS_LONG and 1 <= count <= 512 and mx.default_device() == mx.gpu:
++        chunks = (n + 31) // 32
++        (bounds,) = _index_select_bounds_kernel()(
++            inputs=[scores_f32, mx.array([n, chunks, 0, 0, 0, 0, 0, 0], mx.uint32)],
++            grid=(((chunks + 3) // 4) * 128, rows, 1),
++            threadgroup=(128, 1, 1),
++            output_shapes=[(1, rows, chunks)],
++            output_dtypes=[mx.uint32],
++        )
++        return _index_select_bounded_kernel()(
++            inputs=[scores_f32, bounds, cand_arg, mx.array([n, count, chunks, 0, 0, 0, 0, 0], mx.uint32)],
++            template=[("CAND", candidates is not None)],
++            grid=(1024 * rows, 1, 1),
++            threadgroup=(1024, 1, 1),
++            output_shapes=[(1, rows, count)],
++            output_dtypes=[mx.int32],
++        )[0]
+     return _index_select_kernel()(
+         inputs=[
+-            scores.astype(mx.float32),
+-            mx.zeros((8,), mx.int32) if candidates is None else candidates.astype(mx.int32),
++            scores_f32,
++            cand_arg,
+             mx.array([n, count, 0, 0, 0, 0, 0, 0], mx.uint32),
+         ],
+         template=[("CAND", candidates is not None)],
+@@ -1351,10 +1599,12 @@
+         const uint shift = p == 0 ? 20u : p == 1 ? 8u : 0u, bits = p == 2 ? 8u : 12u, nb = 1u << bits;
+         for (uint b = tid; b < nb; b += TPG) atomic_store_explicit(hist + b, 0u, memory_order_relaxed);
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+-        for (uint i = tid; i < n; i += TPG) {
+-            const uint key = v41_score_key(s[i]);
+-            if (p == 0 || (key >> (shift + bits)) == prefix)
+-                atomic_fetch_add_explicit(hist + ((key >> shift) & (nb - 1u)), 1u, memory_order_relaxed);
++        for (uint base = 0u; base < n; base += TPG) {
++            const uint i = base + tid;
++            const bool valid = i < n;
++            const uint key = valid ? v41_score_key(s[i]) : 0u;
++            const bool live = valid && (p == 0u || (key >> (shift + bits)) == prefix);
++            v41_sel_count(hist, live, (key >> shift) & (nb - 1u));
+         }
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+         const uint per = nb / TPG > 0 ? nb / TPG : 1u;

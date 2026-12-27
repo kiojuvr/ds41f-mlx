@@ -1,0 +1,18 @@
+{
+  "schema": "ds41f.mtp-overlay.v1",
+  "label": "engram-stage3a-lut-cache",
+  "base": "skip-bound-gumbel",
+  "scope": "W3-1 Stage 3a strictly SSD-backed Engram acceleration (no Stage 3b full-table RAM pinning, zero SSD writes): (1) 65,536-entry (e8m0, e4m3) -> uint16(bf16) L1/L2-hot CPU LUT matching MLX from_fp8+exp2+bf16 bit-for-bit across all 65,280 valid pairs; (2) bounded direct-mapped packed-FP8 hot-row RAM cache (default 262,144 slots ~= 68 MiB/layer) with sorted <=64-row coalesced parallel os.pread and 65K LUT scoped to decode batches (rows <= ENGRAM_LUT_MAX_ROWS=48), while large prefill batches (>48 rows) remain on the C-vectorized mmap view[rows] + _seen_pages path; (3) two-tier EngramPrefetch raising PREFETCH_BYTES to 64 MiB and adding cancellable background preissue_warm() while keeping _pending invariant intact.",
+  "patch_sha256": "7dca95c716e5d8be77d56b2fb31ab3db42e4293dc5a955d2bb3d9a2379ddcafd",
+  "files": {
+    "omlx/patches/deepseek_v41/storage.py": {
+      "before": "6fbc67b3b6ac4207108845e010d3f4d562b70c04028f0e861f01b2e5f6950955",
+      "after": "08d2ffd7261288c7b000f2c4cf3a3a3fcbfa3b52e8375c268bc5d84e59566ede"
+    }
+  },
+  "retained": [
+    "Strictly Stage 3a SSD-backed contract (preserves docs/engram.md; zero Stage 3b Layer-1 full RAM pinning)",
+    "0-bit identical BF16 output vs Overlay #37 across all 65,280 (e8m0<255, e4m3) pairs and same-batch hash collisions",
+    "Zero SSD writes; NaN E8M0 scale (255) and out-of-bounds indices remain fail-closed"
+  ]
+}

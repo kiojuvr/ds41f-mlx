@@ -118,17 +118,44 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
         # Experiment controller only, never read from a request.
         self.delivery_delay_s = 0.0
         self.progress = None
+        self.load_timings: dict[str, float] | None = None
 
     def load(self):
         if self._model is not None:
             return
+        t_total0 = perf_counter()
         import omlx.scheduler  # install ordinary native patches
         from omlx.patches.deepseek_v41.loading import load
         from omlx.patches.mlx_lm_mtp import batch_generator, cache_rollback
+        t_patch0 = perf_counter()
         assert batch_generator.apply() and cache_rollback.apply()
+        patch_apply_s = perf_counter() - t_patch0
+        t_load0 = perf_counter()
         self._model, self._execution_tokenizer = load(self.checkpoint, preserve_mtp=True, engram_ssd_offload=True)
-        self._model.language_model.configure_mtp(True, 5)
+        omlx_load_s = perf_counter() - t_load0
+        t_cfg0 = perf_counter()
+        from ds41f_mlx.runtime.mtp_lifecycle import configure_mtp_production_defaults
+        configure_mtp_production_defaults(self._model.language_model)
+        configure_mtp_s = perf_counter() - t_cfg0
         self._model.language_model._p7_enable_overlap = True
+        total_load_s = perf_counter() - t_total0
+        timings: dict[str, float] = {
+            'patch_apply_s': patch_apply_s,
+            'omlx_load_s': omlx_load_s,
+            'configure_mtp_s': configure_mtp_s,
+            'total_load_s': total_load_s,
+        }
+        sub_timings = getattr(self._model, '_ds41_load_timings', None)
+        if isinstance(sub_timings, dict):
+            for key, value in sub_timings.items():
+                if isinstance(value, (int, float)):
+                    timings[f'omlx_{key}'] = float(value)
+        self.load_timings = timings
+        import logging
+        logging.getLogger('ds41f.operator.startup').info(
+            'MTP load breakdown: total=%.3fs patch=%.3fs omlx_load=%.3fs configure_mtp=%.3fs',
+            total_load_s, patch_apply_s, omlx_load_s, configure_mtp_s,
+        )
 
     async def infer(self, request):
         raise ValueError('internal MTP qualification requires singleton stateful Chat Completions')
