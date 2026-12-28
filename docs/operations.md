@@ -143,7 +143,15 @@ both `C = 0` misses and whole-image-safe `C > 0` partial hits, while Chat
 Completions and Production Sessions still require complete paired coverage for
 historical images; `/health` and `/v1/models` publish `max_request_patches: null`,
 `patch_workload_validation: "chunked_per_segment"`, and
-`vision_embedding_mode: "chunked"`. The earlier Flash-1017 Production promotions
+`vision_embedding_mode: "chunked"`. This Runtime-only Python update (source
+`1b4f2a0`, wheel SHA-256 `e4cc1135…`, six changed Python modules plus
+`provenance.source_commit`) is installed in `/Volumes/SDXC-512/ds41f-1214` with
+`ds41f inspect --profile mtp-serving-v1` PASS and the **unchanged**
+`4415b1f1ba6327ddbca7573550c596ea072b22a38b54e5204f16c7e231723dab` execution
+identity (oMLX 40 overlays, MLX, Recipe 0.2.0, native GLM, and Flash-1214
+checkpoint untouched); the verified Runtime-only rollback archive is retained at
+`/Volumes/SDXC-512/ds41f-1214-chunked-vision-rollback-20261228T164200Z/previous-runtime-ds41f.tar.gz`
+(SHA-256 `8d6ab873…`). The earlier Flash-1017 Production promotions
 recorded above removed source pixels while keeping the eager 36,864 guard; see
 the [chunked-embedding residency report](../artifacts/chunked-embedding-residency/report.md)
 for the real-model Flash-1017 measurement. The independent
