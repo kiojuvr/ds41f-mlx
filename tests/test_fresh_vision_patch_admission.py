@@ -172,8 +172,10 @@ def sse_events(text):
     return events
 
 
-def test_incident_messages_refusal_is_actionable_4xx_with_bounded_evidence(http, images):
-    """The reproduced incident: independent Messages, no restoration, patch budget."""
+def test_incident_messages_refusal_is_actionable_4xx_with_bounded_evidence(http, images, monkeypatch):
+    """Aggregate-patch profiles still deliver actionable 4xx refusals with bounded evidence."""
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     client, backend, scheduler, projection = http
     body = messages_body(images)
     response = client.post('/v1/messages', json=body)
@@ -246,7 +248,9 @@ def test_chat_completions_without_restoration_is_a_coverage_refusal(http, images
     assert record['capacity']['restored_frontier'] is None
 
 
-def test_streaming_messages_emits_error_event_instead_of_silent_close(http, images):
+def test_streaming_messages_emits_error_event_instead_of_silent_close(http, images, monkeypatch):
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     client, _, _, projection = http
     response = client.post('/v1/messages', json=messages_body(images, stream=True))
     assert response.status_code == 200 and response.headers['content-type'].startswith('text/event-stream')
@@ -452,7 +456,7 @@ def test_coverage_refusal_classifies_the_admission_stage(monkeypatch):
     authority.clear()
 
 
-def test_capability_metadata_publishes_the_fresh_workload_budget(tmp_path):
+def test_capability_metadata_publishes_the_fresh_workload_budget(tmp_path, monkeypatch):
     from ds41f_mlx.serving.capacity import vision_capacity
     (tmp_path/'config.json').write_text(json.dumps({'max_position_embeddings': 2_097_152,
         'vision_config': {'model_type': 'deepseek_v41_vision', 'num_hidden_layers': 32,
@@ -461,5 +465,59 @@ def test_capability_metadata_publishes_the_fresh_workload_budget(tmp_path):
                           'rope_theta': 10000, 'downsample_ratio': 3,
                           'max_image_tokens': 1024}}))
     capability = vision_capacity(tmp_path)
-    assert capability['fresh_workload_budget']['patches'] == mm.MAX_REQUEST_PATCHES
+    assert capability['fresh_workload_budget'] == {'patches': None, 'pixels': None}
+    assert capability['max_request_patches'] is None
+    assert capability['vision_embedding_mode'] == 'chunked'
     assert capability['historical_images_require_paired_cache'] is True
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
+    legacy = vision_capacity(tmp_path)
+    assert legacy['fresh_workload_budget']['patches'] == mm.MAX_REQUEST_PATCHES
+    assert legacy['max_request_patches'] == mm.MAX_REQUEST_PATCHES
+    assert legacy['vision_embedding_mode'] == 'eager'
+
+
+def test_admitted_chunked_profile_executes_cold_and_partial_high_patch_messages(monkeypatch):
+    """On Flash-1017/1214 (chunked Vision), cold and partial >36,864-patch Messages succeed."""
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-1017-pre-woa-fp8-v1')
+    # Case 1: Cold miss with 12 large images (57,408 patches > 36,864).
+    inp = history(count=12)
+    assert sum(s.grid[0] * s.grid[1] for s in inp.spans) == 12 * PATCHES > mm.MAX_REQUEST_PATCHES
+    authority = pc.PairedCheckpointAuthority('identity', MX)
+    scheduler, request = scheduler_request(inp, authority)
+    request.prepared.protocol = 'messages'
+    request.required_image_frontier = inp.spans[-2].start + inp.spans[-2].length
+    starts, errors = [], []
+    def start(rec, prepared, tokenizer, trace, **kwargs):
+        starts.append(len(rec.canonical))
+        scheduler.batch_generator = object()
+        rec.owner = NS(uid=17, _bg=scheduler.batch_generator)
+    scheduler.backend = NS(_start=start, request_max_tokens=lambda p: 16)
+    scheduler._retire = lambda req, *, error: errors.append(error)
+    scheduled, _ = scheduler._schedule_waiting()
+    assert scheduled == [request] and starts == [0] and not errors
+    assert request.cached_tokens == 0 and not inp._sources
+
+    # Case 2: Partial hit covering 6 of 11 historical images (C < required_image_frontier).
+    inp2 = history(count=12)
+    partial_C = inp2.spans[6].start
+    saved = authority.capture(*pair(partial_C)[:2], inp2.token_ids[:partial_C], inp2.identities())
+    authority.publish(saved)
+    scheduler2, request2 = scheduler_request(inp2, authority)
+    request2.prepared.protocol = 'messages'
+    request2.required_image_frontier = inp2.spans[-2].start + inp2.spans[-2].length
+    assert partial_C < request2.required_image_frontier
+    starts2, errors2 = [], []
+    def start2(rec, prepared, tokenizer, trace, **kwargs):
+        starts2.append(len(rec.canonical))
+        scheduler2.batch_generator = object()
+        rec.owner = NS(uid=18, _bg=scheduler2.batch_generator)
+    scheduler2.backend = NS(_start=start2, request_max_tokens=lambda p: 16)
+    scheduler2._retire = lambda req, *, error: errors2.append(error)
+    scheduled2, _ = scheduler2._schedule_waiting()
+    assert scheduled2 == [request2] and starts2 == [partial_C] and not errors2
+    assert request2.cached_tokens == partial_C
+    assert request2.trace['cache_outcome'] == 'restored'
+    assert not inp2._sources
+    authority.clear()

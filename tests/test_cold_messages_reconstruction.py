@@ -63,11 +63,10 @@ def publish(scheduler, prepared, C, images=None):
 
 @pytest.mark.parametrize('fault', ['none', 'missing', 'modified', 'patch', 'pixel', 'pair', 'lease'])
 def test_qualification_miss_admission(monkeypatch, fault):
-    if fault == 'pixel':
-        # Aggregate fresh-pixel admission belongs to the profiles that retain
-        # it; the installed production closure admits flash-1017 and validates
-        # pixels per image. Pin the profile this fault exercises instead of
-        # inheriting the host's installed manifest.
+    if fault in ('pixel', 'patch'):
+        # Aggregate fresh-pixel/patch admission belongs to the profiles that
+        # retain it; the installed production closure admits flash-1017/1214
+        # with sequential per-image pixels and chunked per-segment patches.
         monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
                             lambda: 'flash-original-woa-v1')
     prepared, tokenizer, data, _ = prepare_fixture()
@@ -160,8 +159,20 @@ def test_genuine_pair_selection(case):
 
 
 @pytest.mark.parametrize('case', ['discount_miss', 'discount_short_pair', 'retained_missing', 'cancel'])
-def test_external_guard_and_premutation_retirement(case):
+def test_external_guard_and_premutation_retirement(case, monkeypatch):
     from omlx.request import Request, SamplingParams
+    from ds41f_mlx.mtp_identity import ImageCapability
+    if case in ('discount_miss', 'discount_short_pair'):
+        # Exercise the aggregate-patch discount refusal contract on a profile
+        # that retains a cumulative patch ceiling.
+        monkeypatch.setattr(
+            'ds41f_mlx.mtp_identity.image_capability',
+            lambda profile=None: ImageCapability(
+                sequential_pixels=True,
+                historical_patch_discount=True,
+                sequential_patches=False,
+            ),
+        )
     prepared, _, _, _ = prepare_fixture()
     scheduler = idle_scheduler()
     mm = prepared.multimodal

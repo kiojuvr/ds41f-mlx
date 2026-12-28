@@ -45,13 +45,17 @@ def test_twentieth_occurrence_validates_sequentially_without_retaining_pixels(in
     assert not any(r() is not None for r in refs)
     assert sum(s.source_pixels for s in inp.spans) == 16955588
     assert all(isinstance(v, bytes) for v in inp._sources.values())
+    # Sequential pixel/patch profile admits cold validation; non-sequential still rejects.
+    inp.validate_workload(0)
+    from dataclasses import replace
     with pytest.raises(ValueError, match='patch budget'):
-        inp.validate_workload(0)  # historical flags did not grant an executable hit
+        replace(inp, sequential_patch_validation=False).validate_workload(0)
     inp.release_sources()
 
 
 @pytest.mark.parametrize('case', ['hit', 'miss', 'projection', 'identity'])
 def test_twenty_images_use_actual_pair_or_fail_before_native(incident_images, monkeypatch, case):
+    import mlx.core as mx
     inp = history(incident_images)
     C = len(inp.token_ids)-2
     authority = pc.PairedCheckpointAuthority('identity', MX)
@@ -69,24 +73,31 @@ def test_twenty_images_use_actual_pair_or_fail_before_native(incident_images, mo
     request.required_image_frontier = inp.spans[-1].start+inp.spans[-1].length
     if case == 'projection':
         request.prompt_token_ids[0] += 1
-    starts, errors = [], []
+    starts, encoded, errors = [], [], []
     def start(rec, *args, **kwargs):
         starts.append(len(rec.canonical))
-        assert tuple(rec.canonical) == saved.tokens  # never a fabricated shorter prefix
-        result = inp.encode_new(NS(config=inp._config), len(rec.canonical),
-            span_encoder=lambda *a: pytest.fail('covered image re-encoded'))
-        assert result.rows == ()
+        if case == 'hit':
+            assert tuple(rec.canonical) == saved.tokens  # never a fabricated shorter prefix
+            result = inp.encode_new(NS(config=inp._config), len(rec.canonical),
+                span_encoder=lambda *a: pytest.fail('covered image re-encoded'))
+            assert result.rows == ()
+        else:
+            assert rec.canonical == []  # genuine miss, never a fabricated pair
+            result = inp.encode_new(NS(config=inp._config), 0,
+                span_encoder=lambda pixels, h, w, kinds: (encoded.append((h, w)), mx.zeros((len(kinds), 4)))[1])
+            assert len(result.rows) == 20
         scheduler.batch_generator = object()
         rec.owner = NS(uid=17, _bg=scheduler.batch_generator)
     scheduler.backend = NS(_start=start, request_max_tokens=lambda p: 16)
     scheduler._retire = lambda req, *, error: errors.append(error)
     scheduler._schedule_waiting()
     if case == 'hit':
-        assert starts == [C] and not errors
+        assert starts == [C] and not encoded and not errors
         assert request.trace['historical_patch_discount']
     else:
-        assert not starts and len(errors) == 1 and not request.native_started
-        assert 'budget' in str(errors[0])
+        # On admitted chunked Vision, independent Messages reconstructs all 20
+        # current images from C=0 instead of bricking the conversation.
+        assert starts == [0] and len(encoded) == 20 and not errors
     assert not inp._sources
     authority.clear()
 

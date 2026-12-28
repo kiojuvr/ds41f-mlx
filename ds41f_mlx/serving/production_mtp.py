@@ -132,13 +132,21 @@ class ProductionScheduler(Scheduler):
                         trace['failure_stage'] = 'admission'
                         from .paired_checkpoint import pair_bytes, projected_pair_bytes
                         from ds41f_mlx.mtp_identity import image_capability
-                        if not image_capability().historical_patch_discount:
+                        cap = image_capability()
+                        if not cap.historical_patch_discount:
                             raise ValueError('aggregate image patch budget exceeded (unqualified numerical profile)')
                         C = len(checkpoint.tokens)
                         trace['candidate_frontier'] = C
                         trace['failure_stage'] = 'historical_image_coverage'
                         mm.validate_prefix(C, list(checkpoint.images))
-                        if C < request.required_image_frontier:
+                        reconstruct_messages = (
+                            request.prepared.protocol == 'messages'
+                            and logical is None
+                            and rec.owner is None
+                            and mm.sequential_patch_validation
+                            and cap.sequential_patches
+                        )
+                        if C < request.required_image_frontier and not reconstruct_messages:
                             raise self._coverage_rejection(mm,
                                 'historical image pair unavailable; image replay/re-encode forbidden', C, request)
                         trace['failure_stage'] = 'fresh_vision_workload'
@@ -150,7 +158,9 @@ class ProductionScheduler(Scheduler):
                         # not only the canonical output reservation.
                         end = len(request.prompt_token_ids) + self.backend.request_max_tokens(request.prepared) + 5
                         roots = sum(pair_bytes(c) for c in self.checkpoints._payloads.values())
-                        projected = projected_pair_bytes(checkpoint, end)
+                        projected = (pair_bytes(checkpoint)
+                                     if reconstruct_messages and C < 128
+                                     else projected_pair_bytes(checkpoint, end))
                         stats = self.checkpoints.paged.get_stats()
                         # Logical nbytes are not allocator reservations or process
                         # footprint. Keep the layout validator, not the obsolete
@@ -639,6 +649,10 @@ class ProductionScheduler(Scheduler):
 
 
 class ProductionMTPBackend(InternalMTPQualificationBackend):
+    # Chunked per-segment Vision embeddings bound live embedding residency to
+    # O(1 P6 segment) regardless of total image count and reduce cold footprint.
+    vision_embedding_mode = 'chunked'
+
     def __init__(
         self,
         *,

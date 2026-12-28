@@ -128,14 +128,25 @@ and are not production launch instructions.
 
 Ordinary image admission distinguishes Harness's 600 request occurrences from
 fresh Vision work. Every image is still fully validated and charged against the
-unchanged source-byte and per-image pixel guards; Production's patch budget
-charges actual fresh work at the verified paired frontier. The promoted delivery
-removes only ordinary Flash-1017's aggregate source-pixel rejection, retaining
-sequential per-image bounds and the fresh-patch guard. This
-[scoped correction](../artifacts/fresh-vision-soft-caps/report.md) is now installed
-in Flash-1017 Production. Flash-1017 can omit genuinely paired-cached
-historical patches from the fresh-work charge only with complete compatible
-paired coverage and supported physical layouts. The independent
+unchanged source-byte and per-image pixel guards. Current source defaults
+ordinary `ProductionMTPBackend` to **chunked per-segment Vision embeddings**
+(`vision_embedding_mode = 'chunked'`, releasing consumed embedding rows after
+each sealed P6 segment) with an expanded **128-entry / 1 GiB**
+`VisionFeatureCache`, and removes ordinary Flash-1017/1214's cumulative
+36,864 fresh-patch rejection alongside the earlier
+[scoped source-pixel correction](../artifacts/fresh-vision-soft-caps/report.md)
+(retaining both aggregate limits on original Flash `flash-original-woa-v1` and
+retaining per-image, 64 MiB encoded-byte, 600-occurrence, 32 MiB body, and
+context-envelope bounds everywhere). On sequential-patch profiles, independent
+Messages requests above 36,864 patches reconstruct uncovered images cleanly on
+both `C = 0` misses and whole-image-safe `C > 0` partial hits, while Chat
+Completions and Production Sessions still require complete paired coverage for
+historical images; `/health` and `/v1/models` publish `max_request_patches: null`,
+`patch_workload_validation: "chunked_per_segment"`, and
+`vision_embedding_mode: "chunked"`. The earlier Flash-1017 Production promotions
+recorded above removed source pixels while keeping the eager 36,864 guard; see
+the [chunked-embedding residency report](../artifacts/chunked-embedding-residency/report.md)
+for the real-model Flash-1017 measurement. The independent
 [paired-byte bugfix](../artifacts/paired-byte-qualification/report.md) removes the
 old 12 MiB projected-pair / 192 MiB retained-root qualification ceilings.
 Logical-byte diagnostics are not MLX allocations or process footprint; snapshots

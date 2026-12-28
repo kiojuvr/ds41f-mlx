@@ -49,10 +49,20 @@ def test_larger_valid_paired_history(monkeypatch, case):
 
 
 def test_600_count_fresh_work_and_hash_compatibility(monkeypatch):
+    from dataclasses import replace
     monkeypatch.setattr(processing, 'image_patch_array', forbidden)
     src = source(size=(1, 1))
-    with pytest.raises(ValueError, match='patch budget'):
-        prepare([src] * 600, ordinary=True)
+    # On admitted Flash-1017/1214 (chunked Vision), 600 fresh small occurrences
+    # are admitted without a cumulative patch cap; 601 still hits the occurrence cap.
+    six_hundred = prepare([src] * 600, ordinary=True)
+    assert len(six_hundred.spans) == 600
+    six_hundred.validate_workload(0)
+    six_hundred.release_sources()
+    with monkeypatch.context() as legacy:
+        legacy.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                       lambda: 'flash-original-woa-v1')
+        with pytest.raises(ValueError, match='patch budget'):
+            prepare([src] * 600, ordinary=True)
     inp = prepare([src] * 24, ordinary=True)
     inp.validate_workload(inp.spans[-1].start)
     inp.validate_prefix(inp.spans[-1].start, inp.identities()[:-1])
@@ -64,9 +74,10 @@ def test_600_count_fresh_work_and_hash_compatibility(monkeypatch):
     assert ranges[0][1][0] is ranges[-1][1][0]
     with pytest.raises(ValueError, match='occurrence'):
         prepare([src] * 601, ordinary=True)
-    # Lower the fresh budget to exercise rejection before native execution.
-    # Production all-history guards are NOT raised for these tests.
+    # Lower the fresh budget on a non-sequential input to exercise rejection
+    # before native execution. Production all-history guards are NOT weakened.
     monkeypatch.setattr(mm, 'MAX_REQUEST_PATCHES', 1)
+    inp = replace(inp, sequential_patch_validation=False)
     # A cold fresh request rejects before native execution and drops all bytes.
     authority = PairedCheckpointAuthority('identity', MX)
     scheduler, request = scheduler_request(inp, authority)

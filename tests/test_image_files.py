@@ -396,19 +396,28 @@ def test_invalid_locations_and_fields(http, location):
     assert not prepared
 
 
-def test_resolution_budget_and_unrelated_extensions(http):
+def test_resolution_budget_and_unrelated_extensions(http, monkeypatch):
     client, store, prepared = http
     key = upload(client)['id']
     assert client.post('/v1/messages', json=body([ref(key)] * (MAX_OCCURRENCES + 1))).status_code == 400
-    # 600 is a request count budget, not a physical execution guarantee.
     assert MAX_OCCURRENCES == 600
-    assert client.post('/v1/messages', json=body([ref(key)] * MAX_OCCURRENCES)).status_code == 400
-    # Resolution no longer sums historical pixels. These are all fresh, so
-    # ordinary preparation still rejects their aggregate fresh pixel workload.
+    # Admitted Flash-1017/1214 uses sequential pixel decode + chunked per-segment
+    # Vision embeddings, so 600 tiny occurrences and 5 large fresh images are
+    # admitted within byte/occurrence/context bounds.
+    assert client.post('/v1/messages', json=body([ref(key)] * MAX_OCCURRENCES)).status_code == 200
     out = BytesIO()
     Image.new('RGB', (2048, 2048)).save(out, format='PNG')
     large = upload(client, data=out.getvalue())['id']
-    assert client.post('/v1/messages', json=body([ref(large)] * 5)).status_code == 400
+    assert client.post('/v1/messages', json=body([ref(large)] * 5)).status_code == 200
+    for item in prepared:
+        item.multimodal.release_sources()
+    prepared.clear()
+    # Original Flash retains the aggregate fresh pixel and patch limits.
+    with monkeypatch.context() as legacy:
+        legacy.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                       lambda: 'flash-original-woa-v1')
+        assert client.post('/v1/messages', json=body([ref(key)] * MAX_OCCURRENCES)).status_code == 400
+        assert client.post('/v1/messages', json=body([ref(large)] * 5)).status_code == 400
     for extension in ({'dsh_session_log': {}}, {'unknown': True}):
         assert client.post('/v1/messages', json=body([ref(key)]) | extension).status_code == 400
     assert not prepared

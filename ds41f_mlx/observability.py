@@ -20,6 +20,8 @@ TRACE_FIELDS = ('cached_tokens', 'remaining_suffix_tokens', 'generated', 'decode
                 'quiesce_s', 'cleanup_s', 'final_checkpoint_capture_s',
                 'checkpoint_publish_s', 'retire_s',
                 'guard_preview_s', 'guard_preview_forks', 'guard_emit_s',
+                'vision_encoded_count', 'vision_cache_hits', 'vision_s',
+                'vision_peak_live_rows', 'vision_peak_live_bytes',
                 'prompt_replay', 'full_cache_repack', 'canonical_frontier',
                 'historical_patch_discount', 'historical_planned_patches', 'fresh_encoder_patches',
                 'selected_pair_frontier', 'selected_pair_bytes', 'retained_pair_bytes',

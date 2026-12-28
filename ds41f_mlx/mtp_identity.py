@@ -41,13 +41,17 @@ FLASH_1214_TEMPLATES = {'chat_template.jinja':
 class ImageCapability:
     """Ordinary Vision admission/capacity registered with an admitted variant.
 
-    These are qualification claims, not numerical properties: the 1017 profile
-    qualifies sequential per-image pixel validation and the historical patch
-    discount, and the original Flash profile does not. A new numerical profile
-    must declare this policy instead of inheriting behaviour from its name.
+    These are qualification claims, not numerical properties: the 1017/1214
+    profile qualifies sequential per-image pixel validation, chunked per-segment
+    embedding residency (sequential patch encoding without a cumulative fresh
+    patch ceiling), and the historical patch discount; the original Flash
+    profile retains aggregate fresh pixel and patch limits. A new numerical
+    profile must declare this policy instead of inheriting behaviour from its
+    name.
     """
     sequential_pixels: bool
     historical_patch_discount: bool
+    sequential_patches: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,8 +72,8 @@ class CheckpointVariant:
             object.__setattr__(self, 'auxiliary', {})
 
 
-IMAGE_FLASH = ImageCapability(sequential_pixels=False, historical_patch_discount=False)
-IMAGE_PRE_WOA = ImageCapability(sequential_pixels=True, historical_patch_discount=True)
+IMAGE_FLASH = ImageCapability(sequential_pixels=False, historical_patch_discount=False, sequential_patches=False)
+IMAGE_PRE_WOA = ImageCapability(sequential_pixels=True, historical_patch_discount=True, sequential_patches=True)
 
 
 # Exact retained checkpoint inventories, not executable/source seals.

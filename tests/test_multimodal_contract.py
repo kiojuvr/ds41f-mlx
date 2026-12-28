@@ -218,9 +218,13 @@ def test_anyres_resource_limits_still_precede_native_work(monkeypatch, budget):
         sources = [SimpleNamespace(kind='bytes', data=data)] * (1 if budget == 'bytes' else 5)
         error = 'oversized image bytes' if budget == 'bytes' else 'aggregate encoded image byte'
     elif budget == 'five_maximum_images':
+        monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                            lambda: 'flash-original-woa-v1')
         sources = [source(size=(2048,2048))] * 5
-        error = 'aggregate image patch'  # sequential pixels no longer reject
+        error = 'aggregate decoded pixel'
     else:
+        monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                            lambda: 'flash-original-woa-v1')
         sources = [source(size=(1600,200))] * 24
         error = 'aggregate image patch'
     with pytest.raises(ValueError, match=error):

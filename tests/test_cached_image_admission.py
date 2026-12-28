@@ -21,22 +21,30 @@ def history(count=8):
 def test_historical_work_defers_not_cold_work_bytes_or_off(monkeypatch):
     inp = history()
     assert sum(s.grid[0]*s.grid[1] for s in inp.spans) > mm.MAX_REQUEST_PATCHES
+    assert inp.sequential_patch_validation is True
     cfg = inp._config
     sources = [source(size=(1280, 720))]*8
     ids = [7] + [cfg.image_token_id]*8 + [8, 9]
-    with pytest.raises(ValueError, match='patch budget'):
-        mm.prepare_multimodal(ids, sources, cfg, ordinary=True)
+    # On admitted Flash-1017/1214 (chunked Vision), cold 8-image work is admitted.
+    admitted = mm.prepare_multimodal(ids, sources, cfg, ordinary=True)
+    admitted.validate_workload(0)
+    admitted.release_sources()
     with pytest.raises(ValueError, match='origins'):
         mm.prepare_multimodal([7, cfg.image_token_id, 8], sources[:1], cfg, historical=(True,))
-    monkeypatch.setattr(mm, 'MAX_REQUEST_PIXELS', 1)
-    deferred = history()
-    with pytest.raises(ValueError, match='patch budget'):
-        deferred.validate_workload(0)
-    deferred.validate_prefix(len(deferred.token_ids)-2, deferred.identities())
-    deferred.validate_workload(len(deferred.token_ids)-2)
-    deferred.release_sources()
-    with pytest.raises(ValueError, match='patch budget'):
-        mm.prepare_multimodal(ids, sources, cfg, ordinary=True)
+    # Original Flash retains the aggregate patch guard for cold work and misses.
+    with monkeypatch.context() as legacy:
+        legacy.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                       lambda: 'flash-original-woa-v1')
+        with pytest.raises(ValueError, match='patch budget'):
+            mm.prepare_multimodal(ids, sources, cfg, ordinary=True)
+        deferred = history()
+        with pytest.raises(ValueError, match='patch budget'):
+            deferred.validate_workload(0)
+        deferred.validate_prefix(len(deferred.token_ids)-2, deferred.identities())
+        deferred.validate_workload(len(deferred.token_ids)-2)
+        deferred.release_sources()
+        with pytest.raises(ValueError, match='patch budget'):
+            mm.prepare_multimodal(ids, sources, cfg, ordinary=True)
     monkeypatch.setattr(mm, 'MAX_REQUEST_IMAGE_BYTES', 1)
     with pytest.raises(ValueError, match='byte budget'):
         history()
@@ -148,8 +156,11 @@ def test_discount_checks_before_clone_and_native_start(monkeypatch, case):
     authority.clear()
 
 
-def test_real_uncovered_work_still_exceeds_fresh_budget():
-    # Wire age permits preparation deferral, never an encoder-budget bypass.
+def test_real_uncovered_work_still_exceeds_fresh_budget(monkeypatch):
+    # On profiles with aggregate patch caps, wire age permits preparation deferral,
+    # never an encoder-budget bypass.
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     inp = history(16)
     try:
         frontier = inp.spans[8].start

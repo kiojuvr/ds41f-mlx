@@ -67,13 +67,22 @@ def test_partial_hit_same_schedule_lifecycle(monkeypatch, covered, fault):
 
 @pytest.mark.parametrize('fault', ['missing', 'digest', 'patch', 'pixel', 'discount', 'owner'])
 def test_partial_hit_pre_native_refusal(fault, monkeypatch):
-    if fault == 'pixel':
-        # Aggregate fresh-pixel admission belongs to the profiles that retain
-        # it; the installed production closure admits flash-1017 and validates
-        # pixels per image. Pin the profile this fault exercises instead of
-        # inheriting the host's installed manifest.
+    if fault in ('pixel', 'patch'):
+        # Aggregate fresh-pixel/patch admission belongs to the profiles that
+        # retain it; the installed production closure admits flash-1017/1214
+        # with sequential per-image pixels and chunked per-segment patches.
         monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
                             lambda: 'flash-original-woa-v1')
+    elif fault == 'discount':
+        from ds41f_mlx.mtp_identity import ImageCapability
+        monkeypatch.setattr(
+            'ds41f_mlx.mtp_identity.image_capability',
+            lambda profile=None: ImageCapability(
+                sequential_pixels=True,
+                historical_patch_discount=True,
+                sequential_patches=False,
+            ),
+        )
     scheduler, request = queued(two_images())
     mm = request.prepared.multimodal
     frontier = mm.spans[0].start + mm.spans[0].length
@@ -217,6 +226,8 @@ def test_genuine_recipe_changed_history_never_false_hit(monkeypatch, record_prop
 
 def test_fresh_accounting_excludes_only_wholly_covered_image(monkeypatch):
     import ds41f_mlx.runtime.multimodal as module
+    monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
+                        lambda: 'flash-original-woa-v1')
     prepared, _ = two_images()
     mm = prepared.multimodal
     first, later = mm.spans

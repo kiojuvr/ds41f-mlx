@@ -69,11 +69,10 @@ def queued(prepared_and_tokenizer=None):
 @pytest.mark.parametrize('fault', ['missing', 'modified', 'identity', 'budget', 'pixel', 'logical', 'target_only', 'intersection', 'chat'])
 def test_normal_admission_refuses_before_start(fault, monkeypatch):
     from dataclasses import replace
-    if fault == 'pixel':
-        # Aggregate fresh-pixel admission belongs to the profiles that retain
-        # it; the installed production closure admits flash-1017 and validates
-        # pixels per image. Pin the profile this fault exercises instead of
-        # inheriting the host's installed manifest.
+    if fault in ('pixel', 'budget'):
+        # Aggregate fresh-pixel/patch admission belongs to the profiles that
+        # retain it; the installed production closure admits flash-1017/1214
+        # with sequential per-image pixels and chunked per-segment patches.
         monkeypatch.setattr('ds41f_mlx.execution_identity.numerical_profile',
                             lambda: 'flash-original-woa-v1')
     scheduler, request = queued()

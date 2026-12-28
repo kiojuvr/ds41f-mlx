@@ -267,33 +267,46 @@ independent of that Processor-defined position limit. Retired nonordinary/OFF
 preparation/restore retains its separate 1014-position qualification guard. Ordinary requests admit at most **600 image occurrences**, matching
 Harness rc.2's default request count, with an independent **64 MiB encoded-byte
 residency** ceiling. Every occurrence is fully validated and identity-accounted.
-The **36,864 planned ViT-patch** budget bounds fresh work at the verified
-paired frontier (or genuine miss), not cumulative covered history. Current source
-removes the aggregate **16,777,216 source-pixel** rejection for ordinary Flash-1017:
-validated CPU decoding/normalization is sequential, not cumulative residency.
-Per-image pixels remain bounded. The patch guard remains pending an actual
-embedding/prefill coexistence resource replacement; it is not an intrinsic
-Processor limit. See the [scoped pixel correction and patch decision](../artifacts/fresh-vision-soft-caps/report.md).
-This correction is now installed in Flash-1017 Production by the
-[authorized retry](../artifacts/production-harness-alpha2-retry/report.md); other
-profiles retain their aggregate pixel policy. Every source still receives full per-image validation/decoding,
+Original Flash (`flash-original-woa-v1`) and non-ordinary/legacy paths retain the
+aggregate **16,777,216 source-pixel** and **36,864 planned ViT-patch** fresh-work
+ceilings at the verified paired frontier (or genuine miss). For ordinary
+**Flash-1017 and Flash-1214** (`IMAGE_PRE_WOA`: `sequential_pixels=True`,
+`sequential_patches=True`), current source defaults `ProductionMTPBackend` to
+**chunked per-segment Vision embeddings** (`vision_embedding_mode = 'chunked'`,
+`StreamingImageEmbeddings` + P6 `release_before`, measured in the
+[chunked-embedding residency report](../artifacts/chunked-embedding-residency/report.md))
+with a **128-entry / 1 GiB** content-addressed `VisionFeatureCache`, and removes
+both the aggregate source-pixel cap and the cumulative 36,864 fresh-patch cap.
+CPU decoding/normalization and ViT encoding execute strictly one image at a time,
+and P6 releases consumed embedding rows after each sealed segment so live output
+residency stays bounded by one P6 segment regardless of total image count;
+per-image pixel/byte/token/single-frame limits, the 64 MiB encoded-byte and
+600-occurrence ceilings, the 32 MiB JSON body fence, and the context envelope
+remain intact. See the earlier [scoped pixel correction](../artifacts/fresh-vision-soft-caps/report.md)
+for the original pixel-only step. Every source still receives full per-image validation/decoding,
 one at a time; queued sources remain encoded bytes, not decoded images. Wire age
 can defer early work charges but cannot authorize a cache hit or bypass the actual
 fresh-work checks. The [historical-image aggregate fix](../artifacts/historical-image-aggregate-admission/report.md)
 passed isolated native continuation with 20 occurrences / 16,955,588 source pixels;
 the [b2f7654 Production installation](../artifacts/production-multimodal-b2f7654/report.md)
 subsequently passed the same boundary through installed HTTP Files/Messages. Existing byte, occurrence,
-body, context and cache limits are unchanged. For Flash-1017 only, historical
-patches beyond the aggregate patch threshold may be deferred until paired lookup:
-complete historical coverage, unchanged identities and supported packed-array
-layouts must pass **before restoration**. The independent
+body, context and cache limits are unchanged. For Flash-1017/1214, historical
+patches beyond the legacy 36,864 threshold still validate complete paired layout
+before restoration on a hit, while independent Messages requests with
+`sequential_patches=True` can now reconstruct uncovered historical occurrences
+both on `C = 0` misses and on whole-image-safe `C > 0` partial hits (instead of
+failing with `fresh_vision_patch_budget` or `historical_image_coverage` when
+a cache miss or partial prefix hit occurs). Chat Completions and Production
+Sessions still require complete paired coverage for historical images. The independent
 [paired-byte bugfix](../artifacts/paired-byte-qualification/report.md) removes the
 qualification-only 12 MiB projected-pair and 192 MiB retained-root rejection.
 Projection remains a structural validator and logical-byte measurement, not a
 physical-memory reservation. Finite isolated native continuation reached 26,481
-canonical positions with 38,272 historical patches; this is not arbitrary visual
-context or image-count qualification. There is no new Vision context window or screenshot-count cap.
-Cold fresh work and historical misses receive no discount. The deployed
+canonical positions with 38,272 historical patches; removing the cumulative patch
+ceiling in chunked mode is model-free verified together with the earlier 7-image
+real-model chunked measurement, not an arbitrary visual context or 600-image
+endurance qualification. There is no new Vision context window or screenshot-count cap.
+The deployed
 [independent Messages rules](mtp-production-serving.md#paired-capture-and-restore)
 admit actual C=0 misses or genuine whole-image-safe C>0 pairs, charging uncovered
 occurrences fresh and verifying sources before native start. Native offload,
@@ -354,8 +367,9 @@ Image identity is included in
 upstream paired-cache hashes; after prefill only the existing target/DSpark pair
 is executable authority. Prior-message images require compatible paired coverage
 except for the narrow independent Messages source rules above. A genuine
-whole-image-safe C>0 pair can reconstruct uncovered historical occurrences within
-the normal aggregate patch envelope; fresh last-message images retain safe-miss
+whole-image-safe C>0 pair can reconstruct uncovered historical occurrences
+(subject to the aggregate patch envelope on legacy profiles, or chunked per-segment
+streaming on ordinary Flash-1017/1214); fresh last-message images retain safe-miss
 prefill. Logical Chat lease loss never falls back to reconstruction. MTP requires
 two terminal text tokens for the existing N-2 prompt capture/P5 handoff.
 See [Vision/MTP seam audit](mtp-vision-integration.md) for delta acceptance scope.

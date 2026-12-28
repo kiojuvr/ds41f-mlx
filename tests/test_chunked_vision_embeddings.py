@@ -138,6 +138,87 @@ def test_changed_source_fails_closed_and_cancellation_drops_rows():
     assert not inp._sources and provider.live_rows == 0
 
 
-def test_production_keeps_eager_mode_until_the_decision_is_recorded():
+def test_production_defaults_to_chunked_vision_and_expanded_feature_cache():
+    from ds41f_mlx.runtime.multimodal import (
+        DEFAULT_VISION_FEATURE_CACHE_BYTES,
+        DEFAULT_VISION_FEATURE_CACHE_ENTRIES,
+        VisionFeatureCache,
+    )
     assert InternalMTPQualificationBackend.vision_embedding_mode == 'eager'
-    assert ProductionMTPBackend.vision_embedding_mode == 'eager'
+    assert ProductionMTPBackend.vision_embedding_mode == 'chunked'
+    cache = VisionFeatureCache()
+    assert DEFAULT_VISION_FEATURE_CACHE_ENTRIES == 128
+    assert DEFAULT_VISION_FEATURE_CACHE_BYTES == 1024 * 1024 * 1024
+    assert cache.max_entries == 128
+    assert cache.max_bytes == 1024 * 1024 * 1024
+
+
+def test_stream_drops_covered_sources_and_skips_covered_spans():
+    inp = fake_input({2: (6, 0), 10: (6, 10), 20: (4, 20)})
+    calls = []
+    # Frontier at 10 covers the first image completely; its source bytes drop immediately.
+    provider = inp.encode_stream(FAKE_MODEL, 10, span_encoder=encoder_factory(calls))
+    assert 2 not in inp._sources
+    assert set(inp._sources) == {10, 20}
+    h = mx.zeros((1, 30, DIM), dtype=mx.float32)
+    for start, end in ((10, 20), (20, 30)):
+        apply_segment(provider, h, start, end)
+        provider.release_before(end)
+    assert [len(kinds) for kinds, _, _ in calls] == [6, 4]
+    assert provider.encoded == 2 and provider.peak_live_rows == 1
+    assert provider.live_rows == 0 and not inp._sources
+    assert float(h[0, 2, 0]) == 0.0 and float(h[0, 10, 0]) == 100.0 and float(h[0, 20, 0]) == 200.0
+    provider.close()
+
+
+def test_stream_reuses_vision_feature_cache_on_cold_miss():
+    from ds41f_mlx.runtime.multimodal import VisionFeatureCache
+    spec = {1: (5, 0), 8: (7, 5), 18: (4, 12)}
+    cache = VisionFeatureCache()
+    calls = []
+    first = fake_input(spec).encode_stream(FAKE_MODEL, 0, span_encoder=encoder_factory(calls), feature_cache=cache)
+    h1 = mx.zeros((1, 30, DIM), dtype=mx.float32)
+    for start, end in ((0, 10), (10, 20), (20, 30)):
+        apply_segment(first, h1, start, end)
+        first.release_before(end)
+    first.close()
+    assert len(calls) == 3 and first.cache_hits == 0 and len(cache) == 3
+
+    calls.clear()
+    second = fake_input(spec).encode_stream(FAKE_MODEL, 0, span_encoder=encoder_factory(calls), feature_cache=cache)
+    h2 = mx.zeros((1, 30, DIM), dtype=mx.float32)
+    for start, end in ((0, 10), (10, 20), (20, 30)):
+        apply_segment(second, h2, start, end)
+        second.release_before(end)
+    second.close()
+    assert calls == [] and second.cache_hits == 3 and second.encoded == 3
+    assert mx.array_equal(h1, h2)
+
+
+def test_cold_high_patch_workload_streams_within_segment_bound():
+    config = ModelConfig(vision_n_layers=1, max_seq_len=1_048_576)
+    count = 12  # 12 * 4,784 = 57,408 patches > 36,864 legacy ceiling
+    images = [source(size=(1280, 720), color=(i * 17 % 255, 60, 100)) for i in range(count)]
+    # Spread images across 16K P6 carry segments so chunked residency stays bounded per segment.
+    ids = [7]
+    for _ in range(count):
+        ids.append(config.image_token_id)
+        ids.extend([9] * 16000)
+    ids.extend([8, 9])
+    inp = prepare_multimodal(ids, images, config, ordinary=True)
+    assert inp.sequential_patch_validation is True
+    assert sum(s.grid[0] * s.grid[1] for s in inp.spans) > mm.MAX_REQUEST_PATCHES
+    inp.validate_workload(0)
+    C = len(inp.token_ids) - 2
+    plan = P6AppendPlanner().plan(C=0, T=C)
+    assert len(plan.segments) >= count
+    calls = []
+    stream = inp.encode_stream(FAKE_MODEL, 0, span_encoder=encoder_factory(calls))
+    for segment in plan.segments:
+        seg = mx.zeros((1, segment.count, DIM), dtype=mx.float32)
+        stream.merge(seg, segment.start)
+        stream.release_before(segment.end)
+    assert len(calls) == count and stream.encoded == count
+    assert stream.peak_live_rows <= 2
+    assert stream.live_rows == 0 and not inp._sources
+    stream.close()

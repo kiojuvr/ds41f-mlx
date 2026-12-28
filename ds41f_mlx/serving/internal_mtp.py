@@ -304,12 +304,11 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
             C = len(rec.canonical)
             embeddings = None
             mode = getattr(self, 'vision_embedding_mode', 'eager')
-            chunked_vision = request.multimodal is not None and mode == 'chunked'
             if request.multimodal is not None:
                 trace['failure_stage'] = 'vision_preparation'
                 trace['vision_embedding_mode'] = mode
                 embeddings = self._encode_new_images(request.multimodal, C)
-                if not chunked_vision:
+                if not hasattr(embeddings, 'close'):
                     trace.update(vision_encoded_count=len(embeddings.rows), vision_s=embeddings.seconds)
             trace['failure_stage'] = 'native_start'
             # Already proved pre-admission on the event-loop thread. Recheck
@@ -451,8 +450,9 @@ class InternalMTPQualificationBackend(DeepSeekRecipeRuntimeBackend):
                 # No more suffix segments consume sparse image rows. P6 drops
                 # its own input reference on seal/failure; worker graph/retirement
                 # ownership still covers any pending MLX work on failure.
-                if chunked_vision and embeddings is not None:
+                if embeddings is not None and hasattr(embeddings, 'close'):
                     trace.update(vision_encoded_count=embeddings.encoded,
+                                 vision_cache_hits=getattr(embeddings, 'cache_hits', 0),
                                  vision_s=embeddings.seconds,
                                  vision_peak_live_rows=embeddings.peak_live_rows,
                                  vision_peak_live_bytes=embeddings.peak_live_bytes)

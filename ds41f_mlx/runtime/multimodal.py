@@ -33,6 +33,8 @@ MAX_REQUEST_IMAGES = 600
 MAX_REQUEST_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_REQUEST_PIXELS = 16 * 1024 * 1024
 MAX_REQUEST_PATCHES = 36_864
+DEFAULT_VISION_FEATURE_CACHE_ENTRIES = 128
+DEFAULT_VISION_FEATURE_CACHE_BYTES = 1024 * 1024 * 1024  # 1 GiB
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,7 @@ class MultimodalInput:
     _config: Any = field(repr=False, compare=False)
     # Internal admitted-profile selection, never a wire age/cache-hit exemption.
     sequential_pixel_validation: bool = False
+    sequential_patch_validation: bool = False
 
     def release_sources(self) -> None:
         self._sources.clear()
@@ -81,8 +84,8 @@ class MultimodalInput:
                     fresh_patches=sum(s.grid[0] * s.grid[1] for s in fresh),
                     fresh_pixels=sum(s.source_pixels for s in fresh),
                     fresh_frontier=effective,
-                    patch_budget=MAX_REQUEST_PATCHES,
-                    pixel_budget=MAX_REQUEST_PIXELS)
+                    patch_budget=None if self.sequential_patch_validation else MAX_REQUEST_PATCHES,
+                    pixel_budget=None if self.sequential_pixel_validation else MAX_REQUEST_PIXELS)
 
     def validate_prefix(self, frontier: int, committed: list[dict]) -> None:
         old = [s.identity() for s in self.spans if s.start < frontier]
@@ -109,7 +112,7 @@ class MultimodalInput:
             raise CapacityRejection(PIXEL_BUDGET,
                                     'aggregate decoded pixel budget exceeded (fresh Vision workload)',
                                     diagnostic=diagnostic)
-        if sum(s.grid[0] * s.grid[1] for s in fresh) > MAX_REQUEST_PATCHES:
+        if not self.sequential_patch_validation and sum(s.grid[0] * s.grid[1] for s in fresh) > MAX_REQUEST_PATCHES:
             raise CapacityRejection(PATCH_BUDGET,
                                     'aggregate image patch budget exceeded (fresh Vision workload)',
                                     diagnostic=diagnostic)
@@ -236,7 +239,12 @@ class VisionFeatureCache:
     Vision encoder on edited/resumed prompts that reuse identical images.
     """
 
-    def __init__(self, *, max_entries: int = 32, max_bytes: int = 256 * 1024 * 1024):
+    def __init__(
+        self,
+        *,
+        max_entries: int = DEFAULT_VISION_FEATURE_CACHE_ENTRIES,
+        max_bytes: int = DEFAULT_VISION_FEATURE_CACHE_BYTES,
+    ):
         if max_entries <= 0 or max_bytes <= 0:
             raise ValueError('VisionFeatureCache limits must be positive')
         self.max_entries = int(max_entries)
@@ -316,7 +324,10 @@ class StreamingImageEmbeddings:
         *,
         feature_cache: VisionFeatureCache | None = None,
     ):
-        self._spans = inp.spans
+        for span in inp.spans:
+            if span.start < frontier:
+                inp._sources.pop(span.start, None)
+        self._spans = tuple(s for s in inp.spans if s.start >= frontier)
         self._sources = inp._sources
         self._config = config
         self._encoder = encoder
@@ -472,9 +483,12 @@ def prepare_multimodal(token_ids: list[int], sources: list[Any], config: Any, *,
     expanded, spans, encoded = [], [], {}
     total_bytes = fresh_pixels = total_patches = expansion = 0
     sequential_pixels = False
+    sequential_patches = False
     if ordinary:
         from ds41f_mlx.mtp_identity import image_capability
-        sequential_pixels = image_capability().sequential_pixels
+        cap = image_capability()
+        sequential_pixels = cap.sequential_pixels
+        sequential_patches = cap.sequential_patches
     if historical and (not ordinary or len(historical) != len(sources)):
         raise ValueError('invalid historical image origins')
     origins = iter(historical or (False,) * len(sources))
@@ -511,9 +525,14 @@ def prepare_multimodal(token_ids: list[int], sources: list[Any], config: Any, *,
                                  else 'expanded image exceeds qualified token envelope')
             # Deferral is not a cache hit. Scheduler still validates complete
             # physical paired coverage and the actual fresh workload.
-            total_patches += 0 if is_historical else h * w
-            if total_patches > MAX_REQUEST_PATCHES:
-                raise ValueError('aggregate image patch budget exceeded')
+            # On sequential-patch profiles (chunked per-segment embeddings),
+            # ViT runs strictly one image at a time and P6 drops consumed rows
+            # after each segment, so per-image/byte/occurrence/context guards
+            # bound residency without a cumulative fresh-patch ceiling.
+            if not sequential_patches:
+                total_patches += 0 if is_historical else h * w
+                if total_patches > MAX_REQUEST_PATCHES:
+                    raise ValueError('aggregate image patch budget exceeded')
             # Include all as-yet unexpanded tokens in the lower bound.
             expansion += len(kinds) - 1
             if len(token_ids) + expansion > context:
@@ -529,4 +548,5 @@ def prepare_multimodal(token_ids: list[int], sources: list[Any], config: Any, *,
     if expanded[-1] == config.image_token_id:
         raise ValueError('held-out terminal must be a text token')
     return MultimodalInput(tuple(expanded), tuple(spans), encoded, config,
-                           sequential_pixel_validation=sequential_pixels)
+                           sequential_pixel_validation=sequential_pixels,
+                           sequential_patch_validation=sequential_patches)
